@@ -324,6 +324,13 @@ def main():
     ap.add_argument("--cpu-profile-interval", type=int, default=1000,
                     help="CPU profile sampling interval in microseconds (default 1000)")
     a = ap.parse_args()
+    # Extra performance evidence for perf/* branches (or MW_PERF_DIAG=1): screenshots
+    # are echoed into the job log as base64 (artifact downloads are not always
+    # reachable), presented-frame intervals are histogrammed, and a second soak runs
+    # with a pinned tiny framebuffer so the software rasterizer stops being the
+    # bottleneck and the number reflects the Java/JS frame cost, as on a laptop GPU.
+    perf_diag = (os.environ.get("GITHUB_REF_NAME", "").startswith("perf/")
+                 or os.environ.get("MW_PERF_DIAG") == "1")
 
     actions = []
     for raw in split_actions(a.actions or ""):
@@ -694,7 +701,18 @@ def main():
             print("screenshot -> {} ({}, {} bytes{})".format(
                 path, source, len(chosen),
                 "" if (top_ok or frame_ok) else ", capture is transparent"), flush=True)
+            if perf_diag:
+                emit_image(path, chosen)
             return True
+
+        def emit_image(path, data):
+            """Echo an image into the log so it survives without artifact access."""
+            name = os.path.basename(path)
+            enc = base64.b64encode(data).decode()
+            print("MWIMG-BEGIN {} {}".format(name, len(data)), flush=True)
+            for i in range(0, len(enc), 8000):
+                print("MWIMG " + enc[i:i + 8000], flush=True)
+            print("MWIMG-END {}".format(name), flush=True)
 
         def click_at(x, y):
             try:
@@ -721,6 +739,143 @@ def main():
                 fps: F.fps || 0, workAvg: F.workAvg || 0, phases: F.phases || null, snap: S});
         })()"""
 
+        # Present-interval histogram: wraps the WebGPU present() the Java backend calls
+        # once per frame and listens for long main-thread tasks (freezes).
+        frame_stats_install_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = (f && f.contentWindow && f.contentWindow.__mcWebGPU) ? f.contentWindow : window;
+            const G = w.__mcWebGPU || w.__mcGPU;
+            if (!G || !G.present) return 'no-gpu';
+            if (!w.__mcPresentStats) {
+                const st = w.__mcPresentStats = { gaps: [], last: 0, long: 0, longMax: 0, longTotal: 0 };
+                const orig = G.present;
+                G.present = function () {
+                    const r = orig.apply(this, arguments);
+                    const now = w.performance.now();
+                    if (st.last) st.gaps.push(now - st.last);
+                    st.last = now;
+                    return r;
+                };
+                try {
+                    const po = new w.PerformanceObserver((list) => {
+                        for (const e of list.getEntries()) {
+                            st.long++; st.longTotal += e.duration;
+                            if (e.duration > st.longMax) st.longMax = e.duration;
+                        }
+                    });
+                    po.observe({ entryTypes: ['longtask'] });
+                } catch (e) { st.poError = String(e); }
+            }
+            return 'ok';
+        })()"""
+        frame_stats_read_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = (f && f.contentWindow && f.contentWindow.__mcPresentStats) ? f.contentWindow : window;
+            const st = w.__mcPresentStats;
+            if (!st) return '';
+            const g = st.gaps.slice().sort((x, y) => x - y);
+            const pick = (q) => g.length ? g[Math.min(g.length - 1, Math.floor(q * (g.length - 1)))] : 0;
+            const sum = g.reduce((s, x) => s + x, 0);
+            const c = w.__mcSDL && w.__mcSDL.canvas;
+            const out = { n: g.length, mean: g.length ? sum / g.length : 0, p50: pick(0.5), p95: pick(0.95),
+                p99: pick(0.99), max: g.length ? g[g.length - 1] : 0,
+                over50: g.filter((x) => x > 50).length, over100: g.filter((x) => x > 100).length,
+                over250: g.filter((x) => x > 250).length, long: st.long, longMax: st.longMax,
+                longTotal: st.longTotal, pacing: (w.__mcFrames || {}).pacing || '',
+                workAvg: (w.__mcFrames || {}).workAvg || 0,
+                canvas: c ? (c.width + 'x' + c.height) : '' };
+            st.gaps = []; st.long = 0; st.longMax = 0; st.longTotal = 0;
+            return JSON.stringify(out);
+        })()"""
+
+        def print_frame_stats(label):
+            try:
+                raw = js_value(frame_stats_read_js, timeout_sec=30)
+                data = json.loads(raw) if raw else {}
+            except Exception as exc:
+                print("{} unavailable: {}: {}".format(label, type(exc).__name__, exc), flush=True)
+                return
+            if not data:
+                print("{} unavailable: no present() samples".format(label), flush=True)
+                return
+            line = ("{} frames={} meanMs={:.1f} p50Ms={:.1f} p95Ms={:.1f} p99Ms={:.1f} maxMs={:.1f} "
+                    "over50={} over100={} over250={} longTasks={} longMaxMs={:.0f} longTotalMs={:.0f} "
+                    "workAvg={:.1f} pacing={} canvas={}").format(
+                        label, data.get("n", 0), float(data.get("mean") or 0), float(data.get("p50") or 0),
+                        float(data.get("p95") or 0), float(data.get("p99") or 0), float(data.get("max") or 0),
+                        data.get("over50", 0), data.get("over100", 0), data.get("over250", 0),
+                        data.get("long", 0), float(data.get("longMax") or 0), float(data.get("longTotal") or 0),
+                        float(data.get("workAvg") or 0), data.get("pacing") or "-", data.get("canvas") or "-")
+            record(line)
+            print(line, flush=True)
+
+        def pump_for(seconds):
+            end_at = time.time() + seconds
+            while time.time() < end_at and not crashed["flag"]:
+                try:
+                    msg = ws.recv(0.5)
+                except (EOFError, OSError):
+                    return False
+                if msg:
+                    try:
+                        pump(msg)
+                    except Exception:
+                        pass
+            return not crashed["flag"]
+
+        def run_cpu_bound_soak(seconds=60.0, scale=0.25):
+            """Same world, tiny framebuffer: SwiftShader stops being the wall.
+
+            CI has no GPU, so the normal soak measures the software rasterizer. With the
+            backing store pinned to a quarter of the window (CSS still fills the screen) the
+            fill cost nearly disappears and the frame rate tracks the Java/JS frame cost,
+            which is what limits a laptop with a real but slow GPU.
+            """
+            pin_js = ("(() => { const f = document.getElementById('mc-brain');"
+                      " const w = (f && f.contentWindow) || window; w.__mcForceScale = %s;"
+                      " if (w.__mcQueueResize) w.__mcQueueResize(); return true; })()")
+            try:
+                js_value(pin_js % scale, timeout_sec=30)
+            except Exception as exc:
+                print("CPUSOAK skipped: {}: {}".format(type(exc).__name__, exc), flush=True)
+                return
+            print("{:7.2f}s CPUSOAK start: {:.0f}s at scale {}".format(time.time() - t0, seconds, scale),
+                  flush=True)
+            if not pump_for(6.0):
+                return
+            print_frame_stats("CPUSOAK-settle")
+            started = time.time()
+            last_frame, last_at, samples = None, 0.0, []
+            while time.time() - started < seconds:
+                if not pump_for(a.fps_window):
+                    return
+                try:
+                    data = json.loads(js_value(soak_js, timeout_sec=30) or "{}")
+                except Exception as exc:
+                    print("CPUSOAK sample failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                    continue
+                now = time.time()
+                frame = int(data.get("frame") or 0)
+                if last_frame is not None and now > last_at:
+                    fps = (frame - last_frame) / (now - last_at)
+                    samples.append(fps)
+                    snap = data.get("snap") or {}
+                    line = "CPUSOAK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} heapMB={}".format(
+                        now - started, fps, float(data.get("workAvg") or 0),
+                        float(snap.get("gpuAvg") or 0), snap.get("heapMB", -1))
+                    record(line)
+                    print(line, flush=True)
+                last_frame, last_at = frame, now
+            mean = sum(samples) / len(samples) if samples else 0.0
+            print("{:7.2f}s CPUSOAK complete: {} samples, mean {:.1f} fps".format(
+                time.time() - t0, len(samples), mean), flush=True)
+            print_frame_stats("CPUSOAKSTATS")
+            try:
+                js_value(pin_js % 0, timeout_sec=30)
+            except Exception:
+                pass
+            pump_for(4.0)
+
         def run_soak():
             """Keep the page running and sample the presented-frame rate.
 
@@ -731,6 +886,13 @@ def main():
             """
             if a.soak_seconds <= 0:
                 return True
+            if perf_diag:
+                # Frames since the first action screenshot: title -> create world -> load.
+                print_frame_stats("LOADSTATS")
+                try:
+                    print("SOAKSTATS hook: " + str(js_value(frame_stats_install_js, timeout_sec=30)), flush=True)
+                except Exception as exc:
+                    print("SOAKSTATS hook failed: {}: {}".format(type(exc).__name__, exc), flush=True)
             print("{:7.2f}s SOAK start: {:.0f}s".format(time.time() - t0, a.soak_seconds), flush=True)
             end = time.time() + a.soak_seconds
             started_at = time.time()
@@ -829,11 +991,15 @@ def main():
             measured = sum(samples) / len(samples) if samples else 0.0
             print("{:7.2f}s SOAK complete: {} samples, mean {:.1f} fps".format(
                 time.time() - t0, len(samples), measured), flush=True)
+            if perf_diag:
+                print_frame_stats("SOAKSTATS")
             if a.soak_screenshot:
                 try:
                     capture(a.soak_screenshot)
                 except Exception as exc:
                     print("soak screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+            if perf_diag and "smoke-world=1" not in a.url:
+                run_cpu_bound_soak()
             if a.min_fps > 0 and measured < a.min_fps:
                 print("SOAK FPS FAIL: {:.1f} < {:.1f}".format(measured, a.min_fps), flush=True)
                 return False
@@ -933,6 +1099,13 @@ def main():
                         capture(act["value"])
                         print("action screenshot -> " + act["value"], flush=True)
                         act["done"] = True
+                        if perf_diag:
+                            # Start the present-interval histogram at the first
+                            # screenshot so world creation/loading is measured too.
+                            try:
+                                js_value(frame_stats_install_js, timeout_sec=20)
+                            except Exception:
+                                pass
                     except Exception as exc:
                         # Screenshots are evidence, not a precondition for the
                         # next UI action. A busy software-WebGPU compositor can

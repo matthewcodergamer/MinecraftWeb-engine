@@ -53,6 +53,9 @@
     const dpr = window.devicePixelRatio || 1;
     const forced = parseFloat(params.get('scale'));
     if (forced > 0) return forced;
+    // Runtime pin for diagnostics (cdp.py's CPU-bound soak); 0/undefined = automatic.
+    const pinned = Number(globalThis.__mcForceScale);
+    if (pinned > 0) return pinned;
     // The Java tick bridge lowers this bias when a device cannot hold 30 FPS.
     // Fill rate is the one cost that scales directly with pixels, and a
     // slightly soft image is far better than a slideshow on a weak phone GPU.
