@@ -87,6 +87,10 @@ public final class ChunkBridge {
     private static String lastBootState = "";
     private static long lastBootStateAt;
     private static long lastAdaptiveAt;
+    /** When the current world was first seen by adaptQuality, or 0 outside a world. */
+    private static long worldSeenAt;
+    /** Initial chunk generation and section compiles make every device slow at first. */
+    private static final long ADAPT_WARMUP_MS = 20_000L;
     private static int lowFpsStreak;
     private static int highFpsStreak;
     private static boolean firstSectionLogged;
@@ -148,6 +152,7 @@ public final class ChunkBridge {
         lastBootState = "";
         lastBootStateAt = 0L;
         lastAdaptiveAt = 0L;
+        worldSeenAt = 0L;
         lowFpsStreak = 0;
         highFpsStreak = 0;
         playerPosReports = 0;
@@ -385,13 +390,17 @@ public final class ChunkBridge {
         performanceDefaultsApplied = true;
         try {
             boolean mobile = isMobileBrowser();
+            int tier = mobile ? TIER_MOBILE : deviceTier();
+            boolean weak = tier <= TIER_WEAK;
             int rd = requestedRenderDistance();
             if (rd <= 0) {
-                // Desktop 8 chunks / mobile 4. The old 12/8 defaults made the
-                // Java renderer submit several hundred extra chunk draws per
-                // frame, which is the difference between a slideshow and a
-                // playable 30 FPS on integrated laptop GPUs.
-                rd = mobile ? 4 : 8;
+                // Every Java system here (worldgen, light, section compiles,
+                // the render loop) shares one browser thread, so the chunk count
+                // is the main cost: rd 8 is 289 chunks to generate and mesh, rd 4
+                // is 81. A 2-core laptop with an Intel GPU (the 2018 MacBook Pro
+                // class) starts at the phone distance instead of trying 8 and
+                // stepping down while the world keeps rebuilding.
+                rd = tier <= TIER_WEAK ? 4 : (tier == TIER_MID ? 6 : 8);
             }
             rd = Math.max(2, Math.min(32, rd));
             // Fast graphics by default: fancy leaves, smooth lighting and
@@ -422,9 +431,11 @@ public final class ChunkBridge {
             try {
                 String requested = requestedClouds();
                 if (!requested.isEmpty()) {
-                    minecraft.options.cloudStatus().set(cloudStatus(requested, mobile));
+                    minecraft.options.cloudStatus().set(cloudStatus(requested, weak));
                 } else if (!cloudsDefaultApplied()) {
-                    minecraft.options.cloudStatus().set(mobile
+                    // Fancy (volumetric) clouds are a full extra mesh pass; weak
+                    // GPUs get the flat vanilla FAST clouds by default.
+                    minecraft.options.cloudStatus().set(weak
                             ? net.minecraft.client.CloudStatus.FAST
                             : net.minecraft.client.CloudStatus.FANCY);
                     markCloudsDefaultApplied();
@@ -432,8 +443,16 @@ public final class ChunkBridge {
             } catch (Throwable ignored) {
             }
             minecraft.options.renderDistance().set(rd);
-            minecraft.options.simulationDistance().set(Math.min(rd, mobile ? 4 : 8));
-            BrowserRuntime.report("perf-defaults", "rd=" + rd + " mobile=" + mobile);
+            // Vanilla's simulation-distance option only accepts 5..32 and
+            // rejects anything else (OptionInstance.set falls back to the
+            // option's default), so the old mobile value of 4 never applied.
+            // 5 is the smallest legal value; on desktop the old default was 8,
+            // i.e. 289 chunks of random ticks, mobs and fluids on the page
+            // thread. The integrated server only ticks loaded chunks anyway.
+            int sim = Math.max(SIMULATION_MIN, Math.min(rd, tier >= TIER_STRONG ? 8 : SIMULATION_MIN));
+            minecraft.options.simulationDistance().set(sim);
+            BrowserRuntime.report("perf-defaults", "rd=" + rd + " sim=" + sim + " mobile=" + mobile
+                    + " tier=" + tier);
         } catch (Throwable t) {
             BrowserRuntime.report("perf-defaults-error", t.getClass().getName());
         }
@@ -469,13 +488,54 @@ public final class ChunkBridge {
         return mobile ? CloudStatus.FAST : CloudStatus.FANCY;
     }
 
-    /** True once the new cloud default has been applied to this browser profile. */
-    @JSBody(script = "try { return localStorage.getItem('mc_clouds_default_v1') === '1'; }"
+    /**
+     * True once the tiered cloud default has been applied to this browser
+     * profile. v2: weak desktops now default to FAST; v1 had set FANCY on every
+     * desktop, so the key changed to apply the new default exactly once.
+     */
+    @JSBody(script = "try { return localStorage.getItem('mc_clouds_default_v2') === '1'; }"
             + " catch (e) { return false; }")
     private static native boolean cloudsDefaultApplied();
 
-    @JSBody(script = "try { localStorage.setItem('mc_clouds_default_v1', '1'); } catch (e) {}")
+    @JSBody(script = "try { localStorage.setItem('mc_clouds_default_v2', '1'); } catch (e) {}")
     private static native void markCloudsDefaultApplied();
+
+    private static final int TIER_MOBILE = 0;
+    private static final int TIER_WEAK = 1;
+    private static final int TIER_MID = 2;
+    private static final int TIER_STRONG = 3;
+    /** Smallest value vanilla's simulationDistance option accepts. */
+    private static final int SIMULATION_MIN = 5;
+
+    /**
+     * Coarse desktop class from what the browser exposes. Weak: at most four
+     * hardware threads, under 8 GB, a software adapter, or an Intel GPU with at
+     * most eight threads (2017-2019 MacBook Pro / ultrabook class). Mid: up to
+     * eight threads. Strong: everything else. {@code ?tier=0..3} overrides it
+     * for testing.
+     */
+    @JSBody(script = "try {"
+            + " var q = new URLSearchParams(location.search);"
+            + " if (q.has('tier')) { var t = Number(q.get('tier')); if (t >= 0 && t <= 3) return t; }"
+            + " var cores = navigator.hardwareConcurrency || 4;"
+            + " var mem = navigator.deviceMemory || 8;"
+            + " var g = window.__mcGPU || window.__mcWebGPU || {};"
+            + " var vendor = String(g.vendor || g.adapterName || '').toLowerCase();"
+            + " if (g.isFallback || cores <= 4 || mem < 8 || (vendor.indexOf('intel') >= 0 && cores <= 8)) return 1;"
+            + " return cores <= 8 ? 2 : 3;"
+            + "} catch (e) { return 1; }")
+    private static native int deviceTier();
+
+    /**
+     * True when the GPU, not the Java frame, is what limits the frame rate:
+     * queue latency ({@code queue.onSubmittedWorkDone} after present) is most
+     * of the frame interval. Shrinking the canvas only helps in that case; on a
+     * CPU-bound laptop it just made the picture blurry.
+     */
+    @JSBody(params = "fps", script = "try { var g = window.__mcGPU || window.__mcWebGPU;"
+            + " var ms = g ? Number(g.gpuAvg) || 0 : 0;"
+            + " return ms > 0.75 * (1000 / Math.max(1, fps)); } catch (e) { return true; }")
+    private static native boolean gpuBound(double fps);
 
     @JSBody(script = "try { return (window.__mcFrames && window.__mcFrames.fps) || 0; }"
             + " catch (e) { return 0; }")
@@ -495,19 +555,33 @@ public final class ChunkBridge {
     private static native boolean adaptiveQuality();
 
     /**
-     * Lowers render distance when the measured frame rate stays below 28 FPS.
-     * Browsers do not expose a reliable GPU tier, and a phone that is fast at
-     * the title screen can drop to single digits once chunks stream in. Three
-     * consecutive slow samples (15 s) step the distance down by one, to a floor
-     * of 4; quality never steps back up, which avoids an oscillation between
-     * "looks nice" and "playable".
+     * Adapts the canvas resolution while a world is open.
+     *
+     * <p>It no longer touches render distance. Every change of that option makes
+     * vanilla's LevelRenderer drop its whole ViewArea and recompile every chunk
+     * section ({@code allChanged()}), so the old 8 -> 7 -> 6 -> 5 -> 4 walk on
+     * a slow laptop emptied the visible world four times in its first minute,
+     * and each rebuild's compile load kept the frame rate low enough to trigger
+     * the next step. The starting distance now comes from the device tier in
+     * {@link #applyPerformanceDefaults} and stays put.</p>
+     *
+     * <p>Resolution is only lowered when the GPU is the bottleneck (queue
+     * latency close to the frame interval) and never during the first 20 s in a
+     * world, when chunk generation and section compiles make every device slow.
+     * Lowering the backing store does nothing for a CPU-bound frame.</p>
      */
     private static void adaptQuality(Minecraft minecraft) {
         if (minecraft.level == null || !adaptiveQuality()) {
+            worldSeenAt = 0L;
             return;
         }
         long now = System.currentTimeMillis();
-        if (now - lastAdaptiveAt < 5000L) {
+        if (worldSeenAt == 0L) {
+            worldSeenAt = now;
+            lastAdaptiveAt = now;
+            return;
+        }
+        if (now - worldSeenAt < ADAPT_WARMUP_MS || now - lastAdaptiveAt < 5000L) {
             return;
         }
         lastAdaptiveAt = now;
@@ -519,20 +593,11 @@ public final class ChunkBridge {
         double bias = currentScaleBias();
         if (fps < 28) {
             highFpsStreak = 0;
-            if (rd > 4) {
-                if (++lowFpsStreak >= 3) {
-                    lowFpsStreak = 0;
-                    rd--;
-                    minecraft.options.renderDistance().set(rd);
-                    BrowserRuntime.report("adaptive-rd",
-                            "fps=" + Math.round(fps) + " rd=" + rd);
-                }
-            } else if (bias > 0.6) {
-                // The draw distance is already at the playable floor, so the
-                // remaining frame cost is fill rate. Step the backing store
+            if (bias > 0.6 && gpuBound(fps)) {
+                // Fill rate is the remaining cost, so step the backing store
                 // down by 10% every five seconds; CSS keeps the canvas
-                // full-screen and the browser upscales it. This is the only
-                // lever that helps a phone whose GPU cannot fill 1080p.
+                // full-screen and the browser upscales it. This is the lever
+                // that helps a phone whose GPU cannot fill 1080p.
                 lowFpsStreak = 0;
                 bias = Math.max(0.6, bias - 0.1);
                 setScaleBias(bias);

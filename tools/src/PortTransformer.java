@@ -36,6 +36,12 @@ import org.teavm.model.instructions.InvokeInstruction;
  */
 public class PortTransformer implements ClassHolderTransformer {
     private static final Map<String, MethodReference> REDIRECTS = new HashMap<>();
+    /**
+     * REDIRECT_VIRTUAL: like REDIRECT, but only for virtual/interface call sites, so
+     * {@code super.m()} keeps its non-virtual meaning, and never inside the target
+     * method itself (a wrapper that forwards to the original call must not recurse).
+     */
+    private static final Map<String, MethodReference> VIRTUAL_REDIRECTS = new HashMap<>();
     private static final Map<String, Map<MethodDescriptor, MethodReference>> BODIES = new HashMap<>();
     private static final Map<String, Integer> APPLIED = new HashMap<>();
     private static final java.util.Set<String> STUB_CLASSES = new java.util.HashSet<>();
@@ -89,6 +95,8 @@ public class PortTransformer implements ClassHolderTransformer {
                     MethodReference to = new MethodReference(p[4], p[5], target);
                     if (kind.equals("REDIRECT")) {
                         REDIRECTS.put(p[1] + "." + desc, to);
+                    } else if (kind.equals("REDIRECT_VIRTUAL")) {
+                        VIRTUAL_REDIRECTS.put(p[1] + "." + desc, to);
                     } else if (kind.equals("BODY")) {
                         BODIES.computeIfAbsent(p[1], k -> new HashMap<>()).put(desc, to);
                     } else {
@@ -189,15 +197,23 @@ public class PortTransformer implements ClassHolderTransformer {
                 }
             }
             Program program = method.getProgram();
-            if (program == null || REDIRECTS.isEmpty()) {
+            if (program == null || (REDIRECTS.isEmpty() && VIRTUAL_REDIRECTS.isEmpty())) {
                 continue;
             }
+            MethodReference self = method.getReference();
             for (BasicBlock block : program.getBasicBlocks()) {
                 for (Instruction insn : block) {
                     if (insn instanceof InvokeInstruction) {
                         InvokeInstruction invoke = (InvokeInstruction) insn;
                         MethodReference ref = invoke.getMethod();
-                        MethodReference to = REDIRECTS.get(ref.getClassName() + "." + ref.getDescriptor());
+                        String key = ref.getClassName() + "." + ref.getDescriptor();
+                        MethodReference to = REDIRECTS.get(key);
+                        if (to == null && invoke.getType() == InvocationType.VIRTUAL) {
+                            MethodReference virtualTo = VIRTUAL_REDIRECTS.get(key);
+                            if (virtualTo != null && !virtualTo.equals(self)) {
+                                to = virtualTo;
+                            }
+                        }
                         if (to != null) {
                             List<Variable> args = new ArrayList<>();
                             if (invoke.getInstance() != null) {

@@ -31,6 +31,24 @@ public final class BrowserRuntime {
             + "  window.__mcLog('REPORT', k + ' = ' + v);")
     public static native void report(String key, String value);
 
+    /** 0 = not read yet, 1 = quiet, 2 = verbose. play.html sets the flag before Java starts. */
+    private static int verboseState;
+
+    /**
+     * Whether per-frame trace reports are wanted ({@code ?verbose=1}). Hot paths
+     * check this first: report() already ignores quiet traces, but only after a
+     * Wasm-to-JS call that converts two Java strings, several times a frame.
+     */
+    public static boolean verbose() {
+        if (verboseState == 0) {
+            verboseState = verboseFlag() ? 2 : 1;
+        }
+        return verboseState == 2;
+    }
+
+    @JSBody(script = "return !!window.__mcVerbose;")
+    private static native boolean verboseFlag();
+
     /** Writes straight to the host page's console, independently of the REPORT plumbing. */
     @JSBody(params = "text", script = "console.log(text);")
     public static native void log(String text);

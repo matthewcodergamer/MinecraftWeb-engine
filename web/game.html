@@ -3325,9 +3325,14 @@
             // iframe has its own location.search, so without this ?rd=6 was
             // silently ignored and the client generated at its 12-chunk
             // desktop default, which is far too heavy for a browser tab.
+            // Desktop no longer forces 8: the Java side picks the distance from
+            // the device tier (4 on a 2-core / Intel-GPU laptop, 6 mid, 8 fast),
+            // and a forced 8 here overrode that on exactly the weak machines.
             if (params.has('rd')) brainQuery += '&rd=' + encodeURIComponent(params.get('rd'));
-            else brainQuery += '&rd=' + ((window.MCInput && MCInput.isTouch) ? 4 : 8);
+            else if (window.MCInput && MCInput.isTouch) brainQuery += '&rd=4';
+            if (params.has('tier')) brainQuery += '&tier=' + encodeURIComponent(params.get('tier'));
             if (params.has('scale')) brainQuery += '&scale=' + encodeURIComponent(params.get('scale'));
+            if (params.has('pacing')) brainQuery += '&pacing=' + encodeURIComponent(params.get('pacing'));
             if (params.has('gfx')) brainQuery += '&gfx=' + encodeURIComponent(params.get('gfx'));
             if (params.has('clouds')) brainQuery += '&clouds=' + encodeURIComponent(params.get('clouds'));
             if (params.get('adaptive') === '0') brainQuery += '&adaptive=0';

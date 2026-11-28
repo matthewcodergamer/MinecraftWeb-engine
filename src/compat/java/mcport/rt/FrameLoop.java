@@ -28,7 +28,10 @@ public final class FrameLoop {
     }
 
     public static void endFrame() {
-        BrowserRuntime.report("trace", "frame-loop-endframe-enter");
+        boolean trace = BrowserRuntime.verbose();
+        if (trace) {
+            BrowserRuntime.report("trace", "frame-loop-endframe-enter");
+        }
         long hooksStart = System.nanoTime();
         for (int i = 0; i < HOOKS.size(); i++) {
             try {
@@ -39,7 +42,9 @@ public final class FrameLoop {
         }
         frameStats();
         FrameProfiler.hooks(System.nanoTime() - hooksStart);
-        BrowserRuntime.report("trace", "frame-loop-wait-enter");
+        if (trace) {
+            BrowserRuntime.report("trace", "frame-loop-wait-enter");
+        }
         FrameLoopAsync.waitForNextFrame(vsync);
     }
 

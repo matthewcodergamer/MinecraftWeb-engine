@@ -42,6 +42,14 @@ public class TForkJoinPool extends AbstractExecutorService {
      */
     private static final int MAX_WORKERS = 64;
     private static final long EXTRA_WORKER_IDLE_MS = 5_000;
+    /**
+     * Longest stretch a worker may run queued tasks before it yields the page's
+     * only JavaScript thread. On the JVM these workers run on other cores; here
+     * they share one thread with the render loop, so draining a long queue
+     * (worldgen steps, light, section compiles) back-to-back froze the game for
+     * seconds at a time. Yielding between tasks bounds a stall to one task.
+     */
+    private static final long SLICE_MS = 4;
 
     private static TForkJoinPool common;
 
@@ -220,6 +228,7 @@ public class TForkJoinPool extends AbstractExecutorService {
     void runWorker(TForkJoinWorkerThread w) {
         int emptyPolls = 0;
         long idleSince = 0;
+        long sliceStart = System.currentTimeMillis();
         while (true) {
             Runnable task;
             boolean retire = false;
@@ -262,10 +271,31 @@ public class TForkJoinPool extends AbstractExecutorService {
                 synchronized (lock) {
                     idle--;
                 }
+                sliceStart = System.currentTimeMillis();
                 continue;
             }
             emptyPolls = 0;
             runTask(w, task);
+            long now = System.currentTimeMillis();
+            if (now - sliceStart >= SLICE_MS) {
+                yieldSlice();
+                sliceStart = System.currentTimeMillis();
+            }
+        }
+    }
+
+    /**
+     * Hands the JavaScript thread back to the browser between tasks. A zero
+     * sleep goes through TeaVM's EventQueue, the same resume path the idle poll
+     * already relies on, so it cannot strand the fiber; the patched runtime
+     * (scripts/patch_teavm_wasm_runtime.py) resumes due events through a
+     * MessageChannel, so the hand-off is not clamped to a 4 ms timer.
+     */
+    static void yieldSlice() {
+        try {
+            Thread.sleep(0);
+        } catch (InterruptedException ignored) {
+            // same policy as the idle poll: workers only stop through shutdown()
         }
     }
 

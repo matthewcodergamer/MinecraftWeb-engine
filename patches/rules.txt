@@ -473,3 +473,10 @@ ZERO_NATIVES org.lwjgl.system.SharedLibraryUtil
 ZERO_NATIVES org.lwjgl.system.libffi.FFIClosure
 ZERO_NATIVES org.lwjgl.system.Upcalls
 ZERO_NATIVES org.lwjgl.system.libc.LibCStdlib
+
+# --- Cooperative scheduling: one browser thread runs every Java thread ---------------------
+# Virtual pollTask() calls (BlockableEventLoop.runAllTasks / managedBlock on the integrated
+# server, chunk-cache and sound loops) yield the JavaScript thread once a browser task has run
+# 8 ms, so a long task backlog cannot freeze the render loop. super.pollTask() and the client
+# loop (Minecraft) are untouched; task order and results are unchanged.
+REDIRECT_VIRTUAL net.minecraft.util.thread.BlockableEventLoop pollTask()Z -> net.minecraft.util.thread.BrowserTaskSlicing pollTask

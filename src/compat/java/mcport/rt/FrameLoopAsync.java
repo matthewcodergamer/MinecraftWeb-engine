@@ -19,9 +19,14 @@ public final class FrameLoopAsync {
     public static native void waitForNextFrame(boolean vsync);
 
     private static void waitForNextFrame(boolean vsync, AsyncCallback<Void> callback) {
-        BrowserRuntime.report("trace", "frame-loop-schedule-requested");
+        boolean trace = BrowserRuntime.verbose();
+        if (trace) {
+            BrowserRuntime.report("trace", "frame-loop-schedule-requested");
+        }
         schedule(vsync, () -> {
-            BrowserRuntime.report("trace", "frame-loop-resume-callback");
+            if (trace) {
+                BrowserRuntime.report("trace", "frame-loop-resume-callback");
+            }
             callback.complete(null);
         });
     }
@@ -31,16 +36,40 @@ public final class FrameLoopAsync {
         void run();
     }
 
+    /**
+     * Schedules the next Java frame.
+     *
+     * <p>Fast frames stay locked to {@code requestAnimationFrame}. A frame that
+     * already uses most of a 60 Hz interval cannot make the next vsync, and
+     * waiting for it only added the rest of that interval: a 20 ms frame was
+     * shown every 33 ms and a 34 ms frame every 50 ms, which is what pinned a
+     * CPU-bound laptop to 20 FPS instead of ~30. Slow frames therefore start
+     * the next one straight away (a MessageChannel task, which the browser
+     * interleaves with rendering and with the worker fibers' timers) and the
+     * compositor shows each canvas update at its next vblank. Hysteresis
+     * (unlock above 15 ms, relock below 12 ms) keeps the mode from flapping.
+     * {@code ?pacing=vsync} restores the old always-RAF behaviour for A/B runs.
+     * The RAF stall fallback timer is now cleared once the frame resumes.</p>
+     */
     @JSBody(params = {"vsync", "resume"}, script = ""
-            + "var done = false; var finish = function(source) { if (done) return; done = true;"
+            + "var done = false, timer = 0; var finish = function(source) { if (done) return; done = true;"
+            + " if (timer) { clearTimeout(timer); timer = 0; }"
             + " if (source === 'raf-fallback') console.warn('[FRAME_LOOP] RAF stalled; resumed via fallback');"
-            + " var f = window.__mcFrames; if (f) f.resumeAt = performance.now();"
+            + " var f = window.__mcFrames; if (f) { f.resumeAt = performance.now(); f.pacing = source; }"
             + " resume(); };"
-            + "if (vsync || document.hidden) {"
+            + "var mode = window.__mcPacing;"
+            + "if (mode === undefined) { try { mode = new URLSearchParams(location.search).get('pacing') || 'auto'; }"
+            + " catch (e) { mode = 'auto'; } window.__mcPacing = mode; }"
+            + "var fs = window.__mcFrames || {}; var work = fs.workAvg || 0;"
+            + "if (mode === 'vsync') fs.unlocked = false;"
+            + "else if (fs.unlocked) { if (work < 12) fs.unlocked = false; }"
+            + "else if (work > 15) fs.unlocked = true;"
+            + "if (document.hidden || (vsync && !fs.unlocked)) {"
             + " try { requestAnimationFrame(function() { finish('raf'); }); }"
             + " catch (e) { console.warn('[FRAME_LOOP] RAF unavailable', e); }"
-            + " setTimeout(function() { finish('raf-fallback'); }, 250); return; }"
+            + " timer = setTimeout(function() { finish('raf-fallback'); }, 250); return; }"
             + "var ch = window.__mcFrameChannel || (window.__mcFrameChannel = new MessageChannel());"
-            + "ch.port1.onmessage = function() { finish('message-channel'); }; ch.port2.postMessage(0);")
+            + "ch.port1.onmessage = function() { finish(vsync ? 'unlocked' : 'message-channel'); };"
+            + " ch.port2.postMessage(0);")
     private static native void schedule(boolean vsync, Resume resume);
 }

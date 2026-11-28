@@ -62,8 +62,13 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
         }
     }
 
+    /** See TForkJoinPool.SLICE_MS: workers share the render loop's only thread. */
+    private static final long SLICE_MS = 4;
+
     private void workerLoop() {
         long deadline = System.currentTimeMillis() + keepAliveMillis;
+        long sliceStart = System.currentTimeMillis();
+        int emptyPolls = 0;
         while (true) {
             Runnable task = tasks.pollFirst();
             while (task == null) {
@@ -80,14 +85,19 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
                 try {
                     // Cooperative Wasm-GC fibers must yield through the event loop;
                     // do not wait on the executor monitor from a worker fiber.
-                    Thread.sleep(workers > corePoolSize ? Math.max(1, Math.min(left, 10)) : 1);
+                    // Core workers used to poll every millisecond forever: a few
+                    // single-thread executors then woke the page hundreds of times
+                    // a second just to find an empty queue. Back off to 8 ms.
+                    Thread.sleep(workers > corePoolSize ? Math.max(1, Math.min(left, 10)) : idleDelay(emptyPolls++));
                 } catch (InterruptedException e) {
                     // Re-check shutdown and queued work after interruption.
                 } finally {
                     idle--;
                 }
                 task = tasks.pollFirst();
+                sliceStart = System.currentTimeMillis();
             }
+            emptyPolls = 0;
 
             Thread self = Thread.currentThread();
             beforeExecute(self, task);
@@ -110,7 +120,20 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
                     thrown.printStackTrace();
                 }
             }
+            long now = System.currentTimeMillis();
+            if (now - sliceStart >= SLICE_MS) {
+                try {
+                    Thread.sleep(0);
+                } catch (InterruptedException e) {
+                    // Re-check shutdown and queued work after interruption.
+                }
+                sliceStart = System.currentTimeMillis();
+            }
         }
+    }
+
+    private static long idleDelay(int emptyPolls) {
+        return Math.min(1L << Math.min(emptyPolls, 3), 8L);
     }
 
     protected void beforeExecute(Thread t, Runnable r) {
