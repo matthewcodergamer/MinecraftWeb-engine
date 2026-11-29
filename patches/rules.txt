@@ -480,3 +480,9 @@ ZERO_NATIVES org.lwjgl.system.libc.LibCStdlib
 # 8 ms, so a long task backlog cannot freeze the render loop. super.pollTask() and the client
 # loop (Minecraft) are untouched; task order and results are unchanged.
 REDIRECT_VIRTUAL net.minecraft.util.thread.BlockableEventLoop pollTask()Z -> net.minecraft.util.thread.BrowserTaskSlicing pollTask
+# Preemption points inside a server tick (see BrowserTaskSlicing): after each
+# entity tick, each chunk's random ticks and each entity scanned for the
+# natural-spawn state. Optional rules: an unmatched descriptor only drops the point.
+REDIRECT_VIRTUAL net.minecraft.server.level.ServerLevel guardEntityTick(Ljava/util/function/Consumer;Lnet/minecraft/world/entity/Entity;)V -> net.minecraft.util.thread.BrowserTaskSlicing guardEntityTick
+REDIRECT_VIRTUAL net.minecraft.server.level.ServerLevel tickChunk(Lnet/minecraft/world/level/chunk/LevelChunk;I)V -> net.minecraft.util.thread.BrowserTaskSlicing tickChunk
+REDIRECT_VIRTUAL net.minecraft.world.level.NaturalSpawner$ChunkGetter query(JLjava/util/function/Consumer;)V -> net.minecraft.util.thread.BrowserTaskSlicing query

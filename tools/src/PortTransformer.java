@@ -208,6 +208,11 @@ public class PortTransformer implements ClassHolderTransformer {
                         MethodReference ref = invoke.getMethod();
                         String key = ref.getClassName() + "." + ref.getDescriptor();
                         MethodReference to = REDIRECTS.get(key);
+                        if (to != null && to.equals(self)) {
+                            // A redirect target may call the method it replaces; never
+                            // rewrite that call, or the target would recurse into itself.
+                            to = null;
+                        }
                         if (to == null && invoke.getType() == InvocationType.VIRTUAL) {
                             MethodReference virtualTo = VIRTUAL_REDIRECTS.get(key);
                             if (virtualTo != null && !virtualTo.equals(self)) {
