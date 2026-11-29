@@ -30,14 +30,27 @@ import org.teavm.model.instructions.InvokeInstruction;
  * BODY owner name+desc -> newOwner newName
  *     Replaces one method body with a call to a static method (receiver first for instance methods).
  *     Used for code paths that need native facilities (Unsafe, OSHI, JNI) in the original.
+ * TRACE id owner name+desc
+ *     Inserts mcport.rt.patch.Trace.mark(id) at method entry. Pure diagnostics: it only prints a
+ *     line to the host page's log so a startup hang or crash can be narrowed to one stage.
  */
 public class PortTransformer implements ClassHolderTransformer {
     private static final Map<String, MethodReference> REDIRECTS = new HashMap<>();
+    /**
+     * REDIRECT_VIRTUAL: like REDIRECT, but only for virtual/interface call sites, so
+     * {@code super.m()} keeps its non-virtual meaning, and never inside the target
+     * method itself (a wrapper that forwards to the original call must not recurse).
+     */
+    private static final Map<String, MethodReference> VIRTUAL_REDIRECTS = new HashMap<>();
     private static final Map<String, Map<MethodDescriptor, MethodReference>> BODIES = new HashMap<>();
     private static final Map<String, Integer> APPLIED = new HashMap<>();
     private static final java.util.Set<String> STUB_CLASSES = new java.util.HashSet<>();
     private static final Map<String, java.util.Set<MethodDescriptor>> STUBS = new HashMap<>();
     private static final java.util.Set<String> ZERO_NATIVES = new java.util.HashSet<>();
+    /** owner + "." + name+descriptor -> instrumentation id from a TRACE rule. */
+    private static final Map<String, Integer> TRACES = new HashMap<>();
+    private static final MethodReference TRACE_METHOD =
+            new MethodReference("mcport.rt.patch.Trace", "mark", ValueType.INTEGER, ValueType.VOID);
 
     static {
         String file = System.getProperty("port.rules");
@@ -61,22 +74,29 @@ public class PortTransformer implements ClassHolderTransformer {
                         STUBS.computeIfAbsent(p[1], k -> new java.util.HashSet<>()).add(MethodDescriptor.parse(p[2]));
                         continue;
                     }
+                    if (p[0].equals("TRACE") && p.length == 4) {
+                        TRACES.put(p[2] + "." + MethodDescriptor.parse(p[3]), Integer.valueOf(p[1]));
+                        continue;
+                    }
                     if (p.length != 6 || !p[3].equals("->")) {
                         throw new IllegalArgumentException("bad rule: " + line);
                     }
                     MethodDescriptor desc = MethodDescriptor.parse(p[2]);
                     boolean isStatic = p[0].endsWith("_STATIC");
-                    String kind = p[0].replace("_STATIC", "");
+                    boolean objectReceiver = p[0].endsWith("_OBJECT");
+                    String kind = p[0].replace("_STATIC", "").replace("_OBJECT", "");
                     ValueType[] sig = desc.getSignature();
                     ValueType[] target = sig;
                     if (!isStatic) {
                         target = new ValueType[sig.length + 1];
-                        target[0] = ValueType.object(p[1]);
+                        target[0] = ValueType.object(objectReceiver ? "java.lang.Object" : p[1]);
                         System.arraycopy(sig, 0, target, 1, sig.length);
                     }
                     MethodReference to = new MethodReference(p[4], p[5], target);
                     if (kind.equals("REDIRECT")) {
                         REDIRECTS.put(p[1] + "." + desc, to);
+                    } else if (kind.equals("REDIRECT_VIRTUAL")) {
+                        VIRTUAL_REDIRECTS.put(p[1] + "." + desc, to);
                     } else if (kind.equals("BODY")) {
                         BODIES.computeIfAbsent(p[1], k -> new HashMap<>()).put(desc, to);
                     } else {
@@ -103,14 +123,64 @@ public class PortTransformer implements ClassHolderTransformer {
     @Override
     public void transformClass(ClassHolder cls, ClassHolderTransformerContext context) {
         Map<MethodDescriptor, MethodReference> bodies = BODIES.get(cls.getName());
+        // Every BODY/BODY_STATIC rule is required. Report the exact owner+descriptor and
+        // fail immediately if the class is present but the descriptor has drifted.
+        if (bodies != null) {
+            for (Map.Entry<MethodDescriptor, MethodReference> rule : bodies.entrySet()) {
+                boolean matched = false;
+                for (MethodHolder candidate : cls.getMethods()) {
+                    if (candidate.getDescriptor().equals(rule.getKey())) {
+                        matched = true;
+                        break;
+                    }
+                }
+                System.out.println("PATCH_RULE_MATCH " + cls.getName() + "." + rule.getKey()
+                        + " matched=" + matched);
+                if (!matched) {
+                    throw new IllegalStateException("Required BODY/BODY_STATIC rule did not match: "
+                            + cls.getName() + "." + rule.getKey());
+                }
+            }
+        }
         boolean stubAll = STUB_CLASSES.contains(cls.getName());
         java.util.Set<MethodDescriptor> stubs = STUBS.get(cls.getName());
         boolean zeroNatives = ZERO_NATIVES.contains(cls.getName());
+        if (bodies != null && (cls.getName().equals("io.netty.buffer.VarHandleByteBufferAccess")
+                || cls.getName().equals("io.netty.util.internal.PlatformDependent0"))) {
+            for (Map.Entry<MethodDescriptor, MethodReference> rule : bodies.entrySet()) {
+                boolean found = false;
+                for (MethodHolder candidate : cls.getMethods()) {
+                    if (candidate.getDescriptor().equals(rule.getKey())) {
+                        found = true;
+                        break;
+                    }
+                }
+                System.out.println("PATCH_RULE_DIAG " + cls.getName() + "." + rule.getKey() + " matched=" + found);
+            }
+            for (MethodHolder candidate : cls.getMethods()) {
+                if (candidate.getName().equals("equals") || candidate.getName().equals("hashCodeAscii")
+                        || candidate.getName().equals("getShort") || candidate.getName().equals("putShort")
+                        || candidate.getName().startsWith("get") || candidate.getName().startsWith("set")) {
+                    System.out.println("PATCH_METHOD_DIAG " + cls.getName() + "." + candidate.getDescriptor()
+                            + " static=" + candidate.hasModifier(ElementModifier.STATIC));
+                }
+            }
+        }
         for (MethodHolder method : cls.getMethods()) {
+            // ZERO_NATIVES is a blanket fallback for natives nothing else covers. An explicit
+            // BODY/STUB rule for the same method must win, otherwise rules such as
+            // MemoryAccessJNI.getPointerSize() -> 8 or MemoryUtil.getPageSize() are silently
+            // replaced by "return 0".
+            boolean explicitRule = (bodies != null && bodies.containsKey(method.getDescriptor()))
+                    || (stubs != null && stubs.contains(method.getDescriptor()));
             if (zeroNatives && method.hasModifier(ElementModifier.NATIVE)) {
-                zeroBody(method);
-                count("ZERO_NATIVE " + cls.getName() + "." + method.getDescriptor());
-                continue;
+                if (explicitRule) {
+                    count("ZERO_NATIVE_SKIPPED_EXPLICIT_RULE " + cls.getName() + "." + method.getDescriptor());
+                } else {
+                    zeroBody(method);
+                    count("ZERO_NATIVE " + cls.getName() + "." + method.getDescriptor());
+                    continue;
+                }
             }
             if ((stubAll || (stubs != null && stubs.contains(method.getDescriptor())))
                     && !method.hasModifier(ElementModifier.ABSTRACT)) {
@@ -127,15 +197,28 @@ public class PortTransformer implements ClassHolderTransformer {
                 }
             }
             Program program = method.getProgram();
-            if (program == null || REDIRECTS.isEmpty()) {
+            if (program == null || (REDIRECTS.isEmpty() && VIRTUAL_REDIRECTS.isEmpty())) {
                 continue;
             }
+            MethodReference self = method.getReference();
             for (BasicBlock block : program.getBasicBlocks()) {
                 for (Instruction insn : block) {
                     if (insn instanceof InvokeInstruction) {
                         InvokeInstruction invoke = (InvokeInstruction) insn;
                         MethodReference ref = invoke.getMethod();
-                        MethodReference to = REDIRECTS.get(ref.getClassName() + "." + ref.getDescriptor());
+                        String key = ref.getClassName() + "." + ref.getDescriptor();
+                        MethodReference to = REDIRECTS.get(key);
+                        if (to != null && to.equals(self)) {
+                            // A redirect target may call the method it replaces; never
+                            // rewrite that call, or the target would recurse into itself.
+                            to = null;
+                        }
+                        if (to == null && invoke.getType() == InvocationType.VIRTUAL) {
+                            MethodReference virtualTo = VIRTUAL_REDIRECTS.get(key);
+                            if (virtualTo != null && !virtualTo.equals(self)) {
+                                to = virtualTo;
+                            }
+                        }
                         if (to != null) {
                             List<Variable> args = new ArrayList<>();
                             if (invoke.getInstance() != null) {
@@ -152,10 +235,73 @@ public class PortTransformer implements ClassHolderTransformer {
                 }
             }
         }
+        // Instrumentation pass: method-entry markers for TRACE rules. Independent of the passes
+        // above so a traced method can also be redirected/patched.
+        String tracePrefix = cls.getName() + ".";
+        java.util.Set<String> pendingTraces = new java.util.HashSet<>();
+        for (String key : TRACES.keySet()) {
+            if (key.startsWith(tracePrefix)) {
+                pendingTraces.add(key.substring(tracePrefix.length()));
+            }
+        }
+        for (MethodHolder method : cls.getMethods()) {
+            if (!pendingTraces.remove(method.getDescriptor().toString())) {
+                continue;
+            }
+            Integer traceId = TRACES.get(cls.getName() + "." + method.getDescriptor());
+            if (insertTrace(method, traceId.intValue())) {
+                count("TRACE " + cls.getName() + "." + method.getDescriptor());
+            } else {
+                System.out.println("TRACE_MISS " + cls.getName() + "." + method.getDescriptor());
+            }
+        }
+        // A typo in a TRACE rule would otherwise look exactly like "that stage was never reached".
+        for (String missing : pendingTraces) {
+            System.out.println("TRACE_MISS " + cls.getName() + "." + missing);
+        }
     }
 
-    /** Body becomes: throw new UnsupportedOperationException("<class>.<method> is unavailable in the browser"). */
-    private static void stubBody(MethodHolder method, String owner) {
+    /**
+     * Prepends mcport.rt.patch.Trace.mark(id) to a method body. Constructors get the call after
+     * the super() invocation so no instruction observes a partially initialised object.
+     */
+    private static boolean insertTrace(MethodHolder method, int id) {
+        Program program = method.getProgram();
+        if (program == null || method.hasModifier(ElementModifier.ABSTRACT)) {
+            return false;
+        }
+        java.util.Iterator<BasicBlock> blocks = program.getBasicBlocks().iterator();
+        if (!blocks.hasNext()) {
+            return false;
+        }
+        BasicBlock entry = blocks.next();
+        Variable value = program.createVariable();
+        org.teavm.model.instructions.IntegerConstantInstruction constant =
+                new org.teavm.model.instructions.IntegerConstantInstruction();
+        constant.setReceiver(value);
+        constant.setConstant(id);
+        InvokeInstruction invoke = new InvokeInstruction();
+        invoke.setType(InvocationType.SPECIAL);
+        invoke.setMethod(TRACE_METHOD);
+        invoke.setArguments(new Variable[] {value});
+
+        Instruction anchor = entry.getFirstInstruction();
+        if (anchor instanceof InvokeInstruction) {
+            InvokeInstruction first = (InvokeInstruction) anchor;
+            MethodReference target = first.getMethod();
+            if (first.getType() == InvocationType.SPECIAL && target != null
+                    && "<init>".equals(target.getName())) {
+                anchor.insertNext(constant);
+                constant.insertNext(invoke);
+                return true;
+            }
+        }
+        entry.addFirst(constant);
+        constant.insertNext(invoke);
+        return true;
+    }
+
+    /** Body becomes: throw new UnsupportedOperationException("<class>.<method> is unavailable in the browser"). */    private static void stubBody(MethodHolder method, String owner) {
         Program program = new Program();
         program.createVariable();
         for (int i = 0; i < method.parameterCount(); i++) {

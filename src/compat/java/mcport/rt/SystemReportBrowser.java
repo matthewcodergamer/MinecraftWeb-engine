@@ -12,6 +12,22 @@ public final class SystemReportBrowser {
     private SystemReportBrowser() {
     }
 
+    /**
+     * Minecraft.fillSystemReport: system diagnostics must never prevent the browser client
+     * from starting. The vanilla suppliers probe JVM management beans, OSHI and native
+     * platform details; those APIs are not present in TeaVM/WebAssembly.
+     */
+    public static void fillSystemReport(SystemReport report) {
+        report.setDetail("Operating System", "Browser");
+        report.setDetail("Runtime", "TeaVM WebAssembly GC");
+        report.setDetail("Graphics", "WebGPU");
+        report.setDetail("Processor Logical Cores", String.valueOf(logicalCores()));
+        report.setDetail("Device Memory (GB)", deviceMemory());
+        report.setDetail("Platform", platform());
+        report.setDetail("User Agent", userAgent());
+        report.setDetail("Java VM", "Not available in browser");
+    }
+
     /** lambda$new$3: "Memory (heap)". */
     public static Object heap() {
         return describeHeap();
@@ -55,4 +71,62 @@ public final class SystemReportBrowser {
 
     @JSBody(script = "return navigator.userAgent;")
     private static native String userAgent();
+    /**
+     * Minimal crash-safe replacement for Minecraft.fillSystemReport.
+     *
+     * The original method registers several lazy diagnostic lambdas. During early browser
+     * startup those lambdas can capture unavailable platform/render state and can themselves
+     * fail while Minecraft is trying to report the original startup error. Keep this report
+     * deliberately eager and string-only so report generation cannot invoke those lambdas.
+     */
+    public static SystemReport fillMinecraft(
+            SystemReport report,
+            net.minecraft.client.Minecraft minecraft,
+            net.minecraft.client.resources.language.LanguageManager languageManager,
+            String launchedVersion,
+            net.minecraft.client.Options options) {
+        if (report == null) {
+            report = new SystemReport();
+        }
+
+        report.setDetail("Launched Version", launchedVersion != null ? launchedVersion : "<unknown>");
+        report.setDetail("Platform", "Browser");
+        report.setDetail("Runtime", "TeaVM / WebAssembly");
+        report.setDetail("CPU", "Browser runtime");
+        report.setDetail("Memory", "Browser-managed");
+        report.setDetail("Backend library", "WebGPU / browser");
+        report.setDetail("Window size", "<not initialized>");
+        report.setDetail("Surface Info", "<not initialized>");
+        report.setDetail("Graphics Device", "<not initialized>");
+        report.setDetail("Graphics Backend", "WebGPU");
+        report.setDetail("Type", "Client");
+        report.setDetail("Locale", String.valueOf(java.util.Locale.getDefault()));
+        report.setDetail("System encoding", "<browser-managed>");
+        report.setDetail("File encoding", "<browser-managed>");
+        return report;
+    }
+
+
+    /** Crash-report uptime detail: the browser has no JVM ManagementFactory. */
+    public static String uptime() {
+        return "N/A (browser runtime)";
+    }
+
+
+    /**
+     * Crash-report uptime section: replace vanilla's invokedynamic suppliers so TeaVM
+     * never needs to resolve java.lang.management.ManagementFactory on this path.
+     * BODY instance replacements receive the original Minecraft receiver first.
+     */
+    public static void fillUptimeSafe(
+            net.minecraft.client.Minecraft minecraft,
+            net.minecraft.CrashReportCategory category) {
+        if (category != null) {
+            category.setDetail("JVM uptime", "N/A (browser runtime)");
+            category.setDetail("Wall uptime", "N/A (browser runtime)");
+            category.setDetail("High-res time", "N/A (browser runtime)");
+            category.setDetail("Client ticks", "N/A (browser runtime)");
+        }
+    }
+
 }

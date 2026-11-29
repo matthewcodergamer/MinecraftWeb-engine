@@ -53,23 +53,61 @@
     const dpr = window.devicePixelRatio || 1;
     const forced = parseFloat(params.get('scale'));
     if (forced > 0) return forced;
+    // Runtime pin for diagnostics (cdp.py's CPU-bound soak); 0/undefined = automatic.
+    const pinned = Number(globalThis.__mcForceScale);
+    if (pinned > 0) return pinned;
+    // The Java tick bridge lowers this bias when a device cannot hold 30 FPS.
+    // Fill rate is the one cost that scales directly with pixels, and a
+    // slightly soft image is far better than a slideshow on a weak phone GPU.
+    let storedBias = 1;
+    try { storedBias = Number(localStorage.getItem('mc_scale_bias_v1')) || 1; } catch (e) {}
+    const bias = Math.min(1, Math.max(0.5, Number(globalThis.__mcScaleBias) || storedBias));
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
     const mobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
-    return mobile ? Math.min(dpr, 1.0) : Math.min(dpr, 2);
+    if (mobile) {
+      // A 1440p phone framebuffer is 3.7 MP; the Java client submits the whole
+      // frame every tick, so a mid-range mobile GPU cannot fill that at 30 fps.
+      // Start near 1.6 MP (roughly 850p wide) instead of waiting ~20 s for the
+      // adaptive bias to walk down from full resolution. The bias can still
+      // lower or raise it from here.
+      const mobileBudget = Math.sqrt(1_600_000 / (w * h));
+      return Math.max(0.5, Math.min(dpr, 1.0, mobileBudget) * bias);
+    }
+    // A Retina desktop window at DPR 2 spends four times the fill rate of the
+    // same window at DPR 1. The Java client records every draw on the CPU and
+    // the WebGPU backend submits the whole frame, so extra pixels directly
+    // steal frame time from the 2018 MacBook-class integrated GPU. Keep the
+    // framebuffer near 1.25 MP and let the browser upscale the canvas.
+    const budgetScale = Math.sqrt(1_250_000 / (w * h));
+    return Math.max(0.5, Math.max(0.7, Math.min(dpr, 1.25, budgetScale)) * bias);
   }
 
   function resize(initial) {
     const c = state.canvas;
     if (!c) return;
+    const oldScale = state.scale;
     state.scale = computeScale();
     const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
     const pw = Math.max(1, Math.round(w * state.scale)), ph = Math.max(1, Math.round(h * state.scale));
-    const changed = w !== state.cssW || h !== state.cssH || pw !== state.pixelW || ph !== state.pixelH;
+    const cssChanged = w !== state.cssW || h !== state.cssH;
+    const pixelChanged = pw !== state.pixelW || ph !== state.pixelH;
+    if (!initial && !cssChanged && !pixelChanged && state.scale === oldScale) return;
     state.cssW = w; state.cssH = h; state.pixelW = pw; state.pixelH = ph;
-    c.style.width = w + 'px';
-    c.style.height = h + 'px';
-    c.width = pw;
-    c.height = ph;
-    if (changed && !initial) {
+    /* Assigning canvas.width/height clears the drawing buffer even when the
+       value is unchanged. Mobile URL-bar resize events fire repeatedly, which
+       used to blank the framebuffer and show up as a white flash or tear line
+       over the world. Only touch the backing store when its size really
+       changes. */
+    if (cssChanged) {
+      c.style.width = w + 'px';
+      c.style.height = h + 'px';
+    }
+    if (pixelChanged) {
+      c.width = pw;
+      c.height = ph;
+    }
+    if ((cssChanged || pixelChanged) && !initial) {
       push({ type: EV.SDL_EVENT_WINDOW_RESIZED, data1: w, data2: h });
       push({ type: EV.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, data1: pw, data2: ph });
     }
@@ -84,11 +122,33 @@
     }
     c.tabIndex = 0;
     Object.assign(c.style, { position: 'fixed', left: '0', top: '0', display: 'block', outline: 'none',
-      touchAction: 'none', imageRendering: 'pixelated' });
+      touchAction: 'none', imageRendering: 'pixelated', background: '#000' });
     state.canvas = c;
     resize(true);
+    // The Java Window is constructed from the launcher's requested display
+    // size (usually 854x480), not from the browser viewport. SDL normally
+    // sends a resize event when the real window is mapped; without it the
+    // client keeps the stale logical size and MouseHandler.getScaledXPos()
+    // divides by it, so the GUI cursor is offset from the pointer. Publish the
+    // real CSS and framebuffer sizes before the first frame.
+    push({ type: EV.SDL_EVENT_WINDOW_RESIZED, data1: state.cssW, data2: state.cssH });
+    push({ type: EV.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, data1: state.pixelW, data2: state.pixelH });
     installInput(c);
-    window.addEventListener('resize', () => resize(false));
+    /* Coalesce resize bursts into one update per frame. On iOS the URL bar
+       can fire dozens of resize events while it slides; resizing the WebGPU
+       canvas in the middle of a frame is what produced the visible flicker. */
+    let resizeQueued = false;
+    const queueResize = () => {
+      if (resizeQueued) return;
+      resizeQueued = true;
+      const run = () => { resizeQueued = false; resize(false); };
+      if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+      else setTimeout(run, 16);
+    };
+    window.addEventListener('resize', queueResize);
+    window.addEventListener('orientationchange', queueResize);
+    // Called by the Java tick bridge after it lowers the render-scale bias.
+    globalThis.__mcQueueResize = queueResize;
     return c;
   }
 
@@ -162,10 +222,18 @@
   function requestLock() {
     const c = state.canvas;
     if (!c || document.pointerLockElement === c) return;
+    // Never let pointer-lock rejection become an unhandled rejection: headless
+    // CI and unfocused iframes reject it, but the game still runs without it.
+    const lock = (options) => {
+      try {
+        const q = options ? c.requestPointerLock(options) : c.requestPointerLock();
+        if (q && q.catch) q.catch(() => {});
+      } catch (e) { /* needs a user gesture */ }
+    };
     try {
       const p = c.requestPointerLock({ unadjustedMovement: true });
-      if (p && p.catch) p.catch(() => { try { c.requestPointerLock(); } catch (e) { /* needs a user gesture */ } });
-    } catch (e) { /* retried on the next click */ }
+      if (p && p.catch) p.catch(() => lock());
+    } catch (e) { lock(); }
   }
 
   function installInput(c) {
@@ -469,7 +537,19 @@
       state.title = H().cstr(titlePtr) || 'Minecraft';
       document.title = state.title;
       state.flags = flags;
-      createCanvas();
+      try {
+        createCanvas();
+      } catch (error) {
+        console.error('[MinecraftWeb SDL] SDL_CreateWindow failed while creating the browser canvas:', error);
+        setError('SDL_CreateWindow failed: ' + (error && error.message ? error.message : String(error)));
+        return 0;
+      }
+      if (!state.canvas) {
+        console.error('[MinecraftWeb SDL] SDL_CreateWindow did not create a canvas; returning a null handle.');
+        setError('SDL_CreateWindow did not create a browser canvas');
+        return 0;
+      }
+      console.info('[MinecraftWeb SDL] SDL_CreateWindow created browser canvas; handle=' + state.windowId);
       return state.windowId;
     },
     SDL_DestroyWindow: () => {},

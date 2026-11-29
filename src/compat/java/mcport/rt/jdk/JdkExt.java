@@ -138,7 +138,60 @@ public final class JdkExt {
                 return new SimpleParameterizedType(superclass, enclosing);
             }
         }
+        // Gson's TypeToken subclasses also rely on Signature metadata. TeaVM does not
+        // retain that metadata, so return a safe Object token instead of allowing Gson's
+        // constructor to throw "TypeToken must be created with a type argument".
+        // This is deliberately limited to Gson TypeToken subclasses; ordinary reflection
+        // keeps the original superclass result.
+        if (com.google.gson.reflect.TypeToken.class.isAssignableFrom(cls)) {
+            // Gson may construct TypeToken through an intermediate anonymous/helper subclass.
+            // TeaVM drops Signature attributes, so checking only the immediate superclass
+            // misses those subclasses and Gson throws "TypeToken must be created with a type argument".
+            // Synthesize a valid parameterized token for every Gson TypeToken descendant.
+            return new SimpleParameterizedType(com.google.gson.reflect.TypeToken.class, Object.class);
+        }
+        Type nettyCodecSuperclass = nettyCodecSuperclass(cls, superclass);
+        if (nettyCodecSuperclass != null) {
+            return nettyCodecSuperclass;
+        }
         return superclass;
+    }
+
+    // Netty resolves a codec's message type from Class.getGenericSuperclass() through
+    // ReflectionUtil.resolveTypeParameter() when it builds a TypeParameterMatcher. TeaVM keeps
+    // no Signature attributes, so this method would return the raw superclass and Netty's
+    // matcher would degrade to Object, accepting every message. The client pipeline then feeds
+    // an UnconfiguredPipelineHandler configuration task to PacketEncoder, whose Packet cast
+    // traps. Reconstruct the erased type argument for each codec the client installs. Other
+    // subclasses keep the old fallback so handlers such as LegacyServerPinger are unaffected.
+    private static Type nettyCodecSuperclass(Class<?> cls, Class<?> superclass) {
+        if (superclass == io.netty.handler.codec.MessageToByteEncoder.class) {
+            if (cls == net.minecraft.network.PacketEncoder.class) {
+                return new SimpleParameterizedType(superclass, net.minecraft.network.protocol.Packet.class);
+            }
+            if (cls == net.minecraft.network.CipherEncoder.class
+                    || cls == net.minecraft.network.CompressionEncoder.class
+                    || cls == net.minecraft.network.Varint21LengthFieldPrepender.class) {
+                return new SimpleParameterizedType(superclass, io.netty.buffer.ByteBuf.class);
+            }
+        }
+        if (superclass == io.netty.handler.codec.MessageToMessageEncoder.class
+                && cls == net.minecraft.network.PacketBundleUnpacker.class) {
+            return new SimpleParameterizedType(superclass, net.minecraft.network.protocol.Packet.class);
+        }
+        if (superclass == io.netty.handler.codec.MessageToMessageDecoder.class) {
+            if (cls == net.minecraft.network.PacketBundlePacker.class) {
+                return new SimpleParameterizedType(superclass, net.minecraft.network.protocol.Packet.class);
+            }
+            if (cls == net.minecraft.network.CipherDecoder.class) {
+                return new SimpleParameterizedType(superclass, io.netty.buffer.ByteBuf.class);
+            }
+        }
+        if (superclass == io.netty.channel.SimpleChannelInboundHandler.class
+                && cls == net.minecraft.network.Connection.class) {
+            return new SimpleParameterizedType(superclass, net.minecraft.network.protocol.Packet.class);
+        }
+        return null;
     }
 
     private static final class SimpleParameterizedType implements ParameterizedType {
@@ -202,16 +255,17 @@ public final class JdkExt {
         return null;
     }
 
-    /** Class.getModule(): the browser runtime has no module layer; consumers below treat it as absent. */
-    public static Object classGetModule(Class<?> cls) {
-        return null;
+    /** Class.getModule(): the browser runtime has no module layer; return a stable probe target. */
+    public static java.lang.Module classGetModule(Class<?> cls) {
+        return java.lang.ModuleLayer.boot().modules().iterator().next();
     }
 
-    public static Object moduleGetLayer(Object module) {
-        return null;
+    public static java.lang.ModuleLayer moduleGetLayer(java.lang.Module module) {
+        return java.lang.ModuleLayer.boot();
     }
 
-    public static java.util.Optional<Object> moduleLayerFindModule(Object layer, String name) {
+    public static java.util.Optional<java.lang.Module> moduleLayerFindModule(
+            java.lang.ModuleLayer layer, String name) {
         return java.util.Optional.empty();
     }
 
@@ -226,6 +280,10 @@ public final class JdkExt {
 
     public static void threadDumpStack() {
         new Exception("Stack trace").printStackTrace();
+    }
+
+    /** No hardware spin hint in Wasm GC; the callers only use it as a yield hint. */
+    public static void threadOnSpinWait() {
     }
 
     /** Shutdown hooks never run: a browser tab is torn down without notice (state is saved explicitly). */
@@ -262,6 +320,15 @@ public final class JdkExt {
     }
 
     // java.util
+    /**
+     * {@code TimeUnit.convert(Duration)} is a Java 9 addition absent from TeaVM's class library.
+     * Same semantics as the JDK: total nanoseconds, then let the unit's own conversion truncate.
+     */
+    public static long timeUnitConvert(java.util.concurrent.TimeUnit unit, java.time.Duration duration) {
+        long nanos = duration.getSeconds() * 1_000_000_000L + duration.getNano();
+        return unit.convert(nanos, java.util.concurrent.TimeUnit.NANOSECONDS);
+    }
+
     public static <T> java.util.Iterator<T> spliteratorsIterator(Spliterator<? extends T> spliterator) {
         java.util.Objects.requireNonNull(spliterator);
         return new java.util.Iterator<T>() {
@@ -356,5 +423,13 @@ public final class JdkExt {
             p = p.resolve(m);
         }
         return p;
+    }
+
+    /** {@code ByteBuffer.slice(int, int)} is a Java 13 addition absent from TeaVM's library. */
+    public static java.nio.ByteBuffer byteBufferSlice(java.nio.ByteBuffer buffer, int index, int length) {
+        java.nio.ByteBuffer duplicate = buffer.duplicate();
+        duplicate.position(index);
+        duplicate.limit(index + length);
+        return duplicate.slice();
     }
 }

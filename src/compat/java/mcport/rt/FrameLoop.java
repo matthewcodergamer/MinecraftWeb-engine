@@ -28,6 +28,11 @@ public final class FrameLoop {
     }
 
     public static void endFrame() {
+        boolean trace = BrowserRuntime.verbose();
+        if (trace) {
+            BrowserRuntime.report("trace", "frame-loop-endframe-enter");
+        }
+        long hooksStart = System.nanoTime();
         for (int i = 0; i < HOOKS.size(); i++) {
             try {
                 HOOKS.get(i).run();
@@ -36,30 +41,18 @@ public final class FrameLoop {
             }
         }
         frameStats();
-        waitForNextFrame(vsync);
+        FrameProfiler.hooks(System.nanoTime() - hooksStart);
+        if (trace) {
+            BrowserRuntime.report("trace", "frame-loop-wait-enter");
+        }
+        FrameLoopAsync.waitForNextFrame(vsync);
     }
-
-    @Async
-    private static native void waitForNextFrame(boolean vsync);
-
-    private static void waitForNextFrame(boolean vsync, AsyncCallback<Void> callback) {
-        schedule(vsync, () -> callback.complete(null));
-    }
-
-    @JSFunctor
-    interface Resume extends JSObject {
-        void run();
-    }
-
-    @JSBody(params = {"vsync", "resume"}, script = ""
-            + "if (vsync || document.hidden) { requestAnimationFrame(function() { resume(); }); return; }"
-            + "var ch = window.__mcFrameChannel || (window.__mcFrameChannel = new MessageChannel());"
-            + "ch.port1.onmessage = function() { resume(); }; ch.port2.postMessage(0);")
-    private static native void schedule(boolean vsync, Resume resume);
 
     @JSBody(script = ""
             + "var s = window.__mcFrames || (window.__mcFrames = {count: 0, last: performance.now(), fps: 0, frameMs: 0});"
             + "var now = performance.now(); s.count++;"
+            + "if (s.resumeAt) { var w = now - s.resumeAt; s.workMs = w;"
+            + "  s.workAvg = s.workAvg ? s.workAvg * 0.9 + w * 0.1 : w; s.resumeAt = 0; }"
             + "if (now - s.last >= 1000) { s.fps = s.count * 1000 / (now - s.last); s.count = 0; s.last = now;"
             + "  if (window.__mcOnFps) window.__mcOnFps(s.fps); }")
     private static native void frameStats();

@@ -15,16 +15,15 @@ import java.util.concurrent.TimeUnit;
  * started on demand up to maximumPoolSize and retire after keepAlive when idle.
  */
 public class TThreadPoolExecutor extends AbstractExecutorService {
-    private final Object lock = new Object();
     private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
     private final BlockingQueue<Runnable> workQueue;
     private int corePoolSize;
     private int maximumPoolSize;
     private long keepAliveMillis;
     private ThreadFactory threadFactory;
-    private int workers;
-    private int idle;
-    private boolean shutdown;
+    private volatile int workers;
+    private volatile int idle;
+    private volatile boolean shutdown;
 
     public TThreadPoolExecutor(int corePoolSize, int maximumPoolSize, long keepAliveTime, TimeUnit unit,
             BlockingQueue<Runnable> workQueue) {
@@ -48,62 +47,58 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
         if (command == null) {
             throw new NullPointerException();
         }
-        boolean spawn;
-        synchronized (lock) {
-            if (shutdown) {
-                throw new RejectedExecutionException("executor shut down");
-            }
-            tasks.addLast(command);
-            spawn = idle == 0 && workers < Math.max(1, maximumPoolSize);
-            if (spawn) {
-                workers++;
-            } else {
-                lock.notify();
-            }
+        if (shutdown) {
+            throw new RejectedExecutionException("executor shut down");
         }
-        if (spawn) {
+        tasks.addLast(command);
+        if ((idle == 0 || workers == 0) && workers < Math.max(1, maximumPoolSize)) {
+            workers++;
             Thread t = threadFactory.newThread(this::workerLoop);
             if (t == null) {
-                synchronized (lock) {
-                    workers--;
-                }
+                workers--;
                 throw new RejectedExecutionException("thread factory returned null");
             }
             t.start();
         }
     }
 
+    /** See TForkJoinPool.SLICE_MS: workers share the render loop's only thread. */
+    private static final long SLICE_MS = 4;
+
     private void workerLoop() {
+        long deadline = System.currentTimeMillis() + keepAliveMillis;
+        long sliceStart = System.currentTimeMillis();
+        int emptyPolls = 0;
         while (true) {
-            Runnable task;
-            synchronized (lock) {
-                long deadline = System.currentTimeMillis() + keepAliveMillis;
-                while (tasks.isEmpty()) {
-                    if (shutdown) {
-                        workers--;
-                        lock.notifyAll();
-                        return;
-                    }
-                    long left = deadline - System.currentTimeMillis();
-                    if (workers > corePoolSize && left <= 0) {
-                        workers--;
-                        return;
-                    }
-                    idle++;
-                    try {
-                        if (workers > corePoolSize) {
-                            lock.wait(Math.max(1, left));
-                        } else {
-                            lock.wait();
-                        }
-                    } catch (InterruptedException e) {
-                        // re-check state
-                    } finally {
-                        idle--;
-                    }
+            Runnable task = tasks.pollFirst();
+            while (task == null) {
+                if (shutdown) {
+                    workers--;
+                    return;
+                }
+                long left = deadline - System.currentTimeMillis();
+                if (workers > corePoolSize && left <= 0) {
+                    workers--;
+                    return;
+                }
+                idle++;
+                try {
+                    // Cooperative Wasm-GC fibers must yield through the event loop;
+                    // do not wait on the executor monitor from a worker fiber.
+                    // Core workers used to poll every millisecond forever: a few
+                    // single-thread executors then woke the page hundreds of times
+                    // a second just to find an empty queue. Back off to 8 ms.
+                    Thread.sleep(workers > corePoolSize ? Math.max(1, Math.min(left, 10)) : idleDelay(emptyPolls++));
+                } catch (InterruptedException e) {
+                    // Re-check shutdown and queued work after interruption.
+                } finally {
+                    idle--;
                 }
                 task = tasks.pollFirst();
+                sliceStart = System.currentTimeMillis();
             }
+            emptyPolls = 0;
+
             Thread self = Thread.currentThread();
             beforeExecute(self, task);
             Throwable thrown = null;
@@ -113,6 +108,10 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
                 thrown = t;
             }
             afterExecute(task, thrown);
+            // Keep-alive is an idle timeout, not a total worker lifetime: a
+            // cached-pool worker that has been busy for a while must still get
+            // a full keepAlive window before it retires.
+            deadline = System.currentTimeMillis() + keepAliveMillis;
             if (thrown != null) {
                 Thread.UncaughtExceptionHandler h = self.getUncaughtExceptionHandler();
                 if (h != null) {
@@ -121,7 +120,20 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
                     thrown.printStackTrace();
                 }
             }
+            long now = System.currentTimeMillis();
+            if (now - sliceStart >= SLICE_MS) {
+                try {
+                    Thread.sleep(0);
+                } catch (InterruptedException e) {
+                    // Re-check shutdown and queued work after interruption.
+                }
+                sliceStart = System.currentTimeMillis();
+            }
         }
+    }
+
+    private static long idleDelay(int emptyPolls) {
+        return Math.min(1L << Math.min(emptyPolls, 3), 8L);
     }
 
     protected void beforeExecute(Thread t, Runnable r) {
@@ -135,51 +147,41 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
 
     @Override
     public void shutdown() {
-        synchronized (lock) {
-            shutdown = true;
-            lock.notifyAll();
-        }
+        shutdown = true;
     }
 
     @Override
     public List<Runnable> shutdownNow() {
-        synchronized (lock) {
-            shutdown = true;
-            List<Runnable> left = new ArrayList<>(tasks);
-            tasks.clear();
-            lock.notifyAll();
-            return left;
-        }
+        shutdown = true;
+        List<Runnable> left = new ArrayList<>(tasks);
+        tasks.clear();
+        return left;
     }
 
     @Override
     public boolean isShutdown() {
-        synchronized (lock) {
-            return shutdown;
-        }
+        return shutdown;
     }
 
     @Override
     public boolean isTerminated() {
-        synchronized (lock) {
-            return shutdown && workers == 0 && tasks.isEmpty();
-        }
+        return shutdown && workers == 0 && tasks.isEmpty();
     }
 
     @Override
     public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + unit.toMillis(timeout);
-        synchronized (lock) {
-            while (!(shutdown && workers == 0 && tasks.isEmpty())) {
-                long left = deadline - System.currentTimeMillis();
-                if (left <= 0) {
-                    return false;
-                }
-                lock.wait(left);
+        long timeoutMillis = unit.toMillis(timeout);
+        long deadline = System.currentTimeMillis() + timeoutMillis;
+        while (!(shutdown && workers == 0 && tasks.isEmpty())) {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 0) {
+                return false;
             }
-            return true;
+            Thread.sleep(Math.min(left, 10));
         }
+        return true;
     }
+
 
     public BlockingQueue<Runnable> getQueue() {
         return workQueue;
@@ -210,14 +212,10 @@ public class TThreadPoolExecutor extends AbstractExecutorService {
     }
 
     public int getPoolSize() {
-        synchronized (lock) {
-            return workers;
-        }
+        return workers;
     }
 
     public int getActiveCount() {
-        synchronized (lock) {
-            return workers - idle;
-        }
+        return workers - idle;
     }
 }

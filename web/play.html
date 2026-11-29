@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="icon" type="image/png" sizes="16x16" href="ui/icon_16x16.png">
-<link rel="icon" type="image/png" sizes="32x32" href="ui/icon_32.png">
+<link rel="icon" type="image/svg+xml" href="ui/grass_block_icon.svg">
+<link rel="manifest" href="site.webmanifest">
 <title>Minecraft</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overflow-x: hidden; overscroll-behavior: none; }
@@ -25,20 +25,57 @@
   html.embedded, html.embedded body { background: #000; }
   #stats { position: fixed; right: 6px; top: 4px; color: #fff; font: 11px monospace; text-shadow: 1px 1px #000;
     z-index: 5; pointer-events: none; }
+  /* Small Buy Me a Coffee badge, shown only while Java's TitleScreen is up. */
+  #bmc {
+    position: fixed;
+    top: max(10px, env(safe-area-inset-top));
+    right: max(10px, env(safe-area-inset-right));
+    z-index: 60;
+    width: 46px;
+    height: 46px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    background: #8b5e3c;
+    border: 2px solid rgba(0, 0, 0, .35);
+    box-shadow: inset 0 2px #a9714b, 0 3px 12px rgba(0, 0, 0, .45);
+    text-decoration: none;
+    transition: transform .15s ease, filter .15s ease;
+  }
+  #bmc:hover { transform: translateY(-2px) scale(1.04); filter: brightness(1.05); }
+  #bmc img { width: 28px; height: 28px; display: block; }
+  #bmc[hidden] { display: none; }
 </style>
 </head>
 <body>
+<a id="bmc" href="https://buymeacoffee.com/gamerstripd" target="_blank" rel="noopener"
+   aria-label="Buy me a coffee" title="Buy me a coffee"><img src="ui/bmc.svg" alt=""></a>
+<script>
+  // The badge belongs to the home screen, not the world HUD. Java publishes
+  // its current screen in __mc['boot-state']; keep the icon only on TitleScreen.
+  (function () {
+    var badge = document.getElementById('bmc');
+    var title = 'screen=net.minecraft.client.gui.screens.TitleScreen';
+    function syncBadge() {
+      var boot = String((window.__mc && window.__mc['boot-state']) || '');
+      badge.hidden = boot.indexOf(title) < 0;
+    }
+    syncBadge();
+    setInterval(syncBadge, 500);
+  })();
+</script>
 <div id="boot"><div id="boot-msg">Starting…</div><div class="bar"><div id="boot-bar"></div></div><pre id="boot-err"></pre></div>
 <div id="stats"></div>
-<script src="native/layout.js"></script>
-<script src="native/layout-shaders.js"></script>
-<script src="native/heap.js"></script>
-<script src="native/natives.js"></script>
-<script src="native/sdl.js"></script>
-<script src="native/shaders.js"></script>
-<script src="native/stb.js"></script>
-<script src="gpu/webgpu.js"></script>
+<script src="native/layout.js?v=20261127c"></script>
+<script src="native/layout-shaders.js?v=20261127c"></script>
+<script src="native/heap.js?v=20261127c"></script>
+<script src="native/natives.js?v=20261127c"></script>
+<script src="native/sdl.js?v=20261127c"></script>
+<script src="native/shaders.js?v=20261127c"></script>
+<script src="native/stb.js?v=20261127c"></script>
+<script src="gpu/webgpu.js?v=20261127c"></script>
 <script src="bridge.js"></script>
+<script src="native/audio.js?v=20261127c"></script>
 <script>
 // Host page of the browser port: loads the client jar's resources (packed from the user's own installation),
 // initialises the WebAssembly shader toolchain and the WebGPU device, then starts the real
@@ -48,17 +85,22 @@ const params = new URLSearchParams(location.search);
 const embedded = params.get('embedded') === '1';
 // All game parts live on the Hugging Face Space. The same files are also
 // available next to this page, which is used as an offline fallback.
-const HF_BASE = 'https://huggingface.co/spaces/matthewcodergamer/minecraft-browser/resolve/main/';
+const HF_BASE = 'https://matthewcodergamer-minecraft-browser.static.hf.space/';
+// The Space repository is capped at 1 GB, so the 112 MiB WebAssembly module
+// lives in a model repository and is streamed from there. Resources stay on
+// the Space next to this page. Hugging Face's CDN allows the cross-origin
+// range requests the OPFS downloader uses.
+const WASM_BASE = 'https://huggingface.co/matthewcodergamer/minecraft-web-client/resolve/main/';
+// Bumped on every deployed client build. The Space CDN caches the module and
+// its runtime for a long time, so an unversioned URL can keep serving an old
+// wasm build after a deployment.
+const MC_BUILD = '20261127c';
+// Cache Storage bucket for the two large client artifacts. bridge.js adds the
+// `mc-client-` prefix; bumping MC_BUILD changes the bucket, so a new client
+// never runs against stale bytes.
+const CLIENT_CACHE = MC_BUILD;
 if (embedded) document.documentElement.classList.add('embedded');
-// Direct hits on the canvas host must pass through the ad-supported launcher.
-if (!embedded) {
-  let passOK = false;
-  try {
-    const p = Number(sessionStorage.getItem('mw_play_pass'));
-    passOK = p > 0 && Date.now() - p < 21600000;
-  } catch (e) {}
-  if (!passOK) location.replace('/?from=game');
-}
+if (window.mcBridge && mcBridge.configureAssetCache) mcBridge.configureAssetCache(CLIENT_CACHE);
 
 // World handshake with the page that owns the menus. Java's ChunkBridge reads
 // these globals when the title screen is idle, so the host can apply the name,
@@ -119,18 +161,22 @@ window.addEventListener('message', (event) => {
   }
 });
 
-let progressLabel = 'Building terrain...';
+let progressLabel = 'Starting WebAssembly client...';
 const msg = (t) => {
   progressLabel = t;
   const el = document.getElementById('boot-msg');
   if (el) el.textContent = t;
   if (window.mcBridge) mcBridge.setProgress(window.__mcProgress || 0, t);
 };
+let barValue = 0;
 const bar = (f) => {
-  window.__mcProgress = f;
+  // Two independent downloads report progress; never let one drag the bar
+  // backwards when the other finishes first.
+  barValue = Math.max(barValue, f);
+  window.__mcProgress = barValue;
   const el = document.getElementById('boot-bar');
-  if (el) el.style.width = Math.round(f * 100) + '%';
-  if (window.mcBridge) mcBridge.setProgress(f, progressLabel);
+  if (el) el.style.width = Math.round(barValue * 100) + '%';
+  if (window.mcBridge) mcBridge.setProgress(barValue, progressLabel);
 };
 const fail = (t) => {
   // The Java client can report a fatal error more than once (crash report +
@@ -147,6 +193,9 @@ const fail = (t) => {
   if (window.mcBridge) mcBridge.javaError(t);
 };
 Error.stackTraceLimit = 100;
+// Fiber/monitor tracing is useful while debugging the runtime but emits
+// thousands of CDP console events and slows world creation. Keep it opt-in.
+window.__mcVerbose = /[?&]verbose=1/.test(location.search);
 window.__mcLog = (lvl, text) => console.log('[' + lvl + '] ' + text);
 window.__mcExit = (status) => {
   msg('Minecraft exited (' + status + ')');
@@ -155,27 +204,78 @@ window.__mcExit = (status) => {
   if (window.mcBridge && status) mcBridge.javaError('Minecraft exited (' + status + ')');
 };
 window.addEventListener('error', (e) => fail('ERROR: ' + e.message));
-window.addEventListener('unhandledrejection', (e) => fail('REJECTION: ' + (e.reason && e.reason.stack || e.reason)));
+window.addEventListener('unhandledrejection', (e) => {
+  // Browsers reject pointer lock in iframes, without a user gesture, or when
+  // the document lost focus. The client is fully playable without it, so a
+  // lock rejection must not be classified as a fatal Java crash.
+  const text = String((e.reason && (e.reason.name + ': ' + e.reason.message)) || e.reason || '');
+  if (/pointer\s*lock|user activation|document is not focused/i.test(text)) {
+    console.warn('Ignoring non-fatal pointer lock rejection: ' + text);
+    e.preventDefault();
+    return;
+  }
+  fail('REJECTION: ' + (e.reason && e.reason.stack || e.reason));
+});
 
-async function fetchWithProgress(url, label, from, to) {
+/* The two artifacts download in parallel on desktop. Weight their progress by
+   real size so the bar follows total bytes instead of jumping backwards when
+   the smaller archive finishes first. */
+const DL_WEIGHT_ASSETS = 64.7;
+const DL_WEIGHT_WASM = 111.9;
+const downloadState = { assets: 0, wasm: 0 };
+function downloadBar(kind, fraction) {
+  downloadState[kind] = Math.max(downloadState[kind] || 0, Math.max(0, Math.min(1, fraction || 0)));
+  const total = DL_WEIGHT_ASSETS + DL_WEIGHT_WASM;
+  const combined = (downloadState.assets * DL_WEIGHT_ASSETS
+    + downloadState.wasm * DL_WEIGHT_WASM) / total;
+  bar(0.95 * combined);
+}
+
+async function fetchWithProgress(url, label, from, to, useCache) {
   // Shared with the host page: ./-relative, range-chunked, resumable. iOS
   // Safari cannot survive a single 31 MB arrayBuffer() when backgrounded.
-  return mcBridge.fetchAsset('./' + url, {
+  // Absolute URLs are used by the GitHub Pages shell, which keeps the large
+  // WASM/resource artifacts on the canonical Hugging Face Space.
+  const target = /^https?:\/\//i.test(url) ? url : './' + url;
+  return mcBridge.fetchAsset(target, {
     retries: 2,
+    cacheName: useCache ? CLIENT_CACHE : null,
+    contentType: 'application/octet-stream',
     onProgress: (fraction, got, total) => {
       const mb = (n) => (n / 1048576).toFixed(0);
       msg(label + ' ' + mb(got) + ' / ' + mb(total || got) + ' MiB');
-      bar(from + (to - from) * (fraction || 0));
+      downloadBar('assets', fraction);
+    },
+    onCacheHit: (bytes) => {
+      msg(label + ' — loaded from this device (' + (bytes / 1048576).toFixed(0) + ' MiB, no download)');
+      downloadBar('assets', 1);
+    },
+    onCached: () => {
+      msg(label + ' — saved on this device for the next visit');
     },
   });
 }
 
+function reportBootStage(stage, detail) {
+  const t = Math.round(performance.now());
+  const payload = { source: 'mc-brain', type: 'java-stage', stage, detail: detail || '', t };
+  console.log('[TEAVM_BOOT] t=' + t + ' ' + stage + (detail ? ' ' + detail : ''));
+  if (window.parent !== window) window.parent.postMessage(payload, '*');
+}
+
 function loadClassicScript(src) {
   return new Promise((res, rej) => {
+    reportBootStage('client-script-load-start', src.startsWith('blob:') ? 'blob-url' : src);
     const s = document.createElement('script');
     s.src = src;
-    s.onload = res;
-    s.onerror = () => rej(new Error('failed to load ' + s.src));
+    s.onload = () => {
+      reportBootStage('client-script-load-complete');
+      res();
+    };
+    s.onerror = () => {
+      reportBootStage('client-script-load-error', s.src);
+      rej(new Error('failed to load ' + s.src));
+    };
     document.body.appendChild(s);
   });
 }
@@ -231,9 +331,250 @@ async function downloadPart(url, expected, onBytes) {
   return chunks;
 }
 
+/* Mobile browsers are killed while a 112 MiB wasm file sits in a JavaScript
+   ArrayBuffer, then again when it is copied into a Blob. Stream the bytes to
+   the Origin Private File System instead and compile straight from the
+   disk-backed File. On the next visit the same file is reused with no
+   download. Cache Storage remains the fallback for browsers without OPFS. */
+const WASM_CACHE_DIR = 'mc-client';
+const WASM_CACHE_KEY = 'client-' + String(MC_BUILD).replace(/[^a-zA-Z0-9._-]/g, '') + '.wasm';
+let wasmCacheDirPromise = null;
+
+function wasmCacheDir() {
+  if (wasmCacheDirPromise) return wasmCacheDirPromise;
+  wasmCacheDirPromise = (async () => {
+    if (!navigator.storage || typeof navigator.storage.getDirectory !== 'function') return null;
+    try {
+      const root = await navigator.storage.getDirectory();
+      return await root.getDirectoryHandle(WASM_CACHE_DIR, { create: true });
+    } catch (error) {
+      console.warn('OPFS wasm cache unavailable', error);
+      return null;
+    }
+  })();
+  return wasmCacheDirPromise;
+}
+
+async function readWasmCache(dir) {
+  if (!dir) return null;
+  try {
+    const metaFile = await (await dir.getFileHandle(WASM_CACHE_KEY + '.json')).getFile();
+    const meta = JSON.parse(await metaFile.text());
+    const file = await (await dir.getFileHandle(WASM_CACHE_KEY)).getFile();
+    if (file.size > 0 && (!meta.size || Number(meta.size) === file.size)) return file;
+    console.warn('OPFS wasm cache size mismatch', meta.size, file.size);
+  } catch (error) {
+    /* A missing meta or a partial first download: fall through and refetch. */
+  }
+  return null;
+}
+
+async function writeWasmCacheMeta(dir, file) {
+  try {
+    const handle = await dir.getFileHandle(WASM_CACHE_KEY + '.json', { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(JSON.stringify({ build: MC_BUILD, size: file.size, saved: Date.now() }));
+    await writable.close();
+  } catch (error) {
+    console.warn('OPFS wasm cache metadata not saved', error);
+  }
+}
+
+async function downloadWasmToCache(absolute, dir, onProgress) {
+  const response = await fetch(absolute, {
+    cache: 'no-store',
+    headers: { Range: 'bytes=0-' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status + ' — ' + absolute);
+  if (!response.body || !response.body.getReader) throw new Error('streaming download unavailable');
+  const total = Number(response.headers.get('content-length')) || 0;
+  const handle = await dir.getFileHandle(WASM_CACHE_KEY, { create: true });
+  const writable = await handle.createWritable();
+  const reader = response.body.getReader();
+  let got = 0;
+  try {
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      await writable.write(step.value);
+      got += step.value.length;
+      onProgress(total ? Math.min(1, got / total) : 0, got, total);
+    }
+    await writable.close();
+  } catch (error) {
+    try { await writable.abort(); } catch (e) { /* already closed */ }
+    throw error;
+  }
+  const file = await handle.getFile();
+  if (total && file.size !== total) {
+    throw new Error('wasm download truncated (' + file.size + ' of ' + total + ' bytes)');
+  }
+  await writeWasmCacheMeta(dir, file);
+  return file;
+}
+
+async function compileWasmFile(file, absolute, options) {
+  const blobUrl = URL.createObjectURL(new Blob([file], { type: 'application/wasm' }));
+  try {
+    msg('Compiling WebAssembly client…');
+    return await TeaVM.wasmGC.load(blobUrl, options);
+  } catch (error) {
+    console.warn('cached wasm blob load failed; loading the URL directly', error);
+    return await TeaVM.wasmGC.load(absolute, options);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
+/* Download the wasm ourselves so the progress bar follows real bytes, then
+   compile it from a Blob URL. Cache Storage keeps the finished bytes for the
+   next visit; the HF signed CDN URL changes every time, so the HTTP cache
+   cannot do that on its own. */
+async function loadWasmModule(url, options) {
+  const absolute = new URL(url, location.href).href;
+  const mb = (n) => (n / 1048576).toFixed(0);
+  const dir = params.get('nocache') === '1' ? null : await wasmCacheDir();
+  if (dir) {
+    const cached = await readWasmCache(dir);
+    if (cached) {
+      msg('WebAssembly client loaded from this device (' + mb(cached.size) + ' MiB, no download)');
+      downloadBar('wasm', 1);
+      return await compileWasmFile(cached, absolute, options);
+    }
+    try {
+      msg('Downloading WebAssembly client…');
+      const file = await downloadWasmToCache(absolute, dir, (fraction, got, total) => {
+        msg('Downloading WebAssembly client ' + mb(got) + ' / ' + mb(total || got) + ' MiB');
+        downloadBar('wasm', fraction);
+      });
+      msg('WebAssembly client saved on this device for the next visit');
+      return await compileWasmFile(file, absolute, options);
+    } catch (error) {
+      console.warn('OPFS wasm download failed; falling back to Cache Storage', error);
+      msg('Retrying the WebAssembly client download…');
+    }
+  }
+  const buffer = await mcBridge.fetchAsset(absolute, {
+    retries: 1,
+    cacheName: CLIENT_CACHE,
+    contentType: 'application/wasm',
+    onProgress: (fraction, got, total) => {
+      msg('Downloading WebAssembly client ' + mb(got) + ' / ' + mb(total || got) + ' MiB');
+      downloadBar('wasm', fraction);
+    },
+    onCacheHit: (bytes) => {
+      msg('WebAssembly client loaded from this device (' + mb(bytes) + ' MiB, no download)');
+      downloadBar('wasm', 1);
+    },
+    onCached: () => msg('WebAssembly client saved on this device for the next visit'),
+  });
+  const blobUrl = URL.createObjectURL(new Blob([buffer], { type: 'application/wasm' }));
+  try {
+    msg('Compiling WebAssembly client…');
+    return await TeaVM.wasmGC.load(blobUrl, options);
+  } catch (blobError) {
+    // A browser that refuses blob: streaming still gets the real module.
+    console.warn('blob wasm load failed; loading the URL directly', blobError);
+    return await TeaVM.wasmGC.load(absolute, options);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
+async function loadWasmBrain() {
+  // The Hugging Face Space serves the module next to this page. The GitHub
+  // Pages shell intentionally keeps only the lightweight HTML/JS host and
+  // loads the same module from the canonical Space, so both URLs always run
+  // the exact same Java build instead of drifting copies.
+  //
+  // A module served from a local web server (how CI runs the smoke tests) is
+  // the build under test. Never replace it with the deployed Space build: a
+  // stale remote module made an uncompilable local build look like it had
+  // booted all the way to world generation.
+  const localHost = location.hostname === '127.0.0.1'
+    || location.hostname === 'localhost'
+    || location.hostname === '::1'
+    || location.hostname === '[::1]';
+  const mustUseLocalBuild = localHost || params.get('wasm') === '1';
+  try {
+    await loadClassicScript('minecraft-java-edition-v26.3.wasm-runtime.js?v=' + MC_BUILD);
+  } catch (error) {
+    if (mustUseLocalBuild) throw error;
+    console.warn('local WASM runtime unavailable; loading the canonical runtime', error);
+    await loadClassicScript(HF_BASE + 'minecraft-java-edition-v26.3.wasm-runtime.js?v=' + MC_BUILD);
+  }
+  if (!window.TeaVM || !TeaVM.wasmGC || typeof TeaVM.wasmGC.load !== 'function') {
+    throw new Error('TeaVM Wasm GC runtime did not expose TeaVM.wasmGC.load');
+  }
+  const options = {
+    installImports(imports) {
+      imports.mcHeap = {
+        heapView(addr, len) {
+          const heap = globalThis.__mcHeap;
+          if (!heap || !heap.buffer) throw new Error('mcHeap buffer is not initialized');
+          return new Int8Array(heap.buffer, addr, len);
+        },
+        isHeapView(view) {
+          const heap = globalThis.__mcHeap;
+          return !!(heap && heap.buffer && view && view.buffer === heap.buffer);
+        },
+      };
+    },
+  };
+  // The module is too large for the 1 GB Space repository, so the deployed
+  // client streams it from the model repository. A local build is always tried
+  // first when this page is served by CI, and is never replaced by a remote
+  // module: a stale deployed build must not make a broken checkout look green.
+  const localWasm = 'minecraft-java-edition-v26.3.wasm?v=' + MC_BUILD;
+  const remoteWasm = WASM_BASE + 'minecraft-java-edition-v26.3.wasm?v=' + MC_BUILD;
+  const wasmSources = mustUseLocalBuild ? [localWasm, remoteWasm] : [remoteWasm, localWasm];
+  let teavm = null;
+  let lastWasmError = null;
+  for (const source of wasmSources) {
+    try {
+      teavm = await loadWasmModule(source, options);
+      window.__mcWasmUrl = new URL(source, location.href).href;
+      break;
+    } catch (error) {
+      lastWasmError = error;
+      console.warn('WASM module source failed: ' + source, error);
+      if (mustUseLocalBuild) throw error;
+    }
+  }
+  if (!teavm) throw lastWasmError || new Error('no WebAssembly module source was available');
+  window.__mcTeaVM = teavm;
+  window.__mcRunMain = () => teavm.exports.main([]);
+  window.__mcEngine = 'wasm';
+  reportBootStage('wasm-gc-module-instantiated');
+}
+
 async function loadBrain() {
+  reportBootStage('client-bundle-load-enter');
+  // WebAssembly is the primary engine: the module compiles once and avoids the
+  // ~266 MiB JavaScript bundle, which is what exhausts mobile browser memory.
+  // The split JavaScript client remains as a fallback for browsers without
+  // Wasm GC (or when the WASM files are not deployed).
+  const forceWasm = params.get('wasm') === '1';
+  const forceJs = params.get('wasm') === '0' || params.has('js');
+  if (!forceJs) {
+    try {
+      await loadWasmBrain();
+      return;
+    } catch (error) {
+      if (forceWasm) throw error;
+      console.warn('WebAssembly client unavailable; falling back to JavaScript: ' +
+        (error && error.message ? error.message : error));
+      reportBootStage('wasm-gc-fallback', error && error.message ? error.message : String(error));
+      try { delete window.TeaVM; } catch (e) { /* ignore */ }
+      window.__mcTeaVM = null;
+      window.__mcRunMain = null;
+      window.__mcEngine = 'js';
+    }
+  } else {
+    window.__mcEngine = 'js';
+  }
   const explicit = params.get('js');
-  if (explicit) {
+  if (explicit && explicit !== '1') {
     await loadClassicScript(explicit + '.js');
     return;
   }
@@ -255,6 +596,8 @@ async function loadBrain() {
   const downloadTotal = manifest.downloadTotal
     || parts.reduce((n, p) => n + (p.size || 0), 0);
   const rawTotal = manifest.total || downloadTotal;
+  reportBootStage('client-bundle-manifest-ready',
+    'compressed_bytes=' + downloadTotal + ' raw_bytes=' + rawTotal + ' parts=' + parts.length);
   const received = new Array(parts.length).fill(0);
   const buffers = new Array(parts.length);
   const mb = (n) => (n / 1048576).toFixed(1);
@@ -299,12 +642,14 @@ async function loadBrain() {
   await Promise.all(Array.from({ length: Math.min(3, parts.length) }, worker));
   // buffers[i] is an array of stream chunks; flatten them into one Blob.
   const packed = new Blob([].concat.apply([], buffers));
+  reportBootStage('client-bundle-download-complete', 'compressed_bytes=' + packed.size);
   let scriptData = packed;
   if (manifest.encoding === 'gzip') {
     if (typeof DecompressionStream !== 'function') {
       throw new Error('This browser cannot decompress the client bundle (no DecompressionStream gzip).');
     }
     msg('Extracting Java Brain…');
+    reportBootStage('client-bundle-decompress-start');
     bar(0.985);
     const stream = packed.stream().pipeThrough(new DecompressionStream('gzip'));
     const reader = stream.getReader();
@@ -321,20 +666,42 @@ async function loadBrain() {
       }
     }
     scriptData = new Blob(chunks, { type: 'text/javascript' });
+    reportBootStage('client-bundle-decompress-complete', 'javascript_bytes=' + scriptData.size);
   }
   bar(1);
-  msg('Starting Java client…');
+  msg('Starting Java client (WebAssembly)…');
   await loadClassicScript(URL.createObjectURL(scriptData));
 }
 
 async function loadResources() {
-  const buf = await fetchWithProgress('client-resources.bin', 'Loading game resources', 0, 0.6);
+  // Prefer the copy next to the page (the Space and local dev server), then
+  // fall back to the canonical Space for the GitHub Pages shell. The archive is
+  // large, so it is deliberately not duplicated into the Pages repository.
+  const sources = ['minecraft-java-edition-v26.3-assets.bin', HF_BASE + 'minecraft-java-edition-v26.3-assets.bin'];
+  let buf = null;
+  let lastError = null;
+  for (const source of sources) {
+    try {
+      buf = await fetchWithProgress(source, 'Loading game resources', 0, 0.6, true);
+      break;
+    } catch (error) {
+      lastError = error;
+      console.warn('resource archive ' + source + ' failed', error);
+    }
+  }
+  if (!buf) throw lastError || new Error('could not load minecraft-java-edition-v26.3-assets.bin');
   const dv = new DataView(buf);
   if (dv.getUint32(0, false) !== 0x4D435253) throw new Error('bad resource archive');
   const len = dv.getUint32(4, true);
   const index = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, len)));
   const base = 8 + len;
   for (const k in index) index[k][0] += base;
+  const icuZoneInfo = Object.keys(index).find((name) =>
+    name.startsWith('com/ibm/icu/impl/data/') && name.endsWith('/zoneinfo64.res'));
+  if (!icuZoneInfo) {
+    throw new Error('Minecraft resource archive is missing ICU4J zoneinfo64.res; rebuild with scripts/pack_resources.py');
+  }
+  console.log('[RESOURCE_PREFLIGHT] ICU4J timezone bundle present: ' + icuZoneInfo);
   window.__mcResources = { index, data: buf };
 }
 
@@ -348,22 +715,67 @@ function showStats() {
   };
 }
 
+/**
+ * Long-session diagnostics. Chrome's renderer can be killed for running out
+ * of memory without raising a JS exception, so log heap and GPU resource
+ * counts continuously; cdp.py's soak mode reads the same snapshot.
+ */
+function installMemoryWatch() {
+  if (window.__mcMemWatch) return;
+  const snapshot = () => {
+    const F = window.__mcFrames || {};
+    const G = window.__mcWebGPU;
+    return {
+      t: Math.round(performance.now()),
+      fps: Math.round(F.fps || 0),
+      workMs: +(F.workAvg || 0).toFixed(2),
+      heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1,
+      totalHeapMB: performance.memory ? Math.round(performance.memory.totalJSHeapSize / 1048576) : -1,
+      gpu: G && G.snapshot ? G.snapshot() : null,
+    };
+  };
+  window.__mcSnapshot = snapshot;
+  window.__mcMemWatch = setInterval(() => {
+    try { console.log('[MW_MEM] ' + JSON.stringify(snapshot())); } catch (e) { /* diagnostics must not break the game */ }
+  }, 10000);
+}
+
 (async () => {
   try {
     msg('Loading game resources…');
-    await loadResources();
+    // The resource archive and the Java module are independent downloads.
+    // Running them one after the other added their full wall-clock times; on a
+    // desktop browser overlap them, while touch/low-memory devices keep the
+    // sequential path so two large buffers never coexist in the tab.
+    const deviceMemory = Number(navigator.deviceMemory) || 0;
+    const touch = (navigator.maxTouchPoints || 0) > 1
+      || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const parallelBoot = !touch && (deviceMemory === 0 || deviceMemory > 4);
+    const resourcesPromise = loadResources();
+    resourcesPromise.catch(() => { /* reported by the await below */ });
+    let brainPromise = null;
+    if (parallelBoot) {
+      brainPromise = loadBrain();
+      brainPromise.catch(() => { /* reported by the await below */ });
+    }
     msg('Starting shader compiler…');
-    bar(0.7);
     await __mcShaders.init('');
     msg('Starting graphics…');
-    bar(0.8);
     const webgpu = await __mcWebGPU.init();
     console.log(webgpu ? 'Graphics: WebGPU (' + __mcWebGPU.adapterName + ')' : 'Graphics: WebGPU unavailable, using WebGL2');
+    if (!webgpu) {
+      throw new Error('WebGPU could not start in this browser: ' + (__mcWebGPU.error || 'unknown reason') +
+        '. Minecraft 26.3 needs WebGPU (Chrome 113+ or Safari 18+).');
+    }
+    await resourcesPromise;
+    bar(0.75);
     msg('Loading Minecraft…');
-    bar(0.9);
-    await loadBrain();
+    if (!brainPromise) brainPromise = loadBrain();
+    await brainPromise;
+    reportBootStage('client-bundle-script-executed');
     bar(1);
     showStats();
+    installMemoryWatch();
     // The Minecraft window (the canvas) appears when the client creates it; hide the boot screen then.
     const waitCanvas = setInterval(() => {
       if (window.__mcSDL && __mcSDL.canvas && window.__mcWebGPU && __mcWebGPU.frame > 0) {
@@ -371,7 +783,29 @@ function showStats() {
         clearInterval(waitCanvas);
       }
     }, 100);
-    main([]);
+    // Cooperative-fiber heartbeat: this runs on the browser event loop even while
+    // the TeaVM main fiber is suspended. It records only stable, non-cyclic state.
+    if (!window.__mcFiberHeartbeat) {
+      let heartbeatTick = 0;
+      window.__mcFiberHeartbeat = setInterval(() => {
+        const mc = window.__mc || {};
+        const teavm = window.__mcTeaVM;
+        let exports = [];
+        try { exports = teavm && teavm.exports ? Object.keys(teavm.exports).slice(0, 20) : []; } catch (_) {}
+        console.log('[FIBER_HEARTBEAT] tick=' + (++heartbeatTick)
+          + ' stage=' + (mc.stage || 'unset')
+          + ' boot=' + (window.__mcBootStage || 'unset')
+          + ' teavm=' + (!!teavm)
+          + ' runMain=' + (typeof window.__mcRunMain)
+          + ' exports=' + exports.join(','));
+      }, 5000);
+    }
+    window.__mcBootStage = 'teavm-main-dispatch-enter';
+    reportBootStage(window.__mcBootStage);
+    if (typeof window.__mcRunMain === 'function') window.__mcRunMain();
+    else main([]);
+    window.__mcBootStage = 'teavm-main-dispatch-return';
+    reportBootStage(window.__mcBootStage);
     // The Java client reports fatal startup errors by setting
     // window.__mc.stage = 'failed'. Mirror that on the boot screen (and in the
     // owning page) instead of leaving the player on "Starting Java client…".

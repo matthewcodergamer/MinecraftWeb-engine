@@ -23,9 +23,7 @@ mod lighting;
 mod material;
 mod math;
 mod mesh;
-mod noise;
 mod textures;
-mod worldgen;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -49,7 +47,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Full day/night cycle used by the renderer-only sky. Vanilla is 20 minutes;
 /// a shorter cycle makes the feature visible while testing on a phone.
 const DAY_SECONDS: f32 = 600.0;
-const UNIFORM_SIZE: u64 = 240;
+const UNIFORM_SIZE: u64 = 256;
 
 /// Default view distance in chunks. The Java brain streams sections; this caps
 /// how far the Body will *draw* them, which is the memory/bandwidth lever on
@@ -62,6 +60,9 @@ static RENDER_DISTANCE: AtomicU32 = AtomicU32::new(DEFAULT_RENDER_DISTANCE);
 /// debugging (`?post=0`). The scene is rendered to an offscreen Rgba8 target
 /// and the fullscreen pass in `post.wgsl` grades it onto the swap chain.
 static POST_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// A/B switch for the live terrain lighting path; vanilla remains the default.
+static COMPLEMENTARY_ENABLED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Optional external time override (0 = sunrise, 0.25 = noon). Java can
@@ -90,6 +91,17 @@ pub fn set_post_enabled(on: bool) {
 #[wasm_bindgen]
 pub fn post_enabled() -> bool {
     POST_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Enable or disable the Complementary-inspired live terrain lightmap.
+#[wasm_bindgen]
+pub fn set_complementary_enabled(on: bool) {
+    COMPLEMENTARY_ENABLED.store(on, Ordering::Relaxed);
+}
+
+#[wasm_bindgen]
+pub fn complementary_enabled() -> bool {
+    COMPLEMENTARY_ENABLED.load(Ordering::Relaxed)
 }
 
 /// Chunk (16 m) view distance. Clamped so a bad host value cannot turn the
@@ -166,7 +178,6 @@ fn sky_state(time: f32) -> SkyState {
 }
 
 struct Renderer {
-    instance: wgpu::Instance,
     canvas: web_sys::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -208,6 +219,12 @@ struct Renderer {
     scene_view: wgpu::TextureView,
 
     stats_text: String,
+
+    /// Declared last so it is dropped after the surface and device. wgpu's web
+    /// backend reports "A valid external Instance reference no longer exists"
+    /// if the instance outlives its children, which can happen when the page
+    /// tears down or replaces the renderer.
+    instance: wgpu::Instance,
 }
 
 impl Renderer {
@@ -316,6 +333,17 @@ impl Renderer {
             14,
             [sky.sun_color[0], sky.sun_color[1], sky.sun_color[2], 1.0],
         );
+        // Keep the vanilla path as the default. Only calculate and upload
+        // Complementary-specific daylight inputs while the pack is enabled.
+        let use_complementary = COMPLEMENTARY_ENABLED.load(Ordering::Relaxed);
+        let complementary_uniform = if use_complementary {
+            let noon_factor = smoothstep(0.0, 1.0, sky.sun_dir[1].max(0.0));
+            let inv_noon_factor = 1.0 - noon_factor;
+            [noon_factor, inv_noon_factor, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+        write4(15, complementary_uniform);
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         self.horizon = sky.horizon;
         (pose.view_projection, pose.position)
@@ -323,8 +351,8 @@ impl Renderer {
 
     fn draw(&mut self) {
         self.sync_size();
-        // First real Java section arrives: retire the synthetic demo arena once.
-        // The dirty queue below rebuilds the Brain's sections incrementally.
+        // First real Java section arrives: clear the arena once. The dirty queue
+        // below then builds the Brain's sections incrementally.
         if bridge::take_reset() {
             self.arena.clear();
             self.visible.clear();
@@ -949,7 +977,6 @@ async fn init() -> Result<Renderer, JsValue> {
     let start_ms = js_sys::Date::now();
 
     Ok(Renderer {
-        instance,
         canvas,
         surface,
         device,
@@ -979,6 +1006,7 @@ async fn init() -> Result<Renderer, JsValue> {
         scene_texture,
         scene_view,
         stats_text,
+        instance,
     })
 }
 
@@ -1029,6 +1057,24 @@ fn create_depth(
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
+}
+
+/// Stops the render loop and releases the Rust body's GPU resources.
+///
+/// The hybrid page starts this renderer for the boot/loading visuals. Once the
+/// real Java client has presented its own WebGPU title screen, the body is
+/// hidden and its canvas can no longer be seen. Leaving the RAF loop and the
+/// chunk buffers alive would keep a second renderer consuming GPU memory and
+/// battery for the rest of the session, which also makes Chrome's renderer
+/// process more likely to be killed under memory pressure.
+#[wasm_bindgen]
+pub fn pause() {
+    FRAME_LOOP.with(|cell| {
+        cell.borrow_mut().take();
+    });
+    RENDERER.with(|cell| {
+        cell.borrow_mut().take();
+    });
 }
 
 fn start_frame_loop() {

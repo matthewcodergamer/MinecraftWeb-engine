@@ -11,6 +11,7 @@
     glslang: null,
     twgsl: null,
     handles: [null],
+    failedShaders: [],
   };
   globalThis.__mcShaders = S;
 
@@ -48,9 +49,12 @@
     Name: 5, MemberName: 6, EntryPoint: 15, TypeVoid: 19, TypeBool: 20, TypeInt: 21, TypeFloat: 22, TypeVector: 23,
     TypeMatrix: 24, TypeImage: 25, TypeSampler: 26, TypeSampledImage: 27, TypeArray: 28, TypeRuntimeArray: 29,
     TypeStruct: 30, TypePointer: 32, TypeFunction: 33, Constant: 43, Function: 54, FunctionParameter: 55,
-    FunctionEnd: 56, FunctionCall: 57, Variable: 59, Load: 61, Decorate: 71, MemberDecorate: 72, SampledImage: 86,
+    FunctionEnd: 56, FunctionCall: 57, Variable: 59, Load: 61, AccessChain: 65, Decorate: 71, MemberDecorate: 72,
+    CompositeExtract: 81, CopyObject: 83, SampledImage: 86, ImageFetch: 95, Image: 100,
+    ShiftRightLogical: 194, ShiftRightArithmetic: 195, ShiftLeftLogical: 196, BitwiseAnd: 199,
   };
-  const Dec = { Block: 2, BufferBlock: 3, ArrayStride: 6, MatrixStride: 7, BuiltIn: 11, Location: 30, Binding: 33, DescriptorSet: 34, Offset: 35 };
+  const Dec = { Block: 2, BufferBlock: 3, ArrayStride: 6, MatrixStride: 7, BuiltIn: 11, NonWritable: 24, Location: 30,
+    Binding: 33, DescriptorSet: 34, Offset: 35 };
   const SC = { UniformConstant: 0, Input: 1, Uniform: 2, Output: 3, PushConstant: 9, StorageBuffer: 12 };
 
   function str(words, i, end) {
@@ -158,10 +162,14 @@
   }
 
   function resourceName(m, v) {
-    const n = m.names[v.id];
-    if (n) return n;
     const ptr = m.types[v.type];
-    return m.names[stripArrays(m, ptr.pointee)] || m.names[ptr.pointee] || '';
+    const base = ptr && ptr.kind === 'pointer' ? stripArrays(m, ptr.pointee) : -1;
+    const decor = base >= 0 ? m.decor[base] || {} : {};
+    if (decor[Dec.Block] || decor[Dec.BufferBlock]) {
+      const block = m.names[base];
+      if (block) return block;
+    }
+    return m.names[v.id] || m.names[base] || (ptr && m.names[ptr.pointee]) || '';
   }
 
   /** Size in bytes of a type in a buffer block (uses the Offset/ArrayStride/MatrixStride decorations). */
@@ -194,6 +202,444 @@
     }
   }
 
+  const GLSL_TYPE_PATTERN = '(?:int|uint|float|double|bool|ivec[234]|uvec[234]|vec[234]|dvec[234]|bvec[234]|mat[234](?:x[234])?)';
+
+  function normalizeClampCalls(source, macros) {
+    const parsedType = (name) => {
+      let match = /^(int|uint|float|double|bool)$/.exec(name);
+      if (match) return { base: match[1], vec: 1, dims: 0 };
+      match = /^([iudb]?)vec([234])$/.exec(name);
+      if (match) {
+        const base = { i: 'int', u: 'uint', d: 'double', b: 'bool', '': 'float' }[match[1]];
+        return { base, vec: Number(match[2]), dims: 0 };
+      }
+      match = /^mat([234])(?:x([234]))?$/.exec(name);
+      if (match) {
+        const cols = Number(match[1]);
+        return { base: 'float', vec: match[2] ? Number(match[2]) : cols, cols, kind: 'matrix', dims: 0 };
+      }
+      return null;
+    };
+
+    const sameType = (a, b) => !!a && !!b && a.base === b.base && a.vec === b.vec &&
+      (a.dims || 0) === (b.dims || 0) && (a.kind || '') === (b.kind || '');
+
+    const typeLabel = (type) => {
+      if (!type || type.kind === 'matrix' || type.dims || type.base === 'bool') return null;
+      if (type.vec < 1 || type.vec > 4) return null;
+      if (type.vec === 1) return type.base;
+      const prefix = { int: 'i', uint: 'u', float: '', double: 'd' }[type.base];
+      return prefix === undefined ? null : prefix + 'vec' + type.vec;
+    };
+
+    const commonBase = (a, b) => {
+      if (a === 'bool' || b === 'bool') return null;
+      if (a === b) return a;
+      if ((a === 'int' && b === 'uint') || (a === 'uint' && b === 'int')) return 'uint';
+      if (a === 'double' || b === 'double') return 'double';
+      if (a === 'float' || b === 'float') return 'float';
+      return null;
+    };
+
+    const combine = (a, b) => {
+      if (!a || !b || a.kind === 'matrix' || b.kind === 'matrix' || a.dims || b.dims) return null;
+      const base = commonBase(a.base, b.base);
+      if (!base) return null;
+      if (a.vec !== 1 && b.vec !== 1 && a.vec !== b.vec) return null;
+      return { base, vec: Math.max(a.vec, b.vec), dims: 0 };
+    };
+
+    const stripCommentsAndDirectives = (text) => {
+      let out = '', i = 0;
+      while (i < text.length) {
+        if (text[i] === '/' && text[i + 1] === '/') {
+          const end = text.indexOf('\n', i);
+          const stop = end < 0 ? text.length : end;
+          out += ' '.repeat(stop - i);
+          i = stop;
+        } else if (text[i] === '/' && text[i + 1] === '*') {
+          const end = text.indexOf('*/', i + 2);
+          const stop = end < 0 ? text.length : end + 2;
+          out += text.slice(i, stop).replace(/[^\n]/g, ' ');
+          i = stop;
+        } else {
+          out += text[i++];
+        }
+      }
+      return out.split('\n').map((line) => /^\s*#/.test(line) ? ' '.repeat(line.length) : line).join('\n');
+    };
+
+    const vars = new Map(), funcs = new Map();
+    const sanitized = stripCommentsAndDirectives(source);
+    const declaration = new RegExp('\\b(' + GLSL_TYPE_PATTERN + ')\\b\\s+([A-Za-z_]\\w*)\\s*((?:\\[[^\\]]*\\]\\s*)*)', 'g');
+    let dm;
+    while ((dm = declaration.exec(sanitized))) {
+      const type = parsedType(dm[1]);
+      if (!type) continue;
+      let after = dm.index + dm[0].length;
+      while (/\s/.test(sanitized[after] || '')) after++;
+      if (sanitized[after] === '(') {
+        funcs.set(dm[2], type);
+        continue;
+      }
+      const dims = (dm[3].match(/\[/g) || []).length;
+      const variable = Object.assign({}, type, { dims });
+      const previous = vars.get(dm[2]);
+      vars.set(dm[2], previous === undefined || sameType(previous, variable) ? variable : null);
+    }
+
+    const builtinVars = {
+      gl_FragCoord: { base: 'float', vec: 4, dims: 0 },
+      gl_FragColor: { base: 'float', vec: 4, dims: 0 },
+      gl_FragDepth: { base: 'float', vec: 1, dims: 0 },
+      gl_FragData: { base: 'float', vec: 4, dims: 1 },
+      gl_FrontFacing: { base: 'bool', vec: 1, dims: 0 },
+      gl_PointCoord: { base: 'float', vec: 2, dims: 0 },
+      gl_PointSize: { base: 'float', vec: 1, dims: 0 },
+      gl_Position: { base: 'float', vec: 4, dims: 0 },
+      gl_VertexID: { base: 'int', vec: 1, dims: 0 },
+      gl_InstanceID: { base: 'int', vec: 1, dims: 0 },
+    };
+
+    const literalType = (raw) => {
+      const text = raw.toLowerCase();
+      if (text.endsWith('lf')) return { base: 'double', vec: 1, dims: 0 };
+      const hex = text.startsWith('0x');
+      if (!hex && text.endsWith('f')) return { base: 'float', vec: 1, dims: 0 };
+      if (!hex && /[.e]/.test(text)) return { base: 'float', vec: 1, dims: 0 };
+      if (text.endsWith('u')) return { base: 'uint', vec: 1, dims: 0 };
+      return { base: 'int', vec: 1, dims: 0 };
+    };
+
+    const tokenize = (text) => {
+      const tokens = [];
+      let i = 0;
+      while (i < text.length) {
+        const c = text[i];
+        if (/\s/.test(c)) { i++; continue; }
+        if (c === '/' && text[i + 1] === '/') {
+          const end = text.indexOf('\n', i);
+          i = end < 0 ? text.length : end;
+          continue;
+        }
+        if (c === '/' && text[i + 1] === '*') {
+          const end = text.indexOf('*/', i + 2);
+          i = end < 0 ? text.length : end + 2;
+          continue;
+        }
+        if (/[A-Za-z_]/.test(c)) {
+          let j = i + 1;
+          while (j < text.length && /[A-Za-z0-9_]/.test(text[j])) j++;
+          tokens.push({ k: 'id', v: text.slice(i, j) });
+          i = j;
+          continue;
+        }
+        if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(text[i + 1] || ''))) {
+          let j = i;
+          if (c === '0' && /[xX]/.test(text[i + 1] || '')) {
+            j = i + 2;
+            while (/[0-9a-fA-F]/.test(text[j] || '')) j++;
+            while (/[uU]/.test(text[j] || '')) j++;
+          } else {
+            while (/[0-9]/.test(text[j] || '')) j++;
+            if (text[j] === '.') {
+              j++;
+              while (/[0-9]/.test(text[j] || '')) j++;
+            }
+            if (/[eE]/.test(text[j] || '')) {
+              let k = j + 1;
+              if (/[+-]/.test(text[k] || '')) k++;
+              if (/[0-9]/.test(text[k] || '')) {
+                j = k;
+                while (/[0-9]/.test(text[j] || '')) j++;
+              }
+            }
+            while (/[uUlLfF]/.test(text[j] || '')) j++;
+          }
+          tokens.push({ k: 'num', v: text.slice(i, j) });
+          i = j;
+          continue;
+        }
+        const two = text.slice(i, i + 2);
+        if (['&&', '||', '<=', '>=', '==', '!=', '<<', '>>', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^='].includes(two)) {
+          tokens.push({ k: 'op', v: two });
+          i += 2;
+          continue;
+        }
+        tokens.push({ k: 'op', v: c });
+        i++;
+      }
+      return tokens;
+    };
+
+    const swizzleType = (type, swizzle) => {
+      if (!type || type.kind === 'matrix' || type.dims || type.vec < 2 || !swizzle) return null;
+      const groups = 'xyzwrgba stpq'.replace(' ', '');
+      const first = swizzle[0];
+      const group = 'xyzw'.includes(first) ? 'xyzw' : 'rgba'.includes(first) ? 'rgba' : 'stpq'.includes(first) ? 'stpq' : null;
+      if (!group) return null;
+      for (const ch of swizzle) if (!group.includes(ch)) return null;
+      if (swizzle.length > 4 || swizzle.length > type.vec) return null;
+      return { base: type.base, vec: swizzle.length, dims: 0 };
+    };
+
+    const indexType = (type, index) => {
+      if (!type) return null;
+      if (type.dims > 0) return Object.assign({}, type, { dims: type.dims - 1 });
+      if (type.kind === 'matrix') return { base: type.base, vec: type.vec, dims: 0 };
+      if (type.vec > 1) return { base: type.base, vec: 1, dims: 0 };
+      return null;
+    };
+
+    const floatMath = new Set([
+      'radians', 'degrees', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
+      'asinh', 'acosh', 'atanh', 'pow', 'exp', 'log', 'exp2', 'log2', 'sqrt', 'inversesqrt',
+      'floor', 'trunc', 'round', 'roundEven', 'ceil', 'fract',
+    ]);
+    const preserveType = new Set(['abs', 'sign', 'mod', 'normalize', 'faceforward', 'reflect', 'refract']);
+    const textureReturn = new Set([
+      'texture', 'textureProj', 'textureLod', 'textureOffset', 'textureProjOffset', 'textureLodOffset',
+      'textureProjLod', 'textureProjLodOffset', 'textureGrad', 'textureGradOffset', 'textureProjGrad',
+      'textureProjGradOffset', 'texelFetch', 'texelFetchOffset', 'textureGather', 'textureGatherOffset',
+      'imageLoad',
+    ]);
+
+    const inferExpression = (expression, macroDepth) => {
+      if (!expression || macroDepth > 8) return null;
+      const tokens = tokenize(expression);
+      let pos = 0;
+      const precedence = {
+        '||': 1, '&&': 2, '|': 3, '^': 4, '&': 5, '==': 6, '!=': 6,
+        '<': 7, '>': 7, '<=': 7, '>=': 7, '<<': 8, '>>': 8,
+        '+': 9, '-': 9, '*': 10, '/': 10, '%': 10,
+      };
+      const isOp = (value) => { const t = tokens[pos]; return !!t && t.k === 'op' && t.v === value; };
+      const eat = (value) => { if (isOp(value)) { pos++; return true; } return false; };
+
+      const resolveMacro = (name) => {
+        if (!macros || !macros.has(name) || macroDepth > 8) return null;
+        const value = (macros.get(name) || '').trim();
+        return value ? inferExpression(value, macroDepth + 1) : null;
+      };
+
+      const lookup = (name) => {
+        const macro = resolveMacro(name);
+        if (macro) return macro;
+        if (vars.has(name)) return vars.get(name);
+        if (builtinVars[name]) return builtinVars[name];
+        if (name === 'true' || name === 'false') return { base: 'bool', vec: 1, dims: 0 };
+        return null;
+      };
+
+      const inferCall = (name, args) => {
+        const constructor = parsedType(name);
+        if (constructor) return Object.assign({}, constructor, { dims: 0 });
+        if (name === 'min' || name === 'max' || name === 'clamp') {
+          let type = null;
+          for (const arg of args) {
+            type = type ? combine(type, arg) : arg;
+            if (!type) return null;
+          }
+          return type;
+        }
+        if (name === 'mix') return args[0] ? Object.assign({}, args[0], { dims: 0 }) : null;
+        if (name === 'step') return args[1] ? Object.assign({}, args[1], { dims: 0 }) : null;
+        if (name === 'smoothstep') return args[2] ? Object.assign({}, args[2], { dims: 0 }) : null;
+        if (floatMath.has(name)) {
+          const arg = args[0];
+          if (!arg) return null;
+          return { base: arg.base === 'double' || args.some((a) => a && a.base === 'double') ? 'double' : 'float', vec: arg.vec, dims: 0 };
+        }
+        if (preserveType.has(name)) return args[0] ? Object.assign({}, args[0], { dims: 0 }) : null;
+        if (name === 'length' || name === 'distance' || name === 'dot' || name === 'determinant') {
+          return { base: args.some((a) => a && a.base === 'double') ? 'double' : 'float', vec: 1, dims: 0 };
+        }
+        if (name === 'cross') {
+          const arg = args[0];
+          return arg ? { base: arg.base === 'double' ? 'double' : 'float', vec: 3, dims: 0 } : null;
+        }
+        if (textureReturn.has(name)) return { base: 'float', vec: 4, dims: 0 };
+        if (name === 'textureSize' || name === 'imageSize') return { base: 'int', vec: 2, dims: 0 };
+        if (name === 'any' || name === 'all') return { base: 'bool', vec: 1, dims: 0 };
+        if (name === 'not' || name === 'isnan' || name === 'isinf') {
+          return { base: 'bool', vec: args[0] ? args[0].vec : 1, dims: 0 };
+        }
+        if (name === 'floatBitsToInt' || name === 'floatBitsToUint' ||
+            name === 'intBitsToFloat' || name === 'uintBitsToFloat' ||
+            name === 'bitCount' || name === 'findLSB' || name === 'findMSB' ||
+            name === 'bitfieldReverse') {
+          const arg = args[0];
+          if (!arg) return null;
+          const base = name === 'floatBitsToInt' || name === 'bitCount' || name === 'findLSB' ||
+            name === 'findMSB' || name === 'bitfieldReverse' ? 'int'
+            : name === 'floatBitsToUint' ? 'uint' : 'float';
+          return { base, vec: name === 'findLSB' || name === 'findMSB' || name === 'bitCount' ? arg.vec : arg.vec, dims: 0 };
+        }
+        if (funcs.has(name)) return Object.assign({}, funcs.get(name), { dims: 0 });
+        const macro = resolveMacro(name);
+        return macro;
+      };
+
+      const parsePrimary = () => {
+        const token = tokens[pos];
+        if (!token) return null;
+        if (token.k === 'num') { pos++; return literalType(token.v); }
+        if (token.k === 'id') {
+          pos++;
+          if (eat('(')) {
+            const args = [];
+            if (!eat(')')) {
+              while (true) {
+                args.push(parseConditional());
+                if (eat(',')) continue;
+                if (eat(')')) break;
+                return null;
+              }
+            }
+            return inferCall(token.v, args);
+          }
+          return lookup(token.v);
+        }
+        if (eat('(')) {
+          const inner = parseConditional();
+          return eat(')') ? inner : null;
+        }
+        pos++;
+        return null;
+      };
+
+      const parsePostfix = () => {
+        let type = parsePrimary();
+        while (type !== null && pos < tokens.length) {
+          if (eat('[')) {
+            const index = parseConditional();
+            if (!eat(']')) return null;
+            type = indexType(type, index);
+          } else if (eat('.')) {
+            const token = tokens[pos];
+            if (!token || token.k !== 'id') return null;
+            pos++;
+            type = swizzleType(type, token.v);
+          } else {
+            break;
+          }
+        }
+        return type;
+      };
+
+      const applyUnary = (op, type) => {
+        if (op === '!' || op === 'not') return { base: 'bool', vec: 1, dims: 0 };
+        if (op === '~') return type && (type.base === 'int' || type.base === 'uint') ? type : null;
+        if (op === '+' || op === '-' || op === '++' || op === '--') return type;
+        return null;
+      };
+
+      const parseUnary = () => {
+        const token = tokens[pos];
+        if (token && token.k === 'op' && ['+', '-', '!', '~', '++', '--'].includes(token.v)) {
+          pos++;
+          return applyUnary(token.v, parseUnary());
+        }
+        return parsePostfix();
+      };
+
+      const applyBinary = (op, left, right) => {
+        if (['<', '>', '<=', '>=', '==', '!=', '&&', '||'].includes(op)) {
+          return { base: 'bool', vec: 1, dims: 0 };
+        }
+        if (op === '<<' || op === '>>') {
+          return left && (left.base === 'int' || left.base === 'uint') ? left : null;
+        }
+        if (['+', '-', '*', '/', '%', '&', '|', '^'].includes(op)) return combine(left, right);
+        return null;
+      };
+
+      const parseBinary = (minPrecedence) => {
+        let left = parseUnary();
+        while (true) {
+          const token = tokens[pos];
+          if (!token || token.k !== 'op') break;
+          const level = precedence[token.v];
+          if (level === undefined || level < minPrecedence) break;
+          pos++;
+          left = applyBinary(token.v, left, parseBinary(level + 1));
+        }
+        return left;
+      };
+
+      const parseConditional = () => {
+        const condition = parseBinary(1);
+        if (!eat('?')) return condition;
+        const whenTrue = parseConditional();
+        if (!eat(':')) return null;
+        const whenFalse = parseConditional();
+        return combine(whenTrue, whenFalse) || whenTrue || whenFalse;
+      };
+
+      const result = parseConditional();
+      return pos === tokens.length ? result : null;
+    };
+
+    const findMatching = (text, open) => {
+      let depth = 0;
+      for (let i = open; i < text.length; i++) {
+        if (text[i] === '(') depth++;
+        else if (text[i] === ')' && --depth === 0) return i + 1;
+      }
+      return -1;
+    };
+
+    const splitArguments = (body) => {
+      const args = [];
+      let start = 0, depth = 0;
+      for (let i = 0; i < body.length; i++) {
+        if (body[i] === '(') depth++;
+        else if (body[i] === ')') depth--;
+        else if (body[i] === ',' && depth === 0) {
+          args.push(body.slice(start, i));
+          start = i + 1;
+        }
+      }
+      args.push(body.slice(start));
+      return args;
+    };
+
+    const castArgument = (arg, type, first) => {
+      const trimmed = arg.trim();
+      const label = typeLabel(type);
+      if (!label) return trimmed;
+      const existing = new RegExp('^(' + GLSL_TYPE_PATTERN + ')\\s*\\(').exec(trimmed);
+      if (existing && existing[1] === label) return trimmed;
+      if (first && sameType(inferExpression(trimmed, 0), type)) return trimmed;
+      return label + '(' + trimmed + ')';
+    };
+
+    const transform = (text) => {
+      let out = '', cursor = 0;
+      const re = /\bclamp\s*\(/g;
+      let match;
+      while ((match = re.exec(text))) {
+        const open = text.indexOf('(', match.index);
+        const end = findMatching(text, open);
+        if (end < 0) break;
+        const args = splitArguments(text.slice(open + 1, end - 1)).map((arg) => transform(arg).trim());
+        if (args.length === 3) {
+          const type = inferExpression(args[0].trim(), 0);
+          const label = typeLabel(type);
+          out += text.slice(cursor, match.index);
+          out += label ? 'clamp(' + args.map((arg, index) => castArgument(arg, type, index === 0)).join(', ') + ')' : 'clamp(' + args.join(', ') + ')';
+        } else {
+          out += text.slice(cursor, end);
+        }
+        cursor = end;
+        re.lastIndex = end;
+      }
+      return out + text.slice(cursor);
+    };
+
+    return transform(source);
+  }
+
   // =================================================================== shaderc -> glslang
   /**
    * Source preprocessing that shaderc does natively but the glslang.js build does not expose:
@@ -222,6 +668,11 @@
       });
     }
     let src = expand(source, fileName);
+    // glslang can ambiguously resolve integer clamp overloads when one or both
+    // bounds are macros or integer expressions. Parse call arguments with balanced
+    // parentheses (rather than a shallow regex, which misses nested expressions),
+    // then make the bounds explicitly int whenever the first argument is int(...).
+    src = normalizeClampCalls(src, opts.macros);
     src = src.replace(/^[ \t]*#[ \t]*extension[ \t]+GL_GOOGLE_include_directive.*$/gm, '');
     // WebGPU rasterizes points at exactly 1px and Tint rejects other gl_PointSize values.
     src = src.replace(/\bgl_PointSize\s*=[^;]*;/g, '');
@@ -248,6 +699,18 @@
     if (vm) src = src.slice(0, vm.index + vm[0].length) + header + src.slice(vm.index + vm[0].length);
     else src = '#version 450\n' + header + src;
     return src;
+  }
+
+  function shaderErrorContext(source, error) {
+    const lines = source.split('\n');
+    const wanted = new Set();
+    for (const match of String(error).matchAll(/ERROR:\s*\d+:(\d+):/g)) {
+      const line = Number(match[1]) - 1;
+      for (let i = Math.max(0, line - 2); i <= Math.min(lines.length - 1, line + 2); i++) wanted.add(i);
+    }
+    if (!wanted.size) return '';
+    return '\n--- transformed shader context ---\n' +
+      [...wanted].sort((a, b) => a - b).map((i) => String(i + 1).padStart(5) + ': ' + lines[i]).join('\n');
   }
 
   function compileGLSL(source, kind) {
@@ -292,7 +755,13 @@
       try {
         const text = preprocess(opts, h.utf8.decode(h.u8.subarray(src, src + srcLen)), name);
         const r = compileGLSL(text, kind);
-        result = r.words ? { status: 0, words: r.words, source: text } : { status: 3, error: name + ': ' + r.error, source: text };
+        if (r.words) {
+          result = { status: 0, words: r.words, source: text };
+        } else {
+          result = { status: 3, error: name + ': ' + r.error + shaderErrorContext(text, r.error), source: text };
+          S.failedShaders.push({ name, source: text });
+          if (S.failedShaders.length > 8) S.failedShaders.shift();
+        }
       } catch (e) {
         result = { status: 3, error: name + ': ' + (e && e.message || e) };
       }
@@ -354,8 +823,11 @@
       let p = r.lists[type];
       const vars = r.classes[type] || [];
       if (p === undefined) {
-        p = vars.length ? h.calloc(o.SIZEOF * vars.length) : 0;
-        if (p) ctx.allocs.push(p);
+        // LWJGL's SpvcReflectedResource.create(pointer, count) constructs a Pointer that
+        // rejects address 0 when Checks are enabled, even for an empty list. SPIRV-Cross
+        // callers only dereference entries below count, so hand back a valid dummy block.
+        p = h.calloc(o.SIZEOF * Math.max(1, vars.length));
+        ctx.allocs.push(p);
         vars.forEach((v, i) => {
           const e = p + i * o.SIZEOF;
           const ptrType = c.m.types[v.type];
@@ -598,9 +1070,147 @@
     return { words: new Uint32Array(flat), samplers };
   }
 
+  /**
+   * WGSL has no buffer textures (SPIR-V OpTypeImage Dim=Buffer). The vanilla cloud shader is the only user:
+   * `uniform isamplerBuffer CloudFaces` is bound by Java as a TEXEL_BUFFER (one signed byte per element).
+   * Lower the sampled buffer to a read-only storage buffer of i32 words and turn every texelFetch(...).r
+   * into a byte extraction, so Tint can translate the module instead of failing with "invalid dimension: 5".
+   */
+  function lowerTexelBuffers(words) {
+    const m = parse(words);
+    const bufVars = [];
+    for (const v of m.vars) {
+      if (v.storage !== SC.UniformConstant) continue;
+      const ptr = m.types[v.type];
+      if (!ptr || ptr.kind !== 'pointer') continue;
+      const pointee = m.types[ptr.pointee];
+      const image = pointee && pointee.kind === 'sampledImage' ? m.types[pointee.image] : pointee;
+      if (image && image.kind === 'image' && image.dim === 5) bufVars.push({ v, image });
+    }
+    if (!bufVars.length) return words;
+
+    const insts = [];
+    let bound = words[3];
+    for (let i = 5; i < words.length;) {
+      const wc = words[i] >>> 16;
+      insts.push(Array.from(words.subarray(i, i + wc)));
+      i += wc;
+    }
+    const fresh = () => bound++;
+    const mk = (op, args) => [((args.length + 1) << 16) | op, ...args];
+    const opOf = (ins) => ins[0] & 0xffff;
+
+    let intType = 0, ptrInt = 0, zeroId = 0, twoId = 0, threeId = 0, mask255Id = 0, shift24Id = 0;
+    for (const id in m.types) {
+      const t = m.types[id];
+      if (t.kind === 'int' && t.width === 32 && t.signed) intType = +id;
+    }
+    const newTypes = [], newDecor = [];
+    if (!intType) { intType = fresh(); newTypes.push(mk(Op.TypeInt, [intType, 32, 1])); }
+    const consts = new Map();
+    for (const ins of insts) {
+      if (opOf(ins) === Op.Constant && ins[1] === intType) consts.set(ins[3] >>> 0, ins[2]);
+    }
+    const constInt = (value) => {
+      const key = value >>> 0;
+      if (consts.has(key)) return consts.get(key);
+      const id = fresh();
+      newTypes.push(mk(Op.Constant, [intType, id, key]));
+      consts.set(key, id);
+      return id;
+    };
+    zeroId = constInt(0); twoId = constInt(2); threeId = constInt(3); mask255Id = constInt(255); shift24Id = constInt(24);
+    ptrInt = fresh();
+    newTypes.push(mk(Op.TypePointer, [ptrInt, SC.StorageBuffer, intType]));
+
+    // One block struct with a runtime i32 array per buffer texture.
+    const varInfo = new Map();
+    for (const { v } of bufVars) {
+      const ra = fresh(), block = fresh(), ptrBlock = fresh();
+      newTypes.push(mk(Op.TypeRuntimeArray, [ra, intType]));
+      newTypes.push(mk(Op.TypeStruct, [block, ra]));
+      newTypes.push(mk(Op.TypePointer, [ptrBlock, SC.StorageBuffer, block]));
+      newDecor.push(mk(Op.Decorate, [ra, Dec.ArrayStride, 4]));
+      newDecor.push(mk(Op.Decorate, [block, Dec.Block]));
+      newDecor.push(mk(Op.MemberDecorate, [block, 0, Dec.Offset, 0]));
+      newDecor.push(mk(Op.MemberDecorate, [block, 0, Dec.NonWritable]));
+      varInfo.set(v.id, { ptrBlock });
+    }
+
+    // Rewrite every fetch: load sampled image -> image -> OpImageFetch -> extract component 0.
+    const loadInfo = new Map(), imageBase = new Map(), fetchValue = new Map(), remap = new Map();
+    const out = [];
+    let inFunction = false;
+    for (const ins of insts) {
+      const op = opOf(ins);
+      if (op === Op.Function) inFunction = true;
+      if (op === Op.FunctionEnd) inFunction = false;
+      if (inFunction && op === Op.Load && varInfo.has(ins[3])) {
+        loadInfo.set(ins[2], { ptrBlock: varInfo.get(ins[3]).ptrBlock });
+        out.push(mk(Op.CopyObject, [varInfo.get(ins[3]).ptrBlock, ins[2], ins[3]]));
+        continue;
+      }
+      if (inFunction && op === Op.Image && loadInfo.has(ins[3])) {
+        imageBase.set(ins[2], ins[3]);
+        continue;
+      }
+      const mapped = ins.map((w, i) => (inFunction && i > 0 && remap.has(w)) ? remap.get(w) : w);
+      if (inFunction && op === Op.ImageFetch && imageBase.has(mapped[3])) {
+        const base = imageBase.get(mapped[3]), coord = mapped[4];
+        const wordIndex = fresh(), ptrWord = fresh(), word = fresh();
+        const low = fresh(), shift = fresh(), shifted = fresh(), value = fresh(), wide = fresh();
+        out.push(mk(Op.ShiftRightLogical, [intType, wordIndex, coord, twoId]));
+        out.push(mk(Op.AccessChain, [ptrInt, ptrWord, base, zeroId, wordIndex]));
+        out.push(mk(Op.Load, [intType, word, ptrWord]));
+        out.push(mk(Op.BitwiseAnd, [intType, low, coord, threeId]));
+        out.push(mk(Op.ShiftLeftLogical, [intType, shift, low, threeId]));
+        out.push(mk(Op.ShiftRightLogical, [intType, shifted, word, shift]));
+        out.push(mk(Op.BitwiseAnd, [intType, value, shifted, mask255Id]));
+        // GLSL `isamplerBuffer` returns a *signed* byte. The vanilla cloud
+        // mesh stores negative cell coordinates (cellX >> 1 cast to byte), so
+        // masking without sign-extension turned -1 into 255 and shifted whole
+        // cloud cells thousands of blocks away. Recover the sign by shifting
+        // the low byte up and back down arithmetically.
+        out.push(mk(Op.ShiftLeftLogical, [intType, wide, value, shift24Id]));
+        out.push(mk(Op.ShiftRightArithmetic, [intType, mapped[2], wide, shift24Id]));
+        fetchValue.set(mapped[2], true);
+        continue;
+      }
+      if (inFunction && op === Op.CompositeExtract && fetchValue.has(mapped[3]) && mapped[4] === 0) {
+        remap.set(ins[2], mapped[3]);
+        continue;
+      }
+      out.push(mapped);
+    }
+
+    // Types must precede the first global variable; decorations go right after the last existing decoration.
+    let firstVar = out.findIndex((ins) => opOf(ins) === Op.Variable);
+    if (firstVar < 0) firstVar = out.findIndex((ins) => opOf(ins) === Op.Function);
+    if (firstVar < 0) firstVar = out.length;
+    let lastDecor = -1;
+    out.forEach((ins, i) => {
+      const op = opOf(ins);
+      if (op === Op.Decorate || op === Op.MemberDecorate) lastDecor = i;
+    });
+    if (lastDecor >= 0) out.splice(lastDecor + 1, 0, ...newDecor);
+    else newDecor.length = 0;
+    out.splice(firstVar + newDecor.length, 0, ...newTypes);
+
+    for (const ins of out) {
+      if (opOf(ins) === Op.Variable && varInfo.has(ins[2])) {
+        ins[1] = varInfo.get(ins[2]).ptrBlock;
+        ins[3] = SC.StorageBuffer;
+      }
+    }
+
+    const flat = [words[0], words[1], words[2], bound, words[4]];
+    for (const ins of out) for (const w of ins) flat.push(w >>> 0);
+    return new Uint32Array(flat);
+  }
+
   /** SPIR-V words -> { code: WGSL, samplers: [{name, binding, set}] } for the WebGPU backend. */
   S.toWGSL = function (words, samplerGroup) {
-    const split = splitCombinedSamplers(words, samplerGroup);
+    const split = splitCombinedSamplers(lowerTexelBuffers(words), samplerGroup);
     const msgs = S.capture = [];
     let code;
     try {
@@ -632,5 +1242,6 @@
   };
   S.parse = parse;
   S.classify = classify;
+  S.normalizeClampCalls = normalizeClampCalls;
   S.preprocess = preprocess;
 })();

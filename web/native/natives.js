@@ -112,6 +112,95 @@
   };
   globalThis.__mcNative = N;
 
+  // ---- OpenAL: report ALC capabilities without creating an audio device -------------------
+  // Minecraft queries the global ALC version while enumerating devices. Browsers in this
+  // headless port have no OpenAL device; answering this query must not imply that one exists.
+  // ALC 1.1 is sufficient for LWJGL's capability discovery, while zero-valued optional
+  // attributes advertise no hardware sources, frequency, or refresh capability.
+  N.define('alcGetIntegerv', (device, param, size, values) => {
+    const count = Math.max(0, Math.min(Number(size) | 0, 64));
+    if (!values || count === 0) return;
+
+    let value = 0;
+    switch (Number(param) | 0) {
+      case 0x1000: // ALC_MAJOR_VERSION
+        value = 1;
+        break;
+      case 0x1001: // ALC_MINOR_VERSION
+        value = 1;
+        break;
+      case 0x1002: // ALC_ATTRIBUTES_SIZE: no device attributes
+        value = 0;
+        break;
+      default:
+        // No audio device or hardware sources are exposed by this backend.
+        value = 0;
+        break;
+    }
+
+    const heap = H();
+    for (let i = 0; i < count; i++) {
+      heap.dv.setInt32(Number(values) + i * 4, i === 0 ? value : 0, true);
+    }
+  });
+
+  // ---- OpenAL: stable empty strings for the browser's no-device backend -----------------
+  // ALC string-returning APIs expose native pointers, not JS strings. Keep these allocations
+  // alive for the lifetime of the module because LWJGL may retain/read the pointers later.
+  let alcEmptyString = 0;
+  let alcEmptyDeviceList = 0;
+  N.define('alcGetString', (device, param) => {
+    const heap = H();
+    const p = Number(param) | 0;
+
+    // Device enumeration returns a double-NUL-terminated list. With no browser audio
+    // device, the list is empty; default-device and extension strings are empty C strings.
+    if (p === 0x1005 || p === 0x1013) { // ALC_DEVICE_SPECIFIER / ALC_ALL_DEVICES_SPECIFIER
+      if (!alcEmptyDeviceList) {
+        alcEmptyDeviceList = heap.malloc(2, 16);
+        heap.u8[alcEmptyDeviceList] = 0;
+        heap.u8[alcEmptyDeviceList + 1] = 0;
+      }
+      return alcEmptyDeviceList;
+    }
+
+    // ALC_DEFAULT_DEVICE_SPECIFIER, ALC_DEFAULT_ALL_DEVICES_SPECIFIER,
+    // ALC_EXTENSIONS, and unknown string queries all resolve to a valid empty C string.
+    if (!alcEmptyString) alcEmptyString = heap.newCString('');
+    return alcEmptyString;
+  });
+
+  // ---- OpenAL ALC function discovery and headless device -------------------------------
+  // LWJGL treats these values as indices into __mcNative.fn, not linear-memory addresses.
+  // Keep every supported ALC entry point registered before returning it from alcGetProcAddress.
+  const alcFunctionNames = new Set([
+    'alcCreateContext', 'alcMakeContextCurrent', 'alcProcessContext', 'alcSuspendContext',
+    'alcDestroyContext', 'alcGetCurrentContext', 'alcGetContextsDevice', 'alcOpenDevice',
+    'alcCloseDevice', 'alcGetError', 'alcIsExtensionPresent', 'alcGetProcAddress',
+    'alcGetEnumValue', 'alcGetString', 'alcGetIntegerv'
+  ]);
+
+  // A virtual device/context lets LWJGL complete capability discovery. All audio remains silent.
+  N.defineAll({
+    alcOpenDevice: () => 1,
+    alcCloseDevice: (device) => !!device,
+    alcCreateContext: (device, attrs) => device ? 1 : 0,
+    alcMakeContextCurrent: (context) => true,
+    alcProcessContext: (context) => {},
+    alcSuspendContext: (context) => {},
+    alcDestroyContext: (context) => {},
+    alcGetCurrentContext: () => 1,
+    alcGetContextsDevice: (context) => 1,
+    alcGetError: (device) => 0,
+    alcIsExtensionPresent: (device, name) => false,
+    alcGetEnumValue: (device, name) => 0,
+    alcGetProcAddress: (device, namePtr) => {
+      const name = H().cstr(Number(namePtr));
+      if (!name || !alcFunctionNames.has(name)) return 0;
+      return N.address(name);
+    }
+  });
+
   // ---- libc (MemoryUtil's allocator functions, string helpers) ----
   N.defineAll({
     malloc: (n) => H().malloc(n, 16),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack the *whole* vanilla game resource set into build/web/client-resources.bin.
+"""Pack the *whole* vanilla game resource set into build/web/minecraft-java-edition-v26.3-assets.bin.
 
 What goes in
 ------------
@@ -22,11 +22,11 @@ build/ (git-ignored) and must never be committed or published.
 Usage
 -----
     # defaults: ~/Library/Application Support/minecraft, version 26.3,
-    #           output build/web/client-resources.bin
+    #           output build/web/minecraft-java-edition-v26.3-assets.bin
     python3 scripts/pack_resources.py
 
     python3 scripts/pack_resources.py --mc-dir "$HOME/Library/Application Support/minecraft" \\
-        --version 26.3 --out build/web/client-resources.bin
+        --version 26.3 --out build/web/minecraft-java-edition-v26.3-assets.bin
 
     # old two-argument form still works
     python3 scripts/pack_resources.py <version.jar> <output.bin>
@@ -45,6 +45,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,7 +54,14 @@ from typing import Iterable
 MAGIC = b"MCRS"
 DEFAULT_MC_DIR = Path.home() / "Library" / "Application Support" / "minecraft"
 DEFAULT_VERSION = "26.3"
-DEFAULT_OUT = Path("build/web/client-resources.bin")
+DEFAULT_OUT = Path("build/web/minecraft-java-edition-v26.3-assets.bin")
+
+# The 26.3 client jar ships 1x1 grey placeholders for the title-screen
+# panorama; the real 1024x1024 faces are downloaded asset objects. They must
+# override the jar copy or the title screen renders as a flat grey wall.
+EXTERNAL_OVERRIDE_PREFIXES = (
+    "assets/minecraft/textures/gui/title/background/panorama_",
+)
 
 
 @dataclass(frozen=True)
@@ -132,7 +140,7 @@ def object_entries(mc_dir: Path, meta: dict, already: set[str], verify: bool) ->
     missing = 0
     for logical_name, spec in sorted(objects.items()):
         logical = f"assets/{logical_name}"
-        if logical in already:
+        if logical in already and not logical.startswith(EXTERNAL_OVERRIDE_PREFIXES):
             continue  # the jar's copy is identical and already packed
         digest = spec.get("hash", "")
         size = int(spec.get("size", 0))
@@ -175,6 +183,47 @@ def index_file_entries(mc_dir: Path, meta: dict, version: str) -> list[Entry]:
     alias = f"assets/indexes/{version}.json"
     if alias != f"assets/indexes/{index_id}.json":
         out.append(Entry(alias, size, "file", str(path)))
+    return out
+
+
+
+
+def icu_resource_entries(mc_dir: Path, meta: dict, already: set[str], temp_dir: Path) -> list[Entry]:
+    """Expose ICU4J's bundled timezone/locale data through ClasspathResources.
+
+    Minecraft's ICU classes are loaded from a library jar, but browser resource
+    lookups are redirected to minecraft-java-edition-v26.3-assets.bin. Pack ICU's .res data from
+    the declared Java libraries so UResourceBundle can resolve zoneinfo64.
+    """
+    out: list[Entry] = []
+    for library in meta.get("libraries", []):
+        artifact = (library.get("downloads") or {}).get("artifact") or {}
+        relative = artifact.get("path")
+        if not relative or not relative.endswith(".jar"):
+            continue
+        archive_path = mc_dir / "libraries" / relative
+        if not archive_path.is_file():
+            continue
+        try:
+            with zipfile.ZipFile(archive_path) as archive:
+                for info in archive.infolist():
+                    name = info.filename
+                    if info.is_dir() or not name.startswith("com/ibm/icu/impl/data/"):
+                        continue
+                    if name in already:
+                        continue
+                    target = temp_dir / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    data = archive.read(name)
+                    target.write_bytes(data)
+                    out.append(Entry(name, len(data), "file", str(target)))
+                    already.add(name)
+        except zipfile.BadZipFile:
+            print(f"warning: skipping invalid library archive {archive_path}", file=sys.stderr)
+    zoneinfo = [entry.name for entry in out if entry.name.endswith("/zoneinfo64.res")]
+    if not zoneinfo:
+        raise SystemExit("ICU4J zoneinfo64.res was not found in the downloaded Minecraft libraries")
+    print(f"packed {len(out)} ICU4J resource file(s); timezone data: {zoneinfo[0]}")
     return out
 
 
@@ -372,35 +421,48 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.jar_only:
         external = object_entries(mc_dir, meta, names, args.verify)
-        entries.extend(external)
+        overrides = {e.name for e in external if e.name.startswith(EXTERNAL_OVERRIDE_PREFIXES)}
+        if overrides:
+            replaced = sum(1 for e in entries if e.name in overrides)
+            entries = [e for e in entries if e.name not in overrides]
+            entries.extend(e for e in external if e.name in overrides)
+            print(f"asset index overrides {replaced} jar placeholder(s): "
+                  f"{', '.join(sorted(overrides))}")
+        entries.extend(e for e in external if e.name not in overrides)
         names.update(e.name for e in external)
 
-    # Asset index files: canonical id + version-named alias.
-    indexes = [e for e in index_file_entries(mc_dir, meta, version) if e.name not in names]
-    entries.extend(indexes)
-    names.update(e.name for e in indexes)
+    # The browser redirects Class/ClassLoader resource lookups into this archive.
+    # Include ICU4J's non-class data from Minecraft's declared library jars too.
+    with tempfile.TemporaryDirectory(prefix="mcport-library-resources-") as temp:
+        library_resources = icu_resource_entries(mc_dir, meta, names, Path(temp))
+        entries.extend(library_resources)
 
-    entries = dedupe(entries)
+        # Asset index files: canonical id + version-named alias.
+        indexes = [e for e in index_file_entries(mc_dir, meta, version) if e.name not in names]
+        entries.extend(indexes)
+        names.update(e.name for e in indexes)
 
-    total = sum(e.size for e in entries)
-    counts: dict[str, int] = {}
-    bytes_by: dict[str, int] = {}
-    for entry in entries:
-        c = category(entry.name)
-        counts[c] = counts.get(c, 0) + 1
-        bytes_by[c] = bytes_by.get(c, 0) + entry.size
+        entries = dedupe(entries)
 
-    # Lay out the index (offset, length) exactly as the readers expect.
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(jar) as zf:
-        write_archive(out, entries, zf)
+        total = sum(e.size for e in entries)
+        counts: dict[str, int] = {}
+        bytes_by: dict[str, int] = {}
+        for entry in entries:
+            c = category(entry.name)
+            counts[c] = counts.get(c, 0) + 1
+            bytes_by[c] = bytes_by.get(c, 0) + entry.size
 
-        if not args.no_extra:
-            ui_dir = Path(args.ui_dir).expanduser() if args.ui_dir else out.parent / "ui"
-            extract_ui(entries, zf, ui_dir)
-            textures_out = (Path(args.textures_out).expanduser()
-                            if args.textures_out else out.parent / "client-textures.bin")
-            write_texture_archive(textures_out, entries, zf)
+        # Lay out the index (offset, length) exactly as the readers expect.
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(jar) as zf:
+            write_archive(out, entries, zf)
+
+            if not args.no_extra:
+                ui_dir = Path(args.ui_dir).expanduser() if args.ui_dir else out.parent / "ui"
+                extract_ui(entries, zf, ui_dir)
+                textures_out = (Path(args.textures_out).expanduser()
+                                if args.textures_out else out.parent / "client-textures.bin")
+                write_texture_archive(textures_out, entries, zf)
 
     print(f"packed {len(entries)} files, {total / 1048576:.1f} MiB payload "
           f"-> {out} ({out.stat().st_size / 1048576:.1f} MiB)")

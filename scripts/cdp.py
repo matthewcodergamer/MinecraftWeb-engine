@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -19,8 +20,46 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zlib
 
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def split_actions(raw):
+    """Split a --actions string on top-level semicolons only.
+
+    JavaScript wait expressions contain semicolons inside function bodies, so
+    a plain str.split(";") turns one wait into several bogus actions. Track
+    quotes and bracket depth so the separators inside a JS expression survive.
+    """
+    out, buf, depth, quote, escape = [], [], 0, None, False
+    for ch in raw:
+        if quote:
+            buf.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in "\"'`":
+            quote = ch
+            buf.append(ch)
+        elif ch in "([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == ";" and depth == 0:
+            out.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        out.append("".join(buf))
+    return [s.strip() for s in out if s.strip()]
 
 
 class WS:
@@ -84,12 +123,19 @@ class WS:
         finally:
             self.sock.settimeout(None)
 
-    def call(self, method, params=None, pump=None):
+    def call(self, method, params=None, pump=None, timeout_sec=10):
         self.next_id += 1
         mid = self.next_id
         self.send({"id": mid, "method": method, "params": params or {}})
+        # A socket timeout only bounds each individual read. A steady stream of
+        # console/heartbeat events would otherwise keep resetting it and let a
+        # command that never replies block the whole run forever.
+        deadline = time.time() + timeout_sec
         while True:
-            msg = self.recv(120)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError(method)
+            msg = self.recv(remaining)
             if msg is None:
                 raise TimeoutError(method)
             if msg.get("id") == mid:
@@ -98,28 +144,337 @@ class WS:
                 pump(msg)
 
 
+def png_has_visible_pixels(data):
+    """True when a PNG contains at least one non-transparent pixel.
+
+    Page.captureScreenshot returns a fully transparent image when the only
+    visible content lives in the Java iframe (Chrome's software compositor does
+    not include that frame in this configuration). Decode cheaply enough to
+    tell the difference instead of silently shipping an empty artifact.
+    """
+    try:
+        if not data or data[:8] != b"\x89PNG\r\n\x1a\n":
+            return bool(data)
+        pos = 8
+        width = height = bit_depth = color_type = 0
+        idat = bytearray()
+        while pos + 8 <= len(data):
+            length = struct.unpack(">I", data[pos:pos + 4])[0]
+            ctype = data[pos + 4:pos + 8]
+            body = data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if ctype == b"IHDR":
+                width, height, bit_depth, color_type = struct.unpack(">IIBB", body[:10])
+            elif ctype == b"IDAT":
+                idat += body
+            elif ctype == b"IEND":
+                break
+        # Unknown layouts are treated as visible so a real capture is never
+        # discarded just because it cannot be decoded here.
+        if not width or not height or bit_depth != 8 or color_type not in (4, 6):
+            return True
+        channels = 4 if color_type == 6 else 2
+        stride = width * channels
+        raw = zlib.decompress(bytes(idat))
+        if len(raw) < height * (stride + 1):
+            return True
+        prev = bytearray(stride)
+        p = 0
+        for _ in range(height):
+            filt = raw[p]
+            p += 1
+            line = bytearray(raw[p:p + stride])
+            p += stride
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                b = prev[i]
+                c = prev[i - channels] if i >= channels else 0
+                if filt == 1:
+                    line[i] = (line[i] + a) & 255
+                elif filt == 2:
+                    line[i] = (line[i] + b) & 255
+                elif filt == 3:
+                    line[i] = (line[i] + ((a + b) >> 1)) & 255
+                elif filt == 4:
+                    pa = abs(b - c)
+                    pb = abs(a - c)
+                    pc = abs(a + b - 2 * c)
+                    pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    line[i] = (line[i] + pred) & 255
+            for i in range(channels - 1, stride, channels):
+                if line[i] > 8:
+                    return True
+            prev = line
+        return False
+    except Exception:
+        return True
+
+
+def _profile_label(node):
+    frame = node.get("callFrame") or {}
+    name = frame.get("functionName") or "(anonymous)"
+    url = frame.get("url") or ""
+    line = int(frame.get("lineNumber", -1)) + 1
+    short_url = url.rsplit("/", 1)[-1] if url else ""
+    return name + (" ({}:{})".format(short_url, line) if short_url else "")
+
+
+def summarize_cpu_profile(profile, top=35):
+    """Print the hottest self and inclusive frames from a Chrome CPU profile.
+
+    Self time finds the leaf doing the work (a Wasm helper, JSON.parse, a
+    bridge call); inclusive time finds the Java frame or game phase that owns
+    it. Wasm GC builds carry a name section, so most leaf names are real Java
+    methods rather than wasm-function indices.
+    """
+    nodes = profile.get("nodes") or []
+    by_id = {int(n.get("id")): n for n in nodes}
+    parent = {}
+    for node in nodes:
+        for child in node.get("children") or []:
+            parent[int(child)] = int(node.get("id"))
+    self_hits = {}
+    inclusive_us = {}
+    samples = profile.get("samples") or []
+    deltas = profile.get("timeDeltas") or []
+    if samples:
+        for index, node_id in enumerate(samples):
+            node_id = int(node_id)
+            delta = int(deltas[index]) if index < len(deltas) else 1000
+            delta = max(0, delta)
+            seen = set()
+            while node_id in by_id and node_id not in seen:
+                seen.add(node_id)
+                inclusive_us[node_id] = inclusive_us.get(node_id, 0) + delta
+                node_id = parent.get(node_id, 0)
+            leaf = int(samples[index])
+            self_hits[leaf] = self_hits.get(leaf, 0) + 1
+    else:
+        for node in nodes:
+            hits = int(node.get("hitCount") or 0)
+            if hits:
+                self_hits[int(node.get("id"))] = hits
+    total = sum(self_hits.values())
+    if not total:
+        print("PROFILE: no samples were recorded", flush=True)
+        return
+    sampled_ms = sum(inclusive_us.get(int(n.get("id")), 0) for n in nodes
+                     if int(n.get("id")) not in parent) / 1000.0
+    print("PROFILE: {} self samples across {} frames, {:.1f}ms on the main thread"
+          .format(total, len(nodes), sampled_ms), flush=True)
+    self_buckets = {}
+    for node_id, hits in self_hits.items():
+        node = by_id.get(node_id)
+        if node:
+            self_buckets[_profile_label(node)] = self_buckets.get(_profile_label(node), 0) + hits
+    print("PROFILE self-time:", flush=True)
+    for label, hits in sorted(self_buckets.items(), key=lambda item: item[1], reverse=True)[:top]:
+        print("PROFILE {:5.1f}% {:6d}  {}".format(100.0 * hits / total, hits, label), flush=True)
+    if inclusive_us:
+        print("PROFILE inclusive (top-level phases first):", flush=True)
+        roots = [n for n in nodes if int(n.get("id")) not in parent]
+        ranked = sorted(inclusive_us.items(), key=lambda item: item[1], reverse=True)
+        for node_id, micros in ranked[:top]:
+            node = by_id.get(node_id)
+            if not node:
+                continue
+            label = _profile_label(node)
+            if node_id in [int(r.get("id")) for r in roots]:
+                label = "[root] " + label
+            print("PROFILE {:5.1f}% {:8.0f}ms  {}".format(
+                100.0 * micros / max(1, sum(inclusive_us.get(int(r.get("id")), 0) for r in roots)),
+                micros / 1000.0, label), flush=True)
+        print_profile_tree(nodes, by_id, parent, inclusive_us)
+
+
+def print_profile_tree(nodes, by_id, parent, inclusive_us,
+                       anchors=(("org.teavm.runtime.Fiber::start_0", 6),
+                                ("net.minecraft.client.Minecraft::runTick", 9),
+                                ("net.minecraft.server.MinecraftServer::tickChildren", 9)),
+                       min_pct=0.4):
+    """Top-down tree under the game's main phases, merged by function name.
+
+    The flat inclusive list says a phase is hot; the tree says which of its
+    callees owns the time (client tick vs. rendering vs. server entities).
+    """
+    children = {}
+    for node in nodes:
+        children[int(node.get("id"))] = [int(c) for c in (node.get("children") or [])]
+    total = sum(inclusive_us.get(int(n.get("id")), 0) for n in nodes if int(n.get("id")) not in parent)
+    if not total:
+        return
+
+    def label(node_id):
+        return _profile_label(by_id[node_id]).split(" (")[0]
+
+    def walk(ids, depth, prefix, max_depth):
+        merged = {}
+        for node_id in ids:
+            for child in children.get(node_id, ()):
+                merged.setdefault(label(child), []).append(child)
+        ranked = sorted(merged.items(), key=lambda kv: sum(inclusive_us.get(c, 0) for c in kv[1]), reverse=True)
+        for name, group in ranked:
+            micros = sum(inclusive_us.get(c, 0) for c in group)
+            pct = 100.0 * micros / total
+            if pct < min_pct:
+                break
+            print("PROFILE-TREE {:5.1f}% {}{}".format(pct, prefix, name), flush=True)
+            if depth < max_depth:
+                walk(group, depth + 1, prefix + "  ", max_depth)
+
+    for anchor, max_depth in anchors:
+        tops = []
+        for node in nodes:
+            node_id = int(node.get("id"))
+            if label(node_id) != anchor:
+                continue
+            up, nested = parent.get(node_id), False
+            while up is not None:
+                if label(up) == anchor:
+                    nested = True
+                    break
+                up = parent.get(up)
+            if not nested:
+                tops.append(node_id)
+        if not tops:
+            continue
+        micros = sum(inclusive_us.get(t, 0) for t in tops)
+        print("PROFILE-TREE {:5.1f}% {}".format(100.0 * micros / total, anchor), flush=True)
+        walk(tops, 1, "  ", max_depth)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("url")
     ap.add_argument("--until-js", default="window.__mc && /complete|failed/.test(window.__mc.stage)")
-    ap.add_argument("--timeout", type=float, default=120)
+    ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--screenshot")
     ap.add_argument("--eval", action="append", default=[])
+    ap.add_argument("--preload-js", help="JavaScript evaluated in every new document before page scripts")
+    ap.add_argument("--assert-js", action="append", default=[], help="JavaScript expression that must be truthy after the wait condition")
     ap.add_argument("--viewport", help="emulate a CSS viewport, e.g. 414x896")
     ap.add_argument("--dpr", type=float, default=2.0, help="device scale factor for --viewport")
     ap.add_argument("--gpu", action="store_true", help="use the real GPU instead of SwiftShader")
     ap.add_argument("--quiet", action="store_true", help="do not stream console output")
+    ap.add_argument("--state-every", type=float, default=15.0,
+                    help="log a compact page/Java state snapshot every N seconds (0 disables)")
+    ap.add_argument("--actions", default="",
+                    help="semicolon-separated UI actions executed before the wait condition: "
+                         "click=Label[@ScreenSubstring]; cycle=LabelPrefix|TargetSubstring; shot=path.png")
+    ap.add_argument("--actions-timeout", type=float, default=1500.0,
+                    help="maximum seconds to finish all --actions (default 1500)")
+    ap.add_argument("--action-settle", type=float, default=0.8,
+                    help="seconds to wait after a click before the next action (default 0.8)")
+    ap.add_argument("--soak-seconds", type=float, default=0.0,
+                    help="after the wait condition and assertions, keep the page alive for N seconds "
+                         "while sampling FPS and memory to catch Chrome 'Aw Snap' renderer crashes")
+    ap.add_argument("--fps-window", type=float, default=5.0,
+                    help="seconds per FPS sample during --soak-seconds (default 5)")
+    ap.add_argument("--min-fps", type=float, default=0.0,
+                    help="fail if every soak FPS sample is below this value (0 disables; use on real GPUs)")
+    ap.add_argument("--soak-screenshot", default="build/soak_end.png",
+                    help="screenshot captured at the end of the soak (default build/soak_end.png)")
+    ap.add_argument("--cpu-profile",
+                    help="after the soak, sample the renderer's main thread and write a Chrome CPU profile JSON here")
+    ap.add_argument("--cpu-profile-seconds", type=float, default=20.0,
+                    help="duration of the CPU profile in seconds (default 20)")
+    ap.add_argument("--cpu-profile-interval", type=int, default=1000,
+                    help="CPU profile sampling interval in microseconds (default 1000)")
+    ap.add_argument("--window-size", default="1280,720",
+                    help="browser window size in CSS pixels, e.g. 1440,900 (default 1280,720)")
+    ap.add_argument("--cpu-throttle", type=float, default=0.0,
+                    help="Chrome DevTools CPU slowdown factor for the page (e.g. 2 emulates a CPU "
+                         "half as fast; 0 or 1 disables)")
+    ap.add_argument("--emulate-focus", action="store_true",
+                    help="keep the page focused (Emulation.setFocusEmulationEnabled) so Java's "
+                         "pause-on-lost-focus never opens the pause menu during measurements")
+    ap.add_argument("--walk-seconds", type=float, default=0.0,
+                    help="after the soak, hold W (walk forward) for N seconds and sample FPS; "
+                         "this streams new chunks in, the worst case for stutter")
     a = ap.parse_args()
+    # Extra performance evidence for perf/* branches (or MW_PERF_DIAG=1): screenshots
+    # are echoed into the job log as base64 (artifact downloads are not always
+    # reachable), presented-frame intervals are histogrammed, and a second soak runs
+    # with a pinned tiny framebuffer so the software rasterizer stops being the
+    # bottleneck and the number reflects the Java/JS frame cost, as on a laptop GPU.
+    perf_diag = (os.environ.get("GITHUB_REF_NAME", "").startswith("perf/")
+                 or os.environ.get("MW_PERF_DIAG") == "1")
+
+    actions = []
+    for raw in split_actions(a.actions or ""):
+        raw = raw.strip()
+        if not raw:
+            continue
+        kind, _, value = raw.partition("=")
+        kind = kind.strip().lower()
+        if kind in ("click", "cycle", "shot", "wait"):
+            actions.append({"kind": kind, "value": value.strip(), "clicks": 0, "done": False,
+                            "last_raw": "", "next_click_at": 0.0})
+        else:
+            raise SystemExit("unknown --actions step: " + raw)
 
     profile = tempfile.mkdtemp()
     port = 9300 + os.getpid() % 500
-    args = [CHROME, "--headless=new", f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
-            "--no-proxy-server",
-            "--no-first-run", "--window-size=1280,720", "--enable-unsafe-webgpu", "about:blank"]
+    headless = os.environ.get("CHROME_HEADLESS", "1") != "0"
+    args = [CHROME]
+    if headless:
+        args.append("--headless=new")
+    args += [f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
+             "--no-proxy-server",
+             "--no-first-run", "--window-size=" + a.window_size.replace("x", ","),
+             "--enable-unsafe-webgpu", "about:blank"]
+    # Chrome refuses to start as root with its sandbox enabled. GitHub's runner
+    # is non-root, so this only affects local/container verification.
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        args.insert(1, "--no-sandbox")
     if not a.gpu:
-        args.insert(2, "--use-angle=swiftshader")
+        # GitHub-hosted Linux runners have no physical GPU; explicitly select
+        # SwiftShader's Vulkan backend for WebGPU as well as ANGLE for WebGL.
+        args[1:1] = [
+            "--enable-features=Vulkan",
+            "--use-vulkan=swiftshader",
+            "--disable-vulkan-surface",
+            "--use-angle=swiftshader",
+        ]
+    extra_flags = os.environ.get("CHROME_FLAGS", "").split()
+    if extra_flags:
+        args[1:1] = extra_flags
     chrome = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ok = False
+    crashed = {"flag": False, "reason": ""}
+    browser_errors = []
+    browser_console = []
+    os.makedirs("build", exist_ok=True)
+    # Keep both diagnostics files open in append mode. CI can kill the job at
+    # any moment; rewriting the whole log on every console event used to leave
+    # an empty file behind when the process died mid-write.
+    console_file = open(os.path.join("build", "browser_console.log"), "w", encoding="utf-8", buffering=1)
+    error_file = open(os.path.join("build", "browser_error.txt"), "w", encoding="utf-8", buffering=1)
+    error_count = 0
+
+    def record(line):
+        browser_console.append(line)
+        # A long session emits tens of thousands of console lines. Keep the
+        # in-memory copy bounded; the file on disk remains complete.
+        if len(browser_console) > 20000:
+            del browser_console[:10000]
+        console_file.write(line + "\n")
+        console_file.flush()
+
+    def flush_diagnostics():
+        try:
+            console_file.flush()
+            error_file.flush()
+        except Exception:
+            pass
+
+    def handle_cancel(signum, frame):
+        flush_diagnostics()
+        os._exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handle_cancel)
+    signal.signal(signal.SIGINT, handle_cancel)
+
     try:
         page = None
         for _ in range(600):
@@ -134,20 +489,101 @@ def main():
         ws = WS(page["webSocketDebuggerUrl"])
         t0 = time.time()
 
+        def save_browser_error(message):
+            nonlocal error_count
+            message = str(message).strip()[:12000]
+            if message and message not in browser_errors:
+                browser_errors.append(message)
+                error_count += 1
+                error_file.write(message + "\n\n")
+                error_file.flush()
+
         def pump(msg):
-            if a.quiet:
-                return
             m = msg.get("method")
+            if m == "Inspector.targetCrashed":
+                crashed["flag"] = True
+                crashed["reason"] = "Chrome renderer crashed (Inspector.targetCrashed) - Aw Snap"
+                save_browser_error(crashed["reason"])
+                record("{:7.2f}s CRASH: {}".format(time.time() - t0, crashed["reason"]))
+                if not a.quiet:
+                    print("CRASH: " + crashed["reason"], flush=True)
+                return
+            if m == "Inspector.detached":
+                reason = str(msg.get("params", {}).get("reason", ""))
+                if reason and reason != "target_closed":
+                    crashed["flag"] = True
+                    crashed["reason"] = "Chrome detached the page: " + reason
+                    save_browser_error(crashed["reason"])
+                    record("{:7.2f}s CRASH: {}".format(time.time() - t0, crashed["reason"]))
+                    if not a.quiet:
+                        print("CRASH: " + crashed["reason"], flush=True)
+                return
             if m == "Runtime.consoleAPICalled":
-                text = " ".join(str(x.get("value", x.get("description", ""))) for x in msg["params"]["args"])
-                print(f"{time.time() - t0:7.2f}s console.{msg['params']['type']}: {text[:2000]}", flush=True)
+                params = msg["params"]
+                message = " ".join(str(x.get("value", x.get("description", ""))) for x in params["args"])
+                if params.get("type") == "error" or any(token in message.lower() for token in ("webassembly.compile", "compileerror", "br_on_cast", "global.set")):
+                    save_browser_error("console." + params.get("type", "log") + ": " + message)
+                console_line = "{:7.2f}s console.{}: {}".format(time.time() - t0, params["type"], message)
+                record(console_line)
+                if not a.quiet:
+                    print(console_line[:12000], flush=True)
             elif m == "Runtime.exceptionThrown":
                 d = msg["params"]["exceptionDetails"]
-                print(f"{time.time() - t0:7.2f}s EXCEPTION: {d.get('exception', {}).get('description', d.get('text'))[:3000]}",
-                      flush=True)
+                detail = d.get("exception", {}).get("description", d.get("text", "Unknown page exception"))
+                save_browser_error("Uncaught browser exception: " + detail)
+                exception_line = "{:7.2f}s EXCEPTION: {}".format(time.time() - t0, detail)
+                record(exception_line)
+                if not a.quiet:
+                    print(exception_line[:12000], flush=True)
+            elif m == "Network.responseReceived":
+                response = msg.get("params", {}).get("response", {})
+                status = int(response.get("status", 0) or 0)
+                if status >= 400:
+                    detail = "HTTP {} {} ({})".format(status, response.get("url", ""), response.get("statusText", ""))
+                    failed_requests.append(detail)
+                    record("{:7.2f}s NETWORK: {}".format(time.time() - t0, detail))
+                    save_browser_error(detail)
+            elif m == "Network.loadingFailed":
+                params = msg.get("params", {})
+                detail = "Network load failed: {} ({})".format(params.get("errorText", ""), params.get("requestId", ""))
+                failed_requests.append(detail)
+                record("{:7.2f}s NETWORK: {}".format(time.time() - t0, detail))
+                save_browser_error(detail)
+            elif m == "Log.entryAdded":
+                entry = msg.get("params", {}).get("entry", {})
+                message = entry.get("text", "")
+                record("{:7.2f}s chrome.{}: {}".format(
+                    time.time() - t0, entry.get("level", "log"), message))
+                if entry.get("level") == "error" or any(token in message.lower() for token in ("webassembly.compile", "compileerror", "br_on_cast", "global.set")):
+                    save_browser_error("Chrome log: " + message)
+            flush_diagnostics()
 
+        failed_requests = []
         ws.call("Runtime.enable", pump=pump)
         ws.call("Page.enable", pump=pump)
+        ws.call("Inspector.enable", pump=pump)
+        ws.call("Log.enable", pump=pump)
+        ws.call("Network.enable", pump=pump)
+        # This timer is deliberately installed before page scripts. Its console events
+        # are delivered by CDP without Runtime.evaluate polling: if the renderer's main
+        # thread is monopolized, heartbeat ticks stop; when it yields, queued ticks resume.
+        heartbeat_js = """(() => {
+            // addScriptToEvaluateOnNewDocument runs in every frame. Only the top-level
+            // page should emit diagnostics; otherwise iframe churn floods CDP/logs.
+            if (window !== window.top || window.__cdpHeartbeatInstalled) return;
+            window.__cdpHeartbeatInstalled = true;
+            const started = Date.now();
+            let tick = 0;
+            console.log("[CDP_HEARTBEAT] installed");
+            const timer = setInterval(() => {
+                console.log("[CDP_HEARTBEAT] tick=" + (++tick) +
+                    " elapsed_ms=" + (Date.now() - started));
+                if (tick >= 90) clearInterval(timer);
+            }, 2000);
+        })();"""
+        ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": heartbeat_js}, pump=pump)
+        if a.preload_js:
+            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": a.preload_js}, pump=pump)
         if a.viewport:
             width, height = (int(part) for part in a.viewport.lower().split("x", 1))
             ws.call("Emulation.setDeviceMetricsOverride", {
@@ -156,31 +592,921 @@ def main():
                 "deviceScaleFactor": a.dpr,
                 "mobile": True,
             }, pump=pump)
-        ws.call("Page.navigate", {"url": a.url}, pump=pump)
+        if a.emulate_focus:
+            ws.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, pump=pump)
+        if a.cpu_throttle and a.cpu_throttle > 1.0:
+            # Applies to the renderer main thread, which runs the whole game (the
+            # same-origin Java iframe shares it); the GPU process is unaffected.
+            ws.call("Emulation.setCPUThrottlingRate", {"rate": float(a.cpu_throttle)}, pump=pump)
+            print("CPU throttle: {}x slower main thread".format(a.cpu_throttle), flush=True)
+        # The first navigation spawns a renderer for the page's site; on a cold
+        # macOS VM that alone can take longer than the default 10 s command limit.
+        ws.call("Page.navigate", {"url": a.url}, pump=pump, timeout_sec=120)
+        fail_js = """(() => {
+            const top = window.__mc || {};
+            const bridge = (window.mcBridge && window.mcBridge.state) || {};
+            const frame = document.getElementById('mc-brain');
+            const brain = (frame && frame.contentWindow && frame.contentWindow.__mc) || {};
+            return top.stage === 'failed' || !!top.error || !!brain.error || !!bridge.error
+                || !!window.__mcBodyError;
+        })()"""
+        state_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = f && f.contentWindow;
+            const b = (w && w.__mc) || {};
+            const top = window.__mc || {};
+            const bridge = (window.mcBridge && window.mcBridge.state) || {};
+            const canvas = w && w.__mcSDL && w.__mcSDL.canvas;
+            const gpu = w && w.__mcWebGPU;
+            const frames = (w && w.__mcFrames) || {};
+            let bodySections = -1;
+            try { if (bridge.module && bridge.module.java_section_count) bodySections = Number(bridge.module.java_section_count()) || 0; } catch (e) {}
+            const st = gpu && gpu.stats;
+            return JSON.stringify({t:Math.round(performance.now()),stage:top.stage||'',javaStage:top.javaStage||b.javaStage||'',iframeStage:b.stage||'',boot:b['boot-state']||'',buttons:b['screen-buttons']||'',crash:b['crash-report']||'',error:b.error||bridge.error||'',bodyReady:!!window.__mcBodyReady,frame:Number(gpu&&gpu.frame)||0,fps:Number(frames.fps)||0,workMs:Number((frames.workAvg||0).toFixed(2)),canvas:canvas?canvas.width+'x'+canvas.height:'',sections:bridge.sections||0,bodySections,draws:st?st.draws:-1,passes:st?st.passes:-1,bindGroups:st?st.bindGroups:-1,pipelines:st?st.pipelines:-1,liveBuffers:st?st.liveBuffers:-1,liveTextures:st?st.liveTextures:-1,liveViews:st?st.liveViews:-1,livePipelines:st?st.livePipelines:-1,planTotal:gpu?gpu.planTotal:-1,objSlots:gpu?gpu.obj.length:-1,transientMB:st?Math.round(st.transientBytes/1048576):-1,transientChunks:st?st.transientChunks:-1,heapMB:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):-1,lost:gpu&&gpu.lost?String(gpu.lost.message||'lost'):'',queue:w&&w.__mcSDL&&w.__mcSDL.queue?w.__mcSDL.queue.length:-1});
+        })()"""
+        find_button_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = f && f.contentWindow;
+            const b = (w && w.__mc) || {};
+            const raw = String(b['screen-buttons'] || '');
+            if (!raw) return null;
+            const spec = %s;
+            let label = spec, screen = '';
+            const at = spec.indexOf('@');
+            if (at >= 0) { label = spec.slice(0, at); screen = spec.slice(at + 1); }
+            const head = raw.split(' | ')[0];
+            const sm = /screen=([^\\s]+)/.exec(head);
+            if (screen && !(sm && sm[1].indexOf(screen) >= 0)) return null;
+            const winM = / window=(\\d+)x(\\d+)/.exec(head);
+            const guiM = / gui=(\\d+)x(\\d+)/.exec(head);
+            if (!winM || !guiM) return null;
+            const W = +winM[1], H = +winM[2], GW = +guiM[1], GH = +guiM[2];
+            const prefix = label.endsWith('*');
+            const want = prefix ? label.slice(0, -1) : label;
+            for (const part of raw.split(' | ').slice(1)) {
+                const i = part.lastIndexOf('@');
+                if (i < 0) continue;
+                const name = part.slice(0, i);
+                if (prefix ? !name.startsWith(want) : name !== want) continue;
+                const nums = part.slice(i + 1).split(',').map(Number);
+                if (nums.length < 4) continue;
+                return { label: name, screen: sm ? sm[1] : '',
+                    x: (nums[0] + nums[2] / 2) * W / GW,
+                    y: (nums[1] + nums[3] / 2) * H / GH, raw };
+            }
+            return null;
+        })()"""
+        actions_done = False
+        actions_failed = False
+        actions_deadline = time.time() + a.actions_timeout
+        action_hold_until = 0.0
+
+        def js_value(expr, timeout_sec=20):
+            r = ws.call("Runtime.evaluate", {"expression": expr, "returnByValue": True},
+                        pump=pump, timeout_sec=timeout_sec)
+            return r.get("result", {}).get("result", {}).get("value")
+
+        iframe_canvas_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = f && f.contentWindow;
+            if (!w) return '';
+            const c = (w.__mcSDL && w.__mcSDL.canvas) || w.document.querySelector('canvas');
+            if (!c || !c.width || !c.height) return '';
+            try { return c.toDataURL('image/png'); } catch (e) { return ''; }
+        })()"""
+
+        top_canvas_js = """(() => {
+            const c = document.getElementById('mc-canvas');
+            if (!c || !c.width || !c.height) return '';
+            try { return c.toDataURL('image/png'); } catch (e) { return ''; }
+        })()"""
+
+        # Page.captureScreenshot omits accelerated canvas layers in this headless
+        # configuration (the image comes back transparent), but canvas.toDataURL
+        # returns their pixels. Draw the captured DOM (HUD/buttons) over the Rust
+        # canvas to get one truthful image of the renderer-only path.
+        composite_js = """(async () => {
+            const src = window.__mcTopShot || '';
+            if (!src) return '';
+            const top = new Image();
+            top.src = src;
+            try { await top.decode(); } catch (e) { return ''; }
+            const c = document.getElementById('mc-canvas');
+            if (!c || !c.width || !c.height) return '';
+            const out = document.createElement('canvas');
+            out.width = c.width;
+            out.height = c.height;
+            const ctx = out.getContext('2d');
+            if (!ctx) return '';
+            try {
+                ctx.drawImage(c, 0, 0, out.width, out.height);
+                ctx.drawImage(top, 0, 0, out.width, out.height);
+                return out.toDataURL('image/png');
+            } catch (e) { return ''; }
+        })()"""
+
+        def capture(path, timeout_sec=60):
+            """Save the best available pixels for the current shell mode.
+
+            In java-ui mode the top page contains only the Java iframe, and
+            Page.captureScreenshot can come back fully transparent. Capture the
+            Java canvas itself in that case so title/world screenshots are real
+            evidence instead of empty 4 KB PNGs. The renderer-only shell has the
+            Rust canvas in the top page, so composite it with the DOM overlay.
+            """
+            top_png = b""
+            try:
+                r = ws.call("Page.captureScreenshot", {"format": "png"},
+                            pump=pump, timeout_sec=timeout_sec)
+                top_png = base64.b64decode(r.get("result", {}).get("data") or "")
+            except Exception as exc:
+                print("page screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+            try:
+                java_ui = bool(js_value(
+                    "document.body.classList.contains('java-ui')", timeout_sec=10))
+            except Exception:
+                java_ui = False
+            frame_png = b""
+            try:
+                url = js_value(iframe_canvas_js, timeout_sec=min(30, timeout_sec))
+                if isinstance(url, str) and url.startswith("data:image/png;base64,"):
+                    frame_png = base64.b64decode(url.split(",", 1)[1])
+            except Exception:
+                pass
+            if not java_ui:
+                try:
+                    url = js_value(top_canvas_js, timeout_sec=min(30, timeout_sec))
+                    canvas_png = (base64.b64decode(url.split(",", 1)[1])
+                                  if isinstance(url, str) and url.startswith("data:image/png;base64,")
+                                  else b"")
+                except Exception:
+                    canvas_png = b""
+                if canvas_png and png_has_visible_pixels(canvas_png):
+                    if top_png:
+                        try:
+                            ws.call("Runtime.evaluate", {
+                                "expression": "window.__mcTopShot = 'data:image/png;base64,"
+                                              + base64.b64encode(top_png).decode() + "'",
+                                "returnByValue": True}, pump=pump, timeout_sec=20)
+                            r = ws.call("Runtime.evaluate", {
+                                "expression": composite_js, "returnByValue": True,
+                                "awaitPromise": True}, pump=pump, timeout_sec=60)
+                            composed = r.get("result", {}).get("result", {}).get("value")
+                            if (isinstance(composed, str)
+                                    and composed.startswith("data:image/png;base64,")):
+                                candidate = base64.b64decode(composed.split(",", 1)[1])
+                                if png_has_visible_pixels(candidate):
+                                    top_png = candidate
+                        except Exception as exc:
+                            print("canvas composite failed: {}: {}".format(
+                                type(exc).__name__, exc), flush=True)
+                    else:
+                        top_png = canvas_png
+            top_ok = bool(top_png) and png_has_visible_pixels(top_png)
+            frame_ok = bool(frame_png) and png_has_visible_pixels(frame_png)
+            if frame_ok and (java_ui or not top_ok):
+                chosen, source = frame_png, "java-canvas"
+            elif top_ok:
+                chosen, source = top_png, "page"
+            elif frame_ok:
+                chosen, source = frame_png, "java-canvas"
+            elif top_png:
+                chosen, source = top_png, "page-blank"
+            else:
+                raise RuntimeError("no screenshot data")
+            with open(path, "wb") as f:
+                f.write(chosen)
+            print("screenshot -> {} ({}, {} bytes{})".format(
+                path, source, len(chosen),
+                "" if (top_ok or frame_ok) else ", capture is transparent"), flush=True)
+            if perf_diag:
+                emit_image(path, chosen)
+            return True
+
+        def emit_image(path, data):
+            """Echo an image into the log so it survives without artifact access."""
+            name = os.path.basename(path)
+            enc = base64.b64encode(data).decode()
+            print("MWIMG-BEGIN {} {}".format(name, len(data)), flush=True)
+            for i in range(0, len(enc), 8000):
+                print("MWIMG " + enc[i:i + 8000], flush=True)
+            print("MWIMG-END {}".format(name), flush=True)
+
+        def click_at(x, y):
+            try:
+                ws.call("Input.dispatchMouseEvent",
+                        {"type": "mouseMoved", "x": x, "y": y}, pump=pump, timeout_sec=20)
+                ws.call("Input.dispatchMouseEvent",
+                        {"type": "mousePressed", "x": x, "y": y, "button": "left",
+                         "buttons": 1, "clickCount": 1}, pump=pump, timeout_sec=20)
+                ws.call("Input.dispatchMouseEvent",
+                        {"type": "mouseReleased", "x": x, "y": y, "button": "left",
+                         "buttons": 0, "clickCount": 1}, pump=pump, timeout_sec=20)
+                return True
+            except TimeoutError as exc:
+                print("input click timed out: " + str(exc), flush=True)
+                return False
+
+        soak_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = f && f.contentWindow;
+            const F = (w && w.__mcFrames) || {};
+            const G = w && w.__mcWebGPU;
+            const S = G && G.snapshot ? G.snapshot() : null;
+            return JSON.stringify({frame: S ? S.frame : (G ? G.frame : -1),
+                fps: F.fps || 0, workAvg: F.workAvg || 0, phases: F.phases || null, snap: S});
+        })()"""
+
+        # Present-interval histogram: wraps the WebGPU present() the Java backend calls
+        # once per frame and listens for long main-thread tasks (freezes).
+        frame_stats_install_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = (f && f.contentWindow && f.contentWindow.__mcWebGPU) ? f.contentWindow : window;
+            const G = w.__mcWebGPU || w.__mcGPU;
+            if (!G || !G.present) return 'no-gpu';
+            if (!w.__mcPresentStats) {
+                const st = w.__mcPresentStats = { gaps: [], last: 0, long: 0, longMax: 0, longTotal: 0 };
+                const orig = G.present;
+                G.present = function () {
+                    const r = orig.apply(this, arguments);
+                    const now = w.performance.now();
+                    if (st.last) st.gaps.push(now - st.last);
+                    st.last = now;
+                    return r;
+                };
+                try {
+                    const po = new w.PerformanceObserver((list) => {
+                        for (const e of list.getEntries()) {
+                            st.long++; st.longTotal += e.duration;
+                            if (e.duration > st.longMax) st.longMax = e.duration;
+                        }
+                    });
+                    po.observe({ entryTypes: ['longtask'] });
+                } catch (e) { st.poError = String(e); }
+            }
+            return 'ok';
+        })()"""
+        frame_stats_read_js = """(() => {
+            const f = document.getElementById('mc-brain');
+            const w = (f && f.contentWindow && f.contentWindow.__mcPresentStats) ? f.contentWindow : window;
+            const st = w.__mcPresentStats;
+            if (!st) return '';
+            const g = st.gaps.slice().sort((x, y) => x - y);
+            const pick = (q) => g.length ? g[Math.min(g.length - 1, Math.floor(q * (g.length - 1)))] : 0;
+            const sum = g.reduce((s, x) => s + x, 0);
+            const c = w.__mcSDL && w.__mcSDL.canvas;
+            const out = { n: g.length, mean: g.length ? sum / g.length : 0, p50: pick(0.5), p95: pick(0.95),
+                p99: pick(0.99), max: g.length ? g[g.length - 1] : 0,
+                over50: g.filter((x) => x > 50).length, over100: g.filter((x) => x > 100).length,
+                over250: g.filter((x) => x > 250).length, long: st.long, longMax: st.longMax,
+                longTotal: st.longTotal, pacing: (w.__mcFrames || {}).pacing || '',
+                workAvg: (w.__mcFrames || {}).workAvg || 0,
+                canvas: c ? (c.width + 'x' + c.height) : '' };
+            st.gaps = []; st.long = 0; st.longMax = 0; st.longTotal = 0;
+            return JSON.stringify(out);
+        })()"""
+
+        def print_frame_stats(label):
+            try:
+                raw = js_value(frame_stats_read_js, timeout_sec=30)
+                data = json.loads(raw) if raw else {}
+            except Exception as exc:
+                print("{} unavailable: {}: {}".format(label, type(exc).__name__, exc), flush=True)
+                return
+            if not data:
+                print("{} unavailable: no present() samples".format(label), flush=True)
+                return
+            line = ("{} frames={} meanMs={:.1f} p50Ms={:.1f} p95Ms={:.1f} p99Ms={:.1f} maxMs={:.1f} "
+                    "over50={} over100={} over250={} longTasks={} longMaxMs={:.0f} longTotalMs={:.0f} "
+                    "workAvg={:.1f} pacing={} canvas={}").format(
+                        label, data.get("n", 0), float(data.get("mean") or 0), float(data.get("p50") or 0),
+                        float(data.get("p95") or 0), float(data.get("p99") or 0), float(data.get("max") or 0),
+                        data.get("over50", 0), data.get("over100", 0), data.get("over250", 0),
+                        data.get("long", 0), float(data.get("longMax") or 0), float(data.get("longTotal") or 0),
+                        float(data.get("workAvg") or 0), data.get("pacing") or "-", data.get("canvas") or "-")
+            record(line)
+            print(line, flush=True)
+
+        def pump_for(seconds):
+            end_at = time.time() + seconds
+            while time.time() < end_at and not crashed["flag"]:
+                try:
+                    msg = ws.recv(0.5)
+                except (EOFError, OSError):
+                    return False
+                if msg:
+                    try:
+                        pump(msg)
+                    except Exception:
+                        pass
+            return not crashed["flag"]
+
+        def run_cpu_bound_soak(seconds=60.0, scale=0.25):
+            """Same world, tiny framebuffer: SwiftShader stops being the wall.
+
+            CI has no GPU, so the normal soak measures the software rasterizer. With the
+            backing store pinned to a quarter of the window (CSS still fills the screen) the
+            fill cost nearly disappears and the frame rate tracks the Java/JS frame cost,
+            which is what limits a laptop with a real but slow GPU.
+            """
+            pin_js = ("(() => { const f = document.getElementById('mc-brain');"
+                      " const w = (f && f.contentWindow) || window; w.__mcForceScale = %s;"
+                      " if (w.__mcQueueResize) w.__mcQueueResize(); return true; })()")
+            try:
+                js_value(pin_js % scale, timeout_sec=30)
+            except Exception as exc:
+                print("CPUSOAK skipped: {}: {}".format(type(exc).__name__, exc), flush=True)
+                return
+            print("{:7.2f}s CPUSOAK start: {:.0f}s at scale {}".format(time.time() - t0, seconds, scale),
+                  flush=True)
+            if not pump_for(6.0):
+                return
+            print_frame_stats("CPUSOAK-settle")
+            busy = busy_start()
+            started = time.time()
+            last_frame, last_at, samples = None, 0.0, []
+            while time.time() - started < seconds:
+                if not pump_for(a.fps_window):
+                    return
+                try:
+                    data = json.loads(js_value(soak_js, timeout_sec=30) or "{}")
+                except Exception as exc:
+                    print("CPUSOAK sample failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                    continue
+                now = time.time()
+                frame = int(data.get("frame") or 0)
+                if last_frame is not None and now > last_at:
+                    fps = (frame - last_frame) / (now - last_at)
+                    samples.append(fps)
+                    snap = data.get("snap") or {}
+                    line = "CPUSOAK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} heapMB={}".format(
+                        now - started, fps, float(data.get("workAvg") or 0),
+                        float(snap.get("gpuAvg") or 0), snap.get("heapMB", -1))
+                    record(line)
+                    print(line, flush=True)
+                last_frame, last_at = frame, now
+            mean = sum(samples) / len(samples) if samples else 0.0
+            print("{:7.2f}s CPUSOAK complete: {} samples, mean {:.1f} fps".format(
+                time.time() - t0, len(samples), mean), flush=True)
+            busy_report("CPUSOAKBUSY", busy)
+            print_frame_stats("CPUSOAKSTATS")
+            try:
+                js_value(pin_js % 0, timeout_sec=30)
+            except Exception:
+                pass
+            pump_for(4.0)
+
+        def busy_start():
+            try:
+                return perf_metrics(), time.time()
+            except Exception:
+                return None, time.time()
+
+        def busy_report(label, start):
+            """Main-thread occupancy over a measurement window (all tasks in the renderer)."""
+            before, began = start
+            if before is None:
+                return
+            try:
+                after = perf_metrics()
+            except Exception as exc:
+                print("{} unavailable: {}: {}".format(label, type(exc).__name__, exc), flush=True)
+                return
+            seconds = max(0.001, time.time() - began)
+            task = after.get("TaskDuration", 0) - before.get("TaskDuration", 0)
+            script = after.get("ScriptDuration", 0) - before.get("ScriptDuration", 0)
+            line = "{} windowSec={:.1f} busyPct={:.1f} scriptPct={:.1f}".format(
+                label, seconds, 100.0 * max(0.0, task) / seconds, 100.0 * max(0.0, script) / seconds)
+            record(line)
+            print(line, flush=True)
+
+        def run_walk():
+            """Hold W so the player walks forward and new chunks stream in.
+
+            Standing still only measures a settled world. Walking makes the
+            integrated server generate and light new chunks and the client mesh
+            them while it renders, which is where stutter and missing blocks show.
+            """
+            if a.walk_seconds <= 0:
+                return
+            key = {"key": "w", "code": "KeyW", "windowsVirtualKeyCode": 87, "nativeVirtualKeyCode": 87}
+            try:
+                ws.call("Input.dispatchKeyEvent", dict(key, type="keyDown", text="w"),
+                        pump=pump, timeout_sec=20)
+            except Exception as exc:
+                print("WALK skipped: {}: {}".format(type(exc).__name__, exc), flush=True)
+                return
+            print("{:7.2f}s WALK start: {:.0f}s holding W".format(time.time() - t0, a.walk_seconds),
+                  flush=True)
+            busy = busy_start()
+            started = time.time()
+            last_frame, last_at, samples = None, 0.0, []
+            try:
+                while time.time() - started < a.walk_seconds:
+                    if not pump_for(a.fps_window):
+                        return
+                    try:
+                        data = json.loads(js_value(soak_js, timeout_sec=30) or "{}")
+                    except Exception as exc:
+                        print("WALK sample failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                        continue
+                    now = time.time()
+                    frame = int(data.get("frame") or 0)
+                    if last_frame is not None and now > last_at:
+                        fps = (frame - last_frame) / (now - last_at)
+                        samples.append(fps)
+                        snap = data.get("snap") or {}
+                        line = "WALK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} heapMB={}".format(
+                            now - started, fps, float(data.get("workAvg") or 0),
+                            float(snap.get("gpuAvg") or 0), snap.get("heapMB", -1))
+                        record(line)
+                        print(line, flush=True)
+                    last_frame, last_at = frame, now
+            finally:
+                try:
+                    ws.call("Input.dispatchKeyEvent", dict(key, type="keyUp"), pump=pump, timeout_sec=20)
+                except Exception:
+                    pass
+            mean = sum(samples) / len(samples) if samples else 0.0
+            print("{:7.2f}s WALK complete: {} samples, mean {:.1f} fps".format(
+                time.time() - t0, len(samples), mean), flush=True)
+            busy_report("WALKBUSY", busy)
+            if perf_diag:
+                print_frame_stats("WALKSTATS")
+            try:
+                capture("build/walk_end.png")
+            except Exception as exc:
+                print("walk screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+
+        def run_soak():
+            """Keep the page running and sample the presented-frame rate.
+
+            A Chrome renderer killed for memory exhaustion ("Aw Snap") closes the
+            DevTools target, which raises EOFError/OSError here; Inspector events
+            also mark it immediately. FPS is measured from __mcWebGPU.frame deltas,
+            i.e. frames actually presented, not JS timer callbacks.
+            """
+            if a.soak_seconds <= 0:
+                return True
+            if perf_diag:
+                # Frames since the first action screenshot: title -> create world -> load.
+                print_frame_stats("LOADSTATS")
+                try:
+                    print("SOAKSTATS hook: " + str(js_value(frame_stats_install_js, timeout_sec=30)), flush=True)
+                except Exception as exc:
+                    print("SOAKSTATS hook failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+            try:
+                info = js_value("""(() => {
+                    const f = document.getElementById('mc-brain');
+                    const w = (f && f.contentWindow) || window;
+                    const G = w.__mcWebGPU || w.__mcGPU;
+                    const c = w.__mcSDL && w.__mcSDL.canvas;
+                    return JSON.stringify({adapter: (G && G.adapterName) || '', fallback: !!(G && G.isFallback),
+                        canvas: c ? (c.width + 'x' + c.height) : '', css: w.innerWidth + 'x' + w.innerHeight,
+                        dpr: w.devicePixelRatio, cores: navigator.hardwareConcurrency,
+                        memGB: navigator.deviceMemory || 0, ua: navigator.userAgent});
+                })()""", timeout_sec=30)
+                print("ADAPTER " + str(info), flush=True)
+            except Exception as exc:
+                print("ADAPTER unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
+            print("{:7.2f}s SOAK start: {:.0f}s".format(time.time() - t0, a.soak_seconds), flush=True)
+            busy = busy_start()
+            end = time.time() + a.soak_seconds
+            started_at = time.time()
+            last_frame = None
+            last_at = 0.0
+            last_sample = 0.0
+            samples = []
+            stalls = 0
+            while time.time() < end:
+                if crashed["flag"]:
+                    print("SOAK CRASH: " + crashed["reason"], flush=True)
+                    return False
+                try:
+                    msg = ws.recv(0.5)
+                except (EOFError, OSError) as exc:
+                    crashed["flag"] = True
+                    crashed["reason"] = ("DevTools connection closed ({}): renderer likely crashed (Aw Snap)"
+                                         .format(type(exc).__name__))
+                    save_browser_error(crashed["reason"])
+                    print("SOAK CRASH: " + crashed["reason"], flush=True)
+                    return False
+                if msg:
+                    try:
+                        pump(msg)
+                    except Exception as exc:
+                        print("SOAK pump error: {}: {}".format(type(exc).__name__, exc), flush=True)
+                now = time.time()
+                if now - last_sample < a.fps_window:
+                    continue
+                last_sample = now
+                try:
+                    value = js_value(soak_js, timeout_sec=30)
+                    stalls = 0
+                except TimeoutError:
+                    stalls += 1
+                    print("SOAK evaluate stalled ({}/3); renderer may be busy".format(stalls), flush=True)
+                    if stalls < 3:
+                        continue
+                    crashed["flag"] = True
+                    crashed["reason"] = "page stopped answering during soak (3 consecutive stalls)"
+                    save_browser_error(crashed["reason"])
+                    print("SOAK CRASH: " + crashed["reason"], flush=True)
+                    return False
+                except (EOFError, OSError) as exc:
+                    crashed["flag"] = True
+                    crashed["reason"] = ("page connection closed during soak ({}): renderer likely crashed"
+                                         .format(type(exc).__name__))
+                    save_browser_error(crashed["reason"])
+                    print("SOAK CRASH: " + crashed["reason"], flush=True)
+                    return False
+                try:
+                    data = json.loads(value) if value else {}
+                except ValueError:
+                    data = {}
+                frame = int(data.get("frame") or 0)
+                window_fps = 0.0
+                if last_frame is not None and now > last_at:
+                    window_fps = (frame - last_frame) / (now - last_at)
+                    samples.append(window_fps)
+                last_frame, last_at = frame, now
+                snap = data.get("snap") or {}
+                transient_mb = round((snap.get("transientBytes") or 0) / 1048576, 1)
+                line = ("SOAK {:6.1f}s frame={} fps={:.1f} javaFps={:.1f} workMs={:.1f} "
+                        "presentMs={:.2f} gpuMs={:.1f} heapMB={} liveTex={} liveBuf={} livePipe={} plans={} "
+                        "objSlots={} transientMB={} lost={}").format(
+                            now - started_at, frame, window_fps, float(data.get("fps") or 0),
+                            float(data.get("workAvg") or 0), float(snap.get("presentAvg") or 0),
+                            float(snap.get("gpuAvg") or 0),
+                            snap.get("heapMB", -1), snap.get("liveTextures", -1),
+                            snap.get("liveBuffers", -1), snap.get("livePipelines", -1),
+                            snap.get("planTotal", -1), snap.get("objSlots", -1),
+                            transient_mb, snap.get("lost") or "")
+                record(line)
+                print(line, flush=True)
+                phases = data.get("phases") or {}
+                counters = ("SOAKGPU {:6.1f}s bufMB={:.1f} texMB={:.1f} upMB={:.1f} "
+                            "planMiss={} bindSkip={} pipeSkip={} vtxSkip={} idxSkip={} scissorSkip={} "
+                            "passHit={} passMiss={} pipeMs={:.1f} shaderMs={:.1f} "
+                            "submitMs={:.2f} hooksMs={:.2f} readbackMs={:.2f}").format(
+                                now - started_at,
+                                float(snap.get("bufferWriteMB") or 0),
+                                float(snap.get("textureWriteMB") or 0),
+                                float(snap.get("transientUploadMB") or 0),
+                                snap.get("planMisses", -1), snap.get("bindSkips", -1),
+                                snap.get("pipelineSkips", -1), snap.get("vertexSkips", -1),
+                                snap.get("indexSkips", -1), snap.get("scissorSkips", -1),
+                                snap.get("beginPassHits", -1), snap.get("beginPassMisses", -1),
+                                float(snap.get("pipelineMs") or 0), float(snap.get("shaderMs") or 0),
+                                float(phases.get("submitMs") or 0), float(phases.get("hooksMs") or 0),
+                                float(phases.get("readbackMs") or 0))
+                record(counters)
+                print(counters, flush=True)
+                if snap.get("lost"):
+                    save_browser_error("WebGPU device lost during soak: " + str(snap.get("lost")))
+                    return False
+            measured = sum(samples) / len(samples) if samples else 0.0
+            print("{:7.2f}s SOAK complete: {} samples, mean {:.1f} fps".format(
+                time.time() - t0, len(samples), measured), flush=True)
+            busy_report("SOAKBUSY", busy)
+            if perf_diag:
+                print_frame_stats("SOAKSTATS")
+            if a.soak_screenshot:
+                try:
+                    capture(a.soak_screenshot)
+                except Exception as exc:
+                    print("soak screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+            if "smoke-world=1" not in a.url:
+                run_walk()
+            if perf_diag and "smoke-world=1" not in a.url:
+                run_cpu_bound_soak()
+            if a.min_fps > 0 and measured < a.min_fps:
+                print("SOAK FPS FAIL: {:.1f} < {:.1f}".format(measured, a.min_fps), flush=True)
+                return False
+            return True
+
+        def perf_metrics():
+            """Cumulative renderer metrics, used as deltas around the profile."""
+            ws.call("Performance.enable", pump=pump)
+            metrics = ws.call("Performance.getMetrics", pump=pump).get("result", {}).get("metrics", [])
+            return {m.get("name"): m.get("value") for m in metrics}
+
+        def run_cpu_profile():
+            """Sample the main thread after the soak; the soak itself stays unperturbed."""
+            if not a.cpu_profile:
+                return
+            seconds = max(1.0, a.cpu_profile_seconds)
+            print("{:7.2f}s PROFILE start: {:.0f}s at {} us".format(
+                time.time() - t0, seconds, a.cpu_profile_interval), flush=True)
+            before = {}
+            try:
+                before = perf_metrics()
+                ws.call("Profiler.enable", pump=pump)
+                ws.call("Profiler.setSamplingInterval",
+                        {"interval": max(100, int(a.cpu_profile_interval))}, pump=pump)
+                ws.call("Profiler.start", pump=pump, timeout_sec=30)
+            except (TimeoutError, EOFError, OSError) as exc:
+                print("PROFILE unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
+                return
+            end = time.time() + seconds
+            while time.time() < end:
+                if crashed["flag"]:
+                    print("PROFILE stopped: " + crashed["reason"], flush=True)
+                    return
+                try:
+                    msg = ws.recv(0.5)
+                except (EOFError, OSError) as exc:
+                    print("PROFILE connection closed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                    return
+                if msg:
+                    try:
+                        pump(msg)
+                    except Exception as exc:
+                        print("PROFILE pump error: {}: {}".format(type(exc).__name__, exc), flush=True)
+            try:
+                response = ws.call("Profiler.stop", pump=pump, timeout_sec=120)
+                profile = response.get("result", {}).get("profile")
+                if not profile:
+                    print("PROFILE: Profiler.stop returned no profile", flush=True)
+                    return
+                directory = os.path.dirname(a.cpu_profile)
+                if directory:
+                    os.makedirs(directory, exist_ok=True)
+                with open(a.cpu_profile, "w", encoding="utf-8") as handle:
+                    json.dump(profile, handle)
+                print("PROFILE -> " + a.cpu_profile, flush=True)
+                summarize_cpu_profile(profile)
+            except (TimeoutError, EOFError, OSError) as exc:
+                print("PROFILE stop failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                return
+            try:
+                after = perf_metrics()
+                keys = ("TaskDuration", "ScriptDuration", "LayoutDuration",
+                        "RecalcStyleDuration", "JSHeapUsedSize", "JSHeapTotalSize")
+                window = {k: round(after.get(k, 0) - before.get(k, 0), 3) for k in keys}
+                window["windowSec"] = round(seconds, 1)
+                window["busyPct"] = round(100.0 * max(0.0, window["TaskDuration"]) / seconds, 1)
+                window["scriptPct"] = round(100.0 * max(0.0, window["ScriptDuration"]) / seconds, 1)
+                print("PERF " + json.dumps(window), flush=True)
+            except (TimeoutError, EOFError, OSError) as exc:
+                print("PERF metrics unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
+
+        def run_actions():
+            nonlocal actions_done, actions_failed, action_hold_until
+            if actions_done:
+                return True
+            if time.time() > actions_deadline:
+                print("actions NOT finished within {:.0f}s".format(a.actions_timeout), flush=True)
+                actions_done = True
+                actions_failed = True
+                return False
+            if time.time() < action_hold_until:
+                return False
+            for act in actions:
+                if act["done"]:
+                    continue
+                if act["kind"] == "wait":
+                    try:
+                        if js_value("!!(" + act["value"] + ")"):
+                            print("action wait done: " + act["value"], flush=True)
+                            act["done"] = True
+                            continue
+                    except TimeoutError:
+                        pass
+                    return False
+                if act["kind"] == "shot":
+                    try:
+                        capture(act["value"])
+                        print("action screenshot -> " + act["value"], flush=True)
+                        act["done"] = True
+                        if perf_diag:
+                            # Start the present-interval histogram at the first
+                            # screenshot so world creation/loading is measured too.
+                            try:
+                                js_value(frame_stats_install_js, timeout_sec=20)
+                            except Exception:
+                                pass
+                    except Exception as exc:
+                        # Screenshots are evidence, not a precondition for the
+                        # next UI action. A busy software-WebGPU compositor can
+                        # refuse a capture request; retrying it forever would
+                        # starve the actual clicks.
+                        print("action screenshot failed (continuing): " + type(exc).__name__ + ": " + str(exc),
+                              flush=True)
+                        act["done"] = True
+                    return False
+                if act["kind"] == "cycle":
+                    prefix, _, target = act["value"].partition("|")
+                    # The action syntax already implies prefix matching: accept
+                    # both "World Type" and "World Type*" so a stray star in a
+                    # workflow does not turn into a literal "World Type*" match.
+                    prefix = prefix.rstrip("*")
+                    try:
+                        raw = js_value("(() => { const f = document.getElementById('mc-brain');"
+                                       " const w = f && f.contentWindow;"
+                                       " return String((w && w.__mc && w.__mc['screen-buttons']) || ''); })()")
+                    except TimeoutError:
+                        return False
+                    if target and target in str(raw or ""):
+                        print("action cycle done: " + act["value"], flush=True)
+                        act["done"] = True
+                        continue
+                    # The Java UI publishes widget text only after it renders a
+                    # frame. Software WebGPU renders slowly (about ten seconds
+                    # per frame on CI), so a fixed settle delay would queue
+                    # several clicks into one frame and cycle straight past the
+                    # requested value. Wait for screen-buttons to change after
+                    # each click, with a timeout fallback in case the value
+                    # repeats.
+                    raw = str(raw or "")
+                    now = time.time()
+                    if act["clicks"] and now < act["next_click_at"]:
+                        if raw == act["last_raw"]:
+                            return False
+                        act["next_click_at"] = 0.0
+                    spec = prefix + "*"
+                    try:
+                        found = js_value(find_button_js % json.dumps(spec))
+                    except TimeoutError:
+                        return False
+                    if not found:
+                        # Stay quiet for the first attempts, then report why the
+                        # action cannot progress instead of burning the action
+                        # deadline without a single line in the log.
+                        if now - act.get("last_miss", 0.0) >= 30.0:
+                            print("action cycle: no button matching {!r} on {}".format(
+                                spec, raw.split(" | ")[0][:120]), flush=True)
+                            act["last_miss"] = now
+                        return False
+                    if act["clicks"] >= 16:
+                        print("action cycle gave up after 16 clicks: " + act["value"], flush=True)
+                        act["done"] = True
+                        continue
+                    if not click_at(found["x"], found["y"]):
+                        return False
+                    act["clicks"] += 1
+                    act["last_raw"] = raw
+                    act["next_click_at"] = now + 30.0
+                    action_hold_until = time.time() + a.action_settle
+                    print("action cycle click {}/16 {} at {:.1f},{:.1f}".format(
+                        act["clicks"], found["label"], found["x"], found["y"]), flush=True)
+                    return False
+                # click
+                try:
+                    found = js_value(find_button_js % json.dumps(act["value"]))
+                except TimeoutError:
+                    return False
+                if not found:
+                    return False
+                if not click_at(found["x"], found["y"]):
+                    return False
+                print("action click '{}' on {} at {:.1f},{:.1f}".format(
+                    found["label"], found["screen"].split('.')[-1], found["x"], found["y"]),
+                    flush=True)
+                act["done"] = True
+                action_hold_until = time.time() + a.action_settle
+                return False
+            actions_done = True
+            return True
+
         deadline = time.time() + a.timeout
+        last_state = 0.0
+        last_action = 0.0
         while time.time() < deadline:
-            msg = ws.recv(0.5)
+            try:
+                msg = ws.recv(0.5)
+            except (EOFError, OSError) as exc:
+                crashed["flag"] = True
+                crashed["reason"] = ("DevTools connection closed ({}): renderer likely crashed (Aw Snap)"
+                                     .format(type(exc).__name__))
+                save_browser_error(crashed["reason"])
+                print("{:7.2f}s CRASH: {}".format(time.time() - t0, crashed["reason"]), flush=True)
+                break
+            if crashed["flag"]:
+                print("{:7.2f}s CRASH: {}".format(time.time() - t0, crashed["reason"]), flush=True)
+                break
             if msg:
                 pump(msg)
+                if not actions_done and time.time() - last_action >= 0.4:
+                    last_action = time.time()
+                    run_actions()
                 continue
-            r = ws.call("Runtime.evaluate", {"expression": f"!!({a.until_js})", "returnByValue": True}, pump=pump)
+            if not actions_done:
+                if time.time() - last_action >= 0.2:
+                    last_action = time.time()
+                    run_actions()
+                if not actions_done:
+                    try:
+                        failed = ws.call("Runtime.evaluate",
+                                         {"expression": fail_js, "returnByValue": True},
+                                         pump=pump, timeout_sec=10)
+                        if failed.get("result", {}).get("result", {}).get("value"):
+                            print(f"{time.time() - t0:7.2f}s page reported failure", flush=True)
+                            break
+                    except TimeoutError:
+                        pass
+                    continue
+            if a.state_every and time.time() - last_state >= a.state_every:
+                last_state = time.time()
+                try:
+                    r = ws.call("Runtime.evaluate", {"expression": state_js, "returnByValue": True},
+                                pump=pump, timeout_sec=5)
+                    value = r.get("result", {}).get("result", {}).get("value")
+                    line = "{:7.2f}s STATE: {}".format(time.time() - t0, value)
+                    record(line)
+                    print(line[:12000], flush=True)
+                except TimeoutError:
+                    print(f"{time.time() - t0:7.2f}s STATE: evaluate stalled; main thread may be blocked", flush=True)
+            try:
+                r = ws.call("Runtime.evaluate", {"expression": f"!!({a.until_js})", "returnByValue": True},
+                            pump=pump, timeout_sec=10)
+            except TimeoutError:
+                print(f"{time.time() - t0:7.2f}s CDP evaluate stalled; main thread may be blocked", flush=True)
+                continue
             if r.get("result", {}).get("result", {}).get("value"):
                 ok = True
                 break
+            try:
+                failed = ws.call("Runtime.evaluate", {"expression": fail_js, "returnByValue": True},
+                                 pump=pump, timeout_sec=10)
+                if failed.get("result", {}).get("result", {}).get("value"):
+                    print(f"{time.time() - t0:7.2f}s page reported failure", flush=True)
+                    break
+            except TimeoutError:
+                pass
+        if actions_failed:
+            ok = False
         print(f"{time.time() - t0:7.2f}s condition {'met' if ok else 'NOT met (timeout)'}", flush=True)
-        for expr in a.eval:
-            r = ws.call("Runtime.evaluate", {"expression": expr, "returnByValue": True}, pump=pump)
-            print(f"eval {expr} => {json.dumps(r.get('result', {}).get('result', {}).get('value'))[:4000]}")
-        if a.screenshot:
-            r = ws.call("Page.captureScreenshot", {"format": "png"}, pump=pump)
-            with open(a.screenshot, "wb") as f:
-                f.write(base64.b64decode(r["result"]["data"]))
-            print(f"screenshot -> {a.screenshot}")
+        # Capture the visible page as soon as the wait condition is met: this is the
+        # only direct evidence that the real client (not just its logs) rendered.
+        if a.screenshot and ok:
+            try:
+                capture(a.screenshot)
+            except Exception as exc:
+                print(f"screenshot unavailable: {type(exc).__name__}: {exc}", flush=True)
+        if not ok:
+            try:
+                state_expr = "JSON.stringify({url:location.href,readyState:document.readyState,title:document.title,body:(document.body&&document.body.innerText||'').slice(0,4000),mc:window.__mc||null,bodyReady:window.__mcBodyReady,bodyError:window.__mcBodyError,bridge:window.mcBridge&&window.mcBridge.state?{error:window.mcBridge.state.error,sections:window.mcBridge.state.sections}:null,iframe:(()=>{const f=document.getElementById('mc-brain');return f?{src:f.src,readyState:f.contentDocument&&f.contentDocument.readyState,mc:f.contentWindow&&f.contentWindow.__mc}:null})()})"
+                state_result = ws.call("Runtime.evaluate", {"expression": state_expr, "returnByValue": True}, pump=pump, timeout_sec=10)
+                state_value = state_result.get("result", {}).get("result", {}).get("value")
+                if state_value:
+                    save_browser_error("CDP timeout page state: " + str(state_value))
+                    print("timeout page state: " + str(state_value)[:8000], flush=True)
+            except Exception as exc:
+                save_browser_error("Could not read timeout page state: " + type(exc).__name__ + ": " + str(exc))
+            diagnostic_path = a.screenshot or "cdp-timeout.png"
+            try:
+                capture(diagnostic_path)
+                print(f"timeout screenshot -> {diagnostic_path}", flush=True)
+            except Exception as exc:
+                print(f"timeout screenshot unavailable: {type(exc).__name__}: {exc}", flush=True)
+        assert_ok = True
+        if ok:
+            for expr in a.assert_js:
+                try:
+                    r = ws.call("Runtime.evaluate", {"expression": f"!!({expr})", "returnByValue": True}, pump=pump)
+                    passed = bool(r.get("result", {}).get("result", {}).get("value"))
+                    print(f"assert {expr} => {'PASS' if passed else 'FAIL'}")
+                    assert_ok = assert_ok and passed
+                except (TimeoutError, EOFError, OSError) as exc:
+                    print(f"assert evaluation unavailable: {type(exc).__name__}: {exc}", flush=True)
+                    assert_ok = False
+                    break
+            if assert_ok:
+                assert_ok = run_soak()
+            if assert_ok:
+                run_cpu_profile()
+            if assert_ok:
+                for expr in a.eval:
+                    try:
+                        r = ws.call("Runtime.evaluate", {"expression": expr, "returnByValue": True}, pump=pump)
+                        print(f"eval {expr} => {json.dumps(r.get('result', {}).get('result', {}).get('value'))[:4000]}")
+                    except (TimeoutError, EOFError, OSError) as exc:
+                        print(f"eval unavailable: {type(exc).__name__}: {exc}", flush=True)
+                        assert_ok = False
+                        break
+        else:
+            print("skipping post-timeout assertions/evaluations: page did not become responsive", flush=True)
+            assert_ok = False
+        if a.screenshot and not ok:
+            print("skipping requested screenshot: page did not become responsive", flush=True)
     finally:
+        flush_diagnostics()
+        try:
+            if error_count == 0:
+                error_file.write("No Chrome compile/runtime error was captured by CDP. "
+                                 "Check the smoke-test step output for timeout or assertion details.\n")
+                error_file.flush()
+            error_file.close()
+            console_file.close()
+        except Exception:
+            pass
+        print("Full browser console -> build/browser_console.log", flush=True)
+        print("Browser diagnostics -> build/browser_error.txt", flush=True)
         chrome.kill()
         chrome.wait()
         shutil.rmtree(profile, ignore_errors=True)
-    sys.exit(0 if ok else 1)
+    sys.exit(0 if ok and assert_ok else 1)
 
 
 if __name__ == "__main__":

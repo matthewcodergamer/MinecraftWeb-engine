@@ -15,25 +15,52 @@
   const G = {
     adapter: null, device: null, queue: null, context: null, canvasFormat: null,
     obj: [null], free: [],
+    nextSerial: 0,
+    pipelines: new Set(),
+    planTotal: 0,
+    presentMs: 0, presentAvg: 0, intervalMs: 0, intervalAvg: 0,
+    gpuAvg: 0, gpuProbe: false,
+    lastPresentAt: 0,
     encoder: null,               // current GPUCommandEncoder (lazily created)
     pass: null,                  // current GPURenderPassEncoder
     passState: null,
     transient: [],               // [{buf, shadow, size, used}] uploaded at submit
+    fanIndexBuffers: new Map(),  // vertexCount -> index buffer for GL_TRIANGLE_FAN emulation
     pendingReadbacks: [],        // completed async readbacks to report to Java: callback ids
     readbacksInFlight: 0,
     frame: 0,
     errors: [],
-    stats: { draws: 0, passes: 0, submits: 0, bindGroups: 0, pipelines: 0 },
+    stats: { draws: 0, passes: 0, submits: 0, bindGroups: 0, pipelines: 0,
+      liveBuffers: 0, liveTextures: 0, liveViews: 0, liveSamplers: 0, livePipelines: 0,
+      transientBytes: 0, transientChunks: 0,
+      // Hot-path counters. They are cheap integers, unlike timing every call,
+      // and make a soak report show which port layer is actually doing work.
+      bufferWrites: 0, bufferWriteBytes: 0, textureWrites: 0, textureWriteBytes: 0,
+      textureCopies: 0, readbacks: 0, planMisses: 0, planEvictions: 0,
+      bindSkips: 0, pipelineSkips: 0, vertexSkips: 0, indexSkips: 0, scissorSkips: 0,
+      pipelineMs: 0, shaderMs: 0, pipelineCount: 0, beginPassHits: 0, beginPassMisses: 0,
+      transientUploads: 0, transientUploadBytes: 0 },
   };
   globalThis.__mcWebGPU = G;
 
+  function countLive(kind, delta) {
+    if (kind === 'buffer') G.stats.liveBuffers += delta;
+    else if (kind === 'texture') G.stats.liveTextures += delta;
+    else if (kind === 'view') G.stats.liveViews += delta;
+    else if (kind === 'sampler') G.stats.liveSamplers += delta;
+    else if (kind === 'pipeline') G.stats.livePipelines += delta;
+  }
   function put(o) {
-    if (G.free.length) { const i = G.free.pop(); G.obj[i] = o; return i; }
+    o.serial = ++G.nextSerial;
+    countLive(o.kind, 1);
+    // With ?noreuse=1 a freed handle slot is never handed out again, so a stale
+    // Java handle shows up as a dead-handle use instead of addressing a newer object.
+    if (G.free.length && !CHECK.noReuse) { const i = G.free.pop(); G.obj[i] = o; return i; }
     G.obj.push(o);
     return G.obj.length - 1;
   }
   function release(i) {
-    if (i > 0 && G.obj[i]) { G.obj[i] = null; G.free.push(i); }
+    if (i > 0 && G.obj[i]) { countLive(G.obj[i].kind, -1); G.obj[i] = null; G.free.push(i); }
   }
 
   /** Rejects if `promise` does not settle in `ms`; the timer is always cleared. */
@@ -47,9 +74,9 @@
 
   /** Called by the host page before Java starts; resolves to false when WebGPU is unavailable. */
   G.init = async function () {
-    if (!navigator.gpu) return false;
+    if (!navigator.gpu) { G.error = 'navigator.gpu is missing'; return false; }
     const params = new URLSearchParams(location.search);
-    if (params.get('gpu') === 'webgl2') return false;
+    if (params.get('gpu') === 'webgl2') { G.error = 'WebGPU disabled by ?gpu=webgl2'; return false; }
     try {
       // Two WebGPU contexts on one page (the Rust body plus this Java brain) can
       // leave requestAdapter pending forever on some drivers. Never let that
@@ -58,7 +85,22 @@
       // software rasterizers (SwiftShader) can take ~20s on a busy machine.
       G.adapter = await withTimeout(navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }),
         30000, 'WebGPU adapter request');
-      if (!G.adapter) return false;
+      if (!G.adapter) {
+        // Dual-GPU laptops (notably Intel Macs) can reject the high-performance
+        // request when the discrete GPU is unavailable. Try the system default
+        // and the integrated GPU before declaring WebGPU unavailable.
+        G.error = 'requestAdapter(high-performance) returned null';
+        G.adapter = await withTimeout(navigator.gpu.requestAdapter(), 10000, 'WebGPU adapter request');
+      }
+      if (!G.adapter) {
+        G.error = 'requestAdapter(default) returned null';
+        G.adapter = await withTimeout(navigator.gpu.requestAdapter({ powerPreference: 'low-power' }),
+          10000, 'WebGPU low-power adapter request');
+      }
+      if (!G.adapter) {
+        G.error = G.error + '; requestAdapter(low-power) returned null';
+        return false;
+      }
       const want = ['depth32float-stencil8', 'float32-filterable', 'rg11b10ufloat-renderable', 'indirect-first-instance'];
       const requiredFeatures = want.filter((f) => G.adapter.features.has(f));
       const L = G.adapter.limits;
@@ -80,8 +122,33 @@
         },
       }), 20000, 'WebGPU device request');
       G.features = new Set(requiredFeatures);
+      // Draw checks are diagnostics for QA runs (?gpucheck=1); never on by default.
+      CHECK.on = /[?&]gpucheck=1/.test(location.search) || !!globalThis.__mcGpuCheck;
+      CHECK.noReuse = /[?&]noreuse=1/.test(location.search);
+      ORDER.split = /[?&]gpuorder=split/.test(location.search);
+      if (ORDER.split) console.log('[GPUCHECK] write ordering: split passes around geometry writes');
+      TV.verify = CHECK.on && /[?&]gpuverify=1/.test(location.search);
+      // Metal (every WebGPU adapter on macOS/iOS) read the wrong vertices for
+      // drawIndexed with a large baseVertex: terrain came out stretched and
+      // striped although each draw's buffer bytes and ranges were verified
+      // exact. Folding baseVertex into the vertex buffer offset renders it
+      // correctly (perf-mac round 4, same seed). ?basevertex=driver|offset
+      // forces either path anywhere.
+      const bvForce = (location.search.match(/[?&]basevertex=(driver|offset)/) || [])[1];
+      BV.on = bvForce ? bvForce === 'offset' : isApplePlatform();
+      SUB.keep = /[?&]transient=keep/.test(location.search);
+      if (TV.verify) console.log('[GPUCHECK] terrain readback verification on');
+      console.log('[WebGPU] baseVertex: ' + (BV.on ? 'folded into vertex buffer offsets' : 'passed to the driver'));
+      if (SUB.keep) console.log('[GPUCHECK] transient chunks kept across internal submits');
+      CHECK.idxBudget = 3000000;
+      if (CHECK.on) console.log('[GPUCHECK] enabled; features=' + requiredFeatures.join(','));
       G.queue = G.device.queue;
-      G.device.lost.then((info) => { G.lost = info; console.error('WebGPU device lost: ' + info.message); });
+      G.fanIndexBuffers.clear();
+      G.device.lost.then((info) => {
+        G.lost = info;
+        G.lostAt = performance.now();
+        console.error('WebGPU device lost: ' + info.message);
+      });
       G.device.addEventListener('uncapturederror', (e) => {
         if (G.errors.length < 50) G.errors.push(e.error.message);
         if (G.errors.length <= 20) console.error('WebGPU: ' + e.error.message);
@@ -92,9 +159,18 @@
       G.isFallback = !!(G.adapter.isFallbackAdapter || (info && info.isFallbackAdapter));
       G.ready = true;
       G.api = 'WebGPU';
+      // Keep every WebGPU handle reachable from the global scope. Chromium can
+      // collect a GPUAdapter/GPUDevice that only the Rust or TeaVM heap points
+      // at, which surfaces as "A valid external Instance reference no longer
+      // exists" during a long world load.
       globalThis.__mcGPU = G;
+      globalThis.__mcGpuApi = navigator.gpu;
+      globalThis.__mcGpuAdapter = G.adapter;
+      globalThis.__mcGpuDevice = G.device;
+      globalThis.__mcGpuQueue = G.queue;
       return true;
     } catch (e) {
+      G.error = String(e && e.message || e);
       console.warn('WebGPU unavailable: ' + e);
       return false;
     }
@@ -177,9 +253,14 @@
     if (usage & B_UNIFORM) u |= GU.UNIFORM;
     if (usage & B_TEXEL) u |= GU.STORAGE;
     if (usage & B_INDIRECT) u |= GU.INDIRECT;
-    const padded = Math.max(4, Math.ceil(size / 4) * 4);
+    // WebGPU uniform bindings must be padded to 16-byte WGSL struct alignment.
+    // Keep storage/copy buffers at 4-byte alignment; only uniform buffers need 16.
+    const alignment = (usage & B_UNIFORM) ? 16 : 4;
+    const padded = Math.max(alignment, Math.ceil(size / alignment) * alignment);
     const buf = G.device.createBuffer({ size: padded, usage: u, label: label || undefined });
-    return put({ kind: 'buffer', buf, size, usage, shadow: 0 });
+    const b = { kind: 'buffer', buf, size, usage, shadow: 0, label: label || '' };
+    buf.__mw = b;
+    return put(b);
   };
 
   // GPU objects closed mid-frame may still be referenced by recorded, unsubmitted commands: destroy after submit.
@@ -206,8 +287,11 @@
   // ------------------------------------------------------------------ transient memory (ring of upload chunks)
   const CHUNK = 4 << 20;
   G.transientAlloc = function (size, alignment) {
-    alignment = Math.max(4, alignment | 0);
-    size = Math.max(4, Math.ceil(size / 4) * 4);
+    // 16-byte rounding keeps uniform slices valid when a later dynamic offset
+    // reuses the same bind-group plan: the plan rounds the WGSL struct size up
+    // to 16, so every allocation must reserve at least that much.
+    alignment = Math.max(16, alignment | 0);
+    size = Math.max(16, Math.ceil(size / 16) * 16);
     let chunk = null;
     for (const c of G.transient) {
       const off = Math.ceil(c.used / alignment) * alignment;
@@ -217,60 +301,647 @@
       const csize = Math.max(CHUNK, Math.ceil(size / CHUNK) * CHUNK);
       const buf = G.device.createBuffer({ size: csize, label: 'transient',
         usage: GU.COPY_DST | GU.COPY_SRC | GU.VERTEX | GU.INDEX | GU.UNIFORM | GU.INDIRECT | GU.STORAGE });
-      chunk = { buf, size: csize, used: 0, dirtyFrom: 0, shadow: H().malloc(csize, 256) };
-      chunk.id = put({ kind: 'buffer', buf, size: csize, usage: -1, shadow: chunk.shadow, transient: true });
+      chunk = { buf, size: csize, used: 0, dirtyFrom: 0, shadow: H().malloc(csize, 256), lastUsed: G.frame,
+        periodHigh: 0, hiddenReset: false };
+      chunk.id = put({ kind: 'buffer', buf, size: csize, usage: -1, shadow: chunk.shadow, transient: true, chunk });
       G.transient.push(chunk);
+      G.stats.transientBytes += csize;
+      G.stats.transientChunks = G.transient.length;
     }
     const off = Math.ceil(chunk.used / alignment) * alignment;
     chunk.used = off + size;
+    chunk.lastUsed = G.frame;
     G.lastTransient = chunk;
+    if (CHECK.on) {
+      // Which submit each slice belongs to, and whether this allocation lands on
+      // bytes handed out earlier in the same Java submit period (only possible
+      // after an internal submit recycled the chunk).
+      if (!chunk.genAt) chunk.genAt = new Uint32Array(Math.ceil(chunk.size / 16));
+      chunk.genAt.fill(SUB.serial, off >> 4, Math.min(chunk.genAt.length, (off + size + 15) >> 4));
+      if (chunk.hiddenReset && off < chunk.periodHigh) {
+        SUB.reuse++;
+        SUB.reuseBytes += Math.min(off + size, chunk.periodHigh) - off;
+      }
+      if (off + size > chunk.periodHigh) chunk.periodHigh = off + size;
+    }
     return off;   // with G.lastTransient: Java reads id and address next
   };
   G.lastTransientId = () => G.lastTransient.id;
   G.lastTransientAddress = () => G.lastTransient.shadow;
 
-  function flushTransient() {
+  /**
+   * Uploads every chunk's CPU copy ahead of the command buffer being submitted.
+   * hidden: an internal submit (fence, unaligned write) that Java does not know
+   * about. With ?transient=keep those leave the chunks allocated, so slices Java
+   * obtained earlier in the same submit period are not handed out again.
+   */
+  function flushTransient(hidden) {
+    const keep = hidden && SUB.keep;
     for (const c of G.transient) {
-      if (c.used > c.dirtyFrom) {
-        const n = c.used - c.dirtyFrom;
-        G.queue.writeBuffer(c.buf, c.dirtyFrom, H().buffer, c.shadow + c.dirtyFrom, n);
+      const from = keep ? 0 : c.dirtyFrom;
+      if (c.used > from) {
+        const n = c.used - from;
+        G.queue.writeBuffer(c.buf, from, H().buffer, c.shadow + from, n);
+        G.stats.transientUploads++;
+        G.stats.transientUploadBytes += n;
       }
-      c.used = 0;
+      if (!keep) c.used = 0;
       c.dirtyFrom = 0;
+      if (CHECK.on) {
+        if (hidden) c.hiddenReset = !keep;
+        else { c.periodHigh = 0; c.hiddenReset = false; }
+      }
     }
+  }
+
+  // ------------------------------------------------------------------ draw checks (?gpucheck=1, diagnostics only)
+  // Mirrors what the GPU actually receives for index and indirect buffers and
+  // validates every draw's index/vertex ranges against the bound buffers. It
+  // also flags write-ordering hazards between immediate queue writes and copies
+  // still recorded in the unsubmitted encoder. Nothing here runs in production.
+  const CHECK = { on: false, pipes: new Map(), samples: [], hazards: { overlap: 0, afterBind: 0, samples: [] },
+    lastReport: 0, frames: 0, idxBudget: 0, wgsl: new Set(), epoch: 1 };
+  G.check = CHECK;
+  function mirrorOf(b) {
+    if (!(b.usage & (B_INDEX | B_INDIRECT))) return null;
+    if (!b.mirror) b.mirror = new Uint8Array(Math.ceil(b.size / 4) * 4 + 4);
+    return b.mirror;
+  }
+  function checkPending(b, start, end, how) {
+    // An immediate queue write lands before every copy recorded in the open
+    // encoder, so if one of those copies targets the same bytes it will later
+    // overwrite the newer data with older data.
+    const list = b.pending;
+    if (list && list.epoch === CHECK.epoch) {
+      for (let i = 0; i < list.length; i += 2) {
+        if (start < list[i + 1] && list[i] < end) {
+          CHECK.hazards.overlap++;
+          if (CHECK.hazards.samples.length < 8) {
+            CHECK.hazards.samples.push({ kind: 'immediate-write-under-pending-copy', how, label: b.label, usage: b.usage,
+              size: b.size, write: [start, end], pending: [list[i], list[i + 1]], frame: G.frame });
+          }
+          break;
+        }
+      }
+    }
+    if (b.boundEpoch === CHECK.epoch && (b.usage & (B_INDEX | B_VERTEX))) {
+      CHECK.hazards.afterBind++;
+      if (CHECK.hazards.samples.length < 8) {
+        CHECK.hazards.samples.push({ kind: 'immediate-write-after-bind', how, label: b.label, usage: b.usage,
+          size: b.size, write: [start, end], frame: G.frame });
+      }
+    }
+    // Same hazard for uniform slices: a draw recorded earlier in this encoder
+    // would read the new values instead of the ones it was recorded with.
+    if (b.ubEpoch === CHECK.epoch && b.ubR) {
+      const R = b.ubR;
+      for (let i = 0; i < R.length; i += 2) {
+        if (start < R[i + 1] && R[i] < end) {
+          SUB.uniformAfterBind++;
+          if (CHECK.hazards.samples.length < 8) {
+            CHECK.hazards.samples.push({ kind: 'uniform-write-after-bind', how, label: b.label, size: b.size,
+              write: [start, end], bound: [R[i], R[i + 1]], frame: G.frame });
+          }
+          break;
+        }
+      }
+    }
+  }
+  function notePending(b, start, end) {
+    let list = b.pending;
+    if (!list || list.epoch !== CHECK.epoch) { list = b.pending = []; list.epoch = CHECK.epoch; }
+    if (list.length < 512) list.push(start, end);
+  }
+  function pipeStats(p) {
+    const name = (p && p.desc && p.desc.name) || '?';
+    let st = CHECK.pipes.get(name);
+    if (!st) {
+      st = { draws: 0, sub: 0, invalid: 0, ibOob: 0, vOob: 0, noop: 0, unchecked: 0, skipped: 0, kinds: {} };
+      CHECK.pipes.set(name, st);
+      logPipelineOnce(p, name);
+    }
+    return st;
+  }
+  function logPipelineOnce(p, name) {
+    if (CHECK.wgsl.has(name) || !p || !p.desc) return;
+    CHECK.wgsl.add(name);
+    if (!/terrain|solid|cutout|translucent|tripwire|section|block|multidraw/i.test(name)) return;
+    const d = p.desc;
+    const code = (p.modules && p.modules.vertex && p.modules.vertex.code) || '';
+    // Interface only (bindings, inputs, builtins): enough to see how a draw
+    // finds its section transform, without dumping shader bodies.
+    const iface = code.split('\n').filter((l) => /@location|@binding|@builtin|^\s*struct\s/.test(l))
+      .map((l) => l.trim()).slice(0, 40);
+    console.log('[GPUCHECK-PIPE] ' + name + ' ' + JSON.stringify({ vertexBuffers: d.vertexBuffers, attribs: d.attribs,
+      uniforms: d.uniforms.map((u) => u.name + ':' + u.type), topology: d.topology, iface }));
+  }
+  function vertexCapacity(s) {
+    const d = s.pipeline && s.pipeline.desc;
+    if (!d) return Infinity;
+    let cap = Infinity;
+    for (const vb of d.vertexBuffers) {
+      if (vb.step || !vb.stride) continue;
+      const bound = s.vertex[vb.slot];
+      if (!bound) return -1;
+      const size = bound[0].__mw ? bound[0].__mw.size : bound[0].size;
+      cap = Math.min(cap, Math.floor((size - bound[1]) / vb.stride));
+    }
+    return cap;
+  }
+  function checkSample(st, sample) {
+    if (CHECK.samples.length < 16) CHECK.samples.push(sample);
+  }
+  function checkIndexed(kind, firstIndex, count, baseVertex, firstInstance) {
+    const s = G.passState;
+    const st = pipeStats(s.pipeline);
+    if (!st.first) {
+      // Which buffers this pipeline draws from (labels come from Java), once.
+      st.first = { kind, fmt: s.indexFormat, index: s.index && s.index.__mw ? [s.index.__mw.label, s.index.__mw.size] : null,
+        vertex: s.vertex.map((v) => (v ? [v[0].__mw ? v[0].__mw.label : '', v[0].__mw ? v[0].__mw.size : v[0].size, v[1]] : null)),
+        firstIndex, count, baseVertex, firstInstance };
+    }
+    st.sub++;
+    st.kinds[kind] = (st.kinds[kind] || 0) + 1;
+    if (kind === 'indirect' && firstInstance !== 0 && !G.features.has('indirect-first-instance')) st.noop++;
+    const ib = s.index && s.index.__mw;
+    if (!ib || count <= 0) return;
+    const bpi = s.indexFormat === 'uint32' ? 4 : 2;
+    const ibCount = Math.floor(ib.size / bpi);
+    const name = (s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?';
+    if (firstIndex < 0 || firstIndex + count > ibCount) {
+      st.ibOob++;
+      checkSample(st, { problem: 'index-range', pipe: name, kind, fmt: s.indexFormat, firstIndex, count, baseVertex,
+        ibSize: ib.size, ibLabel: ib.label, frame: G.frame });
+      return;
+    }
+    // Terrain uber-buffer draws are always checked against their uploads,
+    // independent of the per-frame index budget below.
+    const v0 = s.vertex[0];
+    if ((v0 && isHeap(v0[0].__mw)) || isHeap(ib)) {
+      let tmx;
+      if (ib.label === 'Auto Storage index buffer') {
+        tmx = sequentialMaxIndex(firstIndex, count);
+      } else if (ib.mirror && !ib.mirrorBad) {
+        const tv = bpi === 4 ? new Uint32Array(ib.mirror.buffer, firstIndex * 4, count)
+          : new Uint16Array(ib.mirror.buffer, firstIndex * 2, count);
+        tmx = -1;
+        for (let i = 0; i < count; i++) if (tv[i] > tmx && tv[i] !== (bpi === 4 ? 0xFFFFFFFF : 0xFFFF)) tmx = tv[i];
+      }
+      if (tmx !== undefined && tmx >= 0) checkTerrainDraw(firstIndex, count, baseVertex, tmx);
+    }
+    if (!ib.mirror || ib.mirrorBad) { st.unchecked++; return; }
+    if (CHECK.idxBudget < count) { st.skipped++; return; }
+    CHECK.idxBudget -= count;
+    const view = bpi === 4 ? new Uint32Array(ib.mirror.buffer, firstIndex * 4, count)
+      : new Uint16Array(ib.mirror.buffer, firstIndex * 2, count);
+    const restart = bpi === 4 ? 0xFFFFFFFF : 0xFFFF;
+    let mn = Infinity, mx = -1;
+    for (let i = 0; i < count; i++) {
+      const v = view[i];
+      if (v === restart) continue;
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+    if (mx < 0) return;
+    const cap = vertexCapacity(s);
+    if (baseVertex + mn < 0 || baseVertex + mx >= cap) {
+      st.vOob++;
+      const d = s.pipeline.desc;
+      const head = Array.from(view.subarray(0, Math.min(12, count)));
+      checkSample(st, { problem: 'vertex-range', pipe: name, kind, fmt: s.indexFormat, firstIndex, count, baseVertex,
+        minIndex: mn, maxIndex: mx, capacity: cap, head, ibSize: ib.size, ibLabel: ib.label,
+        vertex: d.vertexBuffers.map((vb) => { const v = s.vertex[vb.slot];
+          return v ? { slot: vb.slot, stride: vb.stride, size: v[0].__mw ? v[0].__mw.size : v[0].size, offset: v[1],
+            label: v[0].__mw ? v[0].__mw.label : '' } : { slot: vb.slot, missing: true }; }),
+        frame: G.frame });
+    }
+  }
+  function deadHandle(api, id) {
+    CHECK.dead = (CHECK.dead || 0) + 1;
+    const s = G.passState;
+    checkSample(null, { problem: 'dead-handle', api, id, pipe: (s && s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?',
+      frame: G.frame });
+  }
+  // ---------------------------------------------------------------- terrain verification (?gpucheck=1)
+  // Root-causing the stretched/garbled cutout terrain on Metal. Each section's
+  // layer is uploaded into a terrain uber buffer ("UberBuffer <layer> N") with
+  // one write at its allocation offset, and drawn with baseVertex =
+  // offset / stride. So every terrain draw must start exactly where one upload
+  // began and end inside it; anything else means the draw reads another
+  // section's bytes. ?gpuverify=1 also copies sampled draws' bytes back from the
+  // GPU and compares them with what was uploaded.
+  const TV = {
+    stats: new Map(), samples: [], uploads: 0, uploadBytes: 0, unalignedUploads: 0, badUploadVerts: 0,
+    uploadSamples: [], posMin: [Infinity, Infinity, Infinity], posMax: [-Infinity, -Infinity, -Infinity],
+    verify: false, rbPending: [], rbPool: [], rbInFlight: 0, rbBudget: 0,
+    rb: { copies: 0, done: 0, match: 0, mismatch: 0, unknown: 0, insaneGpu: 0, insaneCpu: 0, samples: [] },
+  };
+  const HEAP_PAGE = 1 << 20;
+  const TERRAIN_STRIDE = 28;
+  function isHeap(b) {
+    return !!(b && b.label && b.label.startsWith('UberBuffer ') && (b.usage & (B_VERTEX | B_INDEX)));
+  }
+  let regionSerial = 0;
+  /** Record that [start, end) of a terrain uber buffer now holds the bytes of one new upload. */
+  function noteHeapWrite(b, start, end, src, srcOff) {
+    const R = b.regions || (b.regions = []);
+    let lo = 0, hi = R.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (R[m].e <= start) lo = m + 1; else hi = m; }
+    const a = lo;
+    let z = a;
+    while (z < R.length && R[z].s < end) z++;
+    const ins = [];
+    // The head of a partly overwritten upload keeps its start (a draw there now
+    // overruns); its tail starts mid-upload, so no valid draw can start there.
+    if (z > a && R[a].s < start) ins.push({ s: R[a].s, e: start, f: R[a].f, n: R[a].n, trimmed: true, frag: !!R[a].frag });
+    ins.push({ s: start, e: end, f: G.frame, n: ++regionSerial, trimmed: false, frag: false });
+    if (z > a && R[z - 1].e > end) ins.push({ s: end, e: R[z - 1].e, f: R[z - 1].f, n: R[z - 1].n, trimmed: false, frag: true });
+    R.splice(a, z - a, ...ins);
+    TV.uploads++;
+    TV.uploadBytes += end - start;
+    if (b.usage & B_VERTEX) {
+      if (start % TERRAIN_STRIDE) TV.unalignedUploads++;
+      if (src) scanUploadVertices(b, start, end, src, srcOff);
+    }
+    if (TV.verify && src) mirrorWrite(b, start, src, srcOff, end - start);
+  }
+  function scanUploadVertices(b, start, end, src, srcOff) {
+    const n = Math.floor((end - start) / TERRAIN_STRIDE);
+    const dv = new DataView(src.buffer, src.byteOffset);
+    let bad = 0, first = -1;
+    for (let i = 0; i < n; i++) {
+      const p = srcOff + i * TERRAIN_STRIDE;
+      if (p + 12 > src.length) break;
+      for (let k = 0; k < 3; k++) {
+        const v = dv.getFloat32(p + k * 4, true);
+        if (!(v > -64 && v < 80)) { bad++; if (first < 0) first = i; break; }
+        if (v < TV.posMin[k]) TV.posMin[k] = v;
+        if (v > TV.posMax[k]) TV.posMax[k] = v;
+      }
+    }
+    if (bad) {
+      TV.badUploadVerts += bad;
+      if (TV.uploadSamples.length < 8) {
+        const p = srcOff + first * TERRAIN_STRIDE;
+        TV.uploadSamples.push({ label: b.label, start, end, bad, vertex: first,
+          pos: [dv.getFloat32(p, true), dv.getFloat32(p + 4, true), dv.getFloat32(p + 8, true)], frame: G.frame });
+      }
+    }
+  }
+  function mirrorWrite(b, start, src, srcOff, len) {
+    const pages = b.pages || (b.pages = new Map());
+    let done = 0;
+    while (done < len) {
+      const at = start + done, idx = Math.floor(at / HEAP_PAGE), inPage = at - idx * HEAP_PAGE;
+      const n = Math.min(len - done, HEAP_PAGE - inPage);
+      let page = pages.get(idx);
+      if (!page) pages.set(idx, page = new Uint8Array(HEAP_PAGE));
+      page.set(src.subarray(srcOff + done, srcOff + done + n), inPage);
+      done += n;
+    }
+  }
+  function mirrorRead(b, start, len) {
+    const out = new Uint8Array(len);
+    const pages = b.pages;
+    if (!pages) return null;
+    let done = 0;
+    while (done < len) {
+      const at = start + done, idx = Math.floor(at / HEAP_PAGE), inPage = at - idx * HEAP_PAGE;
+      const n = Math.min(len - done, HEAP_PAGE - inPage);
+      const page = pages.get(idx);
+      if (!page) return null;
+      out.set(page.subarray(inPage, inPage + n), done);
+      done += n;
+    }
+    return out;
+  }
+  function regionAt(b, x) {
+    const R = b.regions;
+    if (!R) return null;
+    let lo = 0, hi = R.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (R[m].e <= x) lo = m + 1; else hi = m; }
+    return lo < R.length && R[lo].s <= x ? R[lo] : null;
+  }
+  function terrainStats(name) {
+    let st = TV.stats.get(name);
+    if (!st) TV.stats.set(name, st = { ok: 0, unwritten: 0, misaligned: 0, overrun: 0, freshOk: 0 });
+    return st;
+  }
+  /** Classify one terrain draw range against the uploads of its uber buffer. */
+  function classifyHeapRange(st, name, what, hb, start, end, extra) {
+    const r = regionAt(hb, start);
+    let cls;
+    if (!r) cls = 'unwritten';
+    else if (r.s !== start || r.frag) cls = 'misaligned';
+    else if (end > r.e) cls = 'overrun';
+    else cls = 'ok';
+    st[cls]++;
+    if (cls === 'ok' && r.f === G.frame) st.freshOk++;
+    if (cls !== 'ok' && TV.samples.length < 24) {
+      TV.samples.push(Object.assign({ problem: cls, pipe: name, what, heap: hb.label, heapSize: hb.size, start, end,
+        region: r ? [r.s, r.e, r.trimmed ? 'trimmed' : (r.frag ? 'fragment' : 'whole')] : null,
+        regionAge: r ? G.frame - r.f : null, frame: G.frame }, extra));
+    }
+    return cls;
+  }
+  /**
+   * Terrain checks for one indexed draw: vertex range against the vertex heap's
+   * uploads, index range against the index heap's uploads, and (with
+   * ?gpuverify=1) a sampled GPU readback of the vertex bytes.
+   */
+  function checkTerrainDraw(firstIndex, count, baseVertex, maxIndex) {
+    const s = G.passState;
+    const d = s.pipeline && s.pipeline.desc;
+    if (!d) return;
+    const name = d.name || '?';
+    let st = null;
+    for (const vb of d.vertexBuffers) {
+      if (vb.step || !vb.stride) continue;
+      const v = s.vertex[vb.slot];
+      const hb = v && v[0].__mw;
+      if (!isHeap(hb) || !(hb.usage & B_VERTEX)) continue;
+      st = st || terrainStats(name);
+      const start = v[1] + baseVertex * vb.stride;
+      const end = v[1] + (baseVertex + maxIndex + 1) * vb.stride;
+      const cls = classifyHeapRange(st, name, 'vertex', hb, start, end, { baseVertex, firstIndex, count, stride: vb.stride });
+      if (TV.verify && TV.rbBudget > 0 && TV.rbInFlight + TV.rbPending.length < 48
+          && Math.random() < (cls === 'ok' ? 0.02 : 0.5)) {
+        TV.rbBudget--;
+        const len = Math.min(end - start, 16384) & ~3;
+        if (len > 0) TV.rbPending.push({ hb, start, len, pipe: name, cls, frame: G.frame, baseVertex, count, stride: vb.stride });
+      }
+    }
+    const ib = s.index && s.index.__mw;
+    if (isHeap(ib) && (ib.usage & B_INDEX)) {
+      st = st || terrainStats(name);
+      const bpi = s.indexFormat === 'uint32' ? 4 : 2;
+      classifyHeapRange(st, name, 'index', ib, firstIndex * bpi, (firstIndex + count) * bpi, { baseVertex, firstIndex, count });
+    }
+  }
+  /** Max vertex index a draw reads from the sequential quad index buffer (0,1,2,2,3,0 per quad). */
+  function sequentialMaxIndex(firstIndex, count) {
+    return Math.floor((firstIndex + count - 1) / 6) * 4 + 3;
+  }
+  /** Called right after a render pass ends: copy sampled draw ranges out for comparison. */
+  function recordReadbacks() {
+    const list = TV.rbPending;
+    TV.rbPending = [];
+    for (const p of list) {
+      const expected = mirrorRead(p.hb, p.start, p.len);
+      let rb = TV.rbPool.pop();
+      if (!rb) rb = G.device.createBuffer({ size: 16384, usage: GU.COPY_DST | GU.MAP_READ, label: 'gpuverify' });
+      encoder().copyBufferToBuffer(p.hb.buf, p.start, rb, 0, p.len);
+      TV.rb.copies++;
+      TV.rbInFlight++;
+      G.afterSubmit.push(() => rb.mapAsync(GPUMapMode.READ, 0, p.len).then(() => {
+        const actual = new Uint8Array(rb.getMappedRange(0, p.len)).slice();
+        rb.unmap();
+        TV.rbPool.push(rb);
+        TV.rbInFlight--;
+        compareReadback(p, expected, actual);
+      }, () => { TV.rbInFlight--; }));
+    }
+  }
+  function insaneVerts(u8, stride) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let bad = 0;
+    for (let p = 0; p + 12 <= u8.length; p += stride) {
+      for (let k = 0; k < 3; k++) {
+        const v = dv.getFloat32(p + k * 4, true);
+        if (!(v > -64 && v < 80)) { bad++; break; }
+      }
+    }
+    return bad;
+  }
+  function decodeVertex(u8, at) {
+    if (!u8 || at + TERRAIN_STRIDE > u8.length) return null;
+    const dv = new DataView(u8.buffer, u8.byteOffset + at, TERRAIN_STRIDE);
+    return { pos: [dv.getFloat32(0, true), dv.getFloat32(4, true), dv.getFloat32(8, true)].map((x) => +x.toFixed(3)),
+      rgba: dv.getUint32(12, true).toString(16), uv: [dv.getFloat32(16, true), dv.getFloat32(20, true)].map((x) => +x.toFixed(5)),
+      light: [dv.getInt16(24, true), dv.getInt16(26, true)] };
+  }
+  function compareReadback(p, expected, actual) {
+    TV.rb.done++;
+    const gpuBad = insaneVerts(actual, p.stride);
+    if (gpuBad) TV.rb.insaneGpu++;
+    if (!expected) { TV.rb.unknown++; return; }
+    if (insaneVerts(expected, p.stride)) TV.rb.insaneCpu++;
+    let first = -1, diff = 0;
+    for (let i = 0; i < actual.length; i++) {
+      if (actual[i] !== expected[i]) { diff++; if (first < 0) first = i; }
+    }
+    if (!diff) { TV.rb.match++; return; }
+    TV.rb.mismatch++;
+    if (TV.rb.samples.length < 12) {
+      const at = Math.floor(first / p.stride) * p.stride;
+      TV.rb.samples.push({ pipe: p.pipe, heap: p.hb.label, start: p.start, len: p.len, cls: p.cls, frame: p.frame,
+        firstDiff: first, diffBytes: diff, gpuInsane: gpuBad, expected: decodeVertex(expected, at), actual: decodeVertex(actual, at) });
+    }
+  }
+
+  // Submit bookkeeping. Java's TransientMemory is valid until Java submits, but
+  // this backend also submits internally (fences, unaligned writes). Count those
+  // and what they disturb: an open render pass (later draws would be dropped)
+  // and transient upload chunks that are recycled at every submit.
+  const SUB = { causes: {}, passKilled: 0, noPass: 0, killSamples: [], serial: 1, keep: false,
+    reuse: 0, reuseBytes: 0, crossGen: 0, crossGenSamples: [], binds: [], modified: 0, modSamples: [],
+    uniformAfterBind: 0 };
+  G.sub = SUB;
+  function fnv(u8, start, len) {
+    let h = 0x811c9dc5;
+    for (let i = start, e = start + len; i < e; i++) h = Math.imul(h ^ u8[i], 0x01000193);
+    return h >>> 0;
+  }
+  /** A draw is about to read [off, off+size) of transient chunk c: note slices from before the last internal submit. */
+  function noteTransientUse(c, off, size, kind) {
+    if (!c.genAt) return;
+    const g = c.genAt[off >> 4];
+    if (g && g !== SUB.serial) {
+      SUB.crossGen++;
+      if (SUB.crossGenSamples.length < 8) {
+        const s = G.passState;
+        SUB.crossGenSamples.push({ kind, off, size, allocSerial: g, serial: SUB.serial, frame: G.frame,
+          pipe: (s && s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?' });
+      }
+    }
+    if (kind === 'uniform' && SUB.binds.length < 60000) SUB.binds.push(c, off, size, fnv(H().u8, c.shadow + off, size));
+  }
+  /** Before a flush uploads the chunks: were any bound uniform slices rewritten after their draw was recorded? */
+  function verifyTransientBinds() {
+    const list = SUB.binds, u8 = H().u8;
+    for (let i = 0; i < list.length; i += 4) {
+      const c = list[i], off = list[i + 1], size = list[i + 2];
+      if (c.dead) continue;
+      if (fnv(u8, c.shadow + off, size) !== list[i + 3]) {
+        SUB.modified++;
+        if (SUB.modSamples.length < 8) SUB.modSamples.push({ off, size, frame: G.frame, serial: SUB.serial });
+      }
+    }
+    list.length = 0;
+  }
+
+  function checkReport() {
+    const now = performance.now();
+    if (now - CHECK.lastReport < 10000) return;
+    CHECK.lastReport = now;
+    const terrain = {};
+    for (const [n, st] of TV.stats) terrain[n] = st;
+    console.log('[GPUCHECK-TERRAIN] ' + JSON.stringify({ frame: G.frame, draws: terrain, uploads: TV.uploads,
+      uploadMB: +(TV.uploadBytes / 1048576).toFixed(1), unalignedUploads: TV.unalignedUploads, badUploadVerts: TV.badUploadVerts,
+      posMin: TV.posMin.map((x) => +x.toFixed(2)), posMax: TV.posMax.map((x) => +x.toFixed(2)),
+      readback: TV.verify ? { copies: TV.rb.copies, done: TV.rb.done, match: TV.rb.match, mismatch: TV.rb.mismatch,
+        unknown: TV.rb.unknown, insaneGpu: TV.rb.insaneGpu, insaneCpu: TV.rb.insaneCpu } : null }));
+    if (TV.samples.length) console.log('[GPUCHECK-TERRAIN-SAMPLES] ' + JSON.stringify(TV.samples.splice(0, 12)));
+    if (TV.uploadSamples.length) console.log('[GPUCHECK-UPLOAD-SAMPLES] ' + JSON.stringify(TV.uploadSamples.splice(0, 8)));
+    if (TV.rb.samples.length) console.log('[GPUCHECK-READBACK-SAMPLES] ' + JSON.stringify(TV.rb.samples.splice(0, 6)));
+    console.log('[GPUCHECK-SUBMITS] ' + JSON.stringify({ frame: G.frame, causes: SUB.causes, passKilled: SUB.passKilled,
+      drawsWithoutPass: SUB.noPass, transientKeep: SUB.keep, transientReuse: SUB.reuse,
+      transientReuseKB: Math.round(SUB.reuseBytes / 1024), crossSubmitUses: SUB.crossGen,
+      uniformModifiedAfterBind: SUB.modified, uniformWriteAfterBind: SUB.uniformAfterBind }));
+    if (SUB.killSamples.length) console.log('[GPUCHECK-PASSKILL] ' + JSON.stringify(SUB.killSamples.splice(0, 6)));
+    if (SUB.crossGenSamples.length) console.log('[GPUCHECK-CROSSSUBMIT] ' + JSON.stringify(SUB.crossGenSamples.splice(0, 6)));
+    if (SUB.modSamples.length) console.log('[GPUCHECK-MODIFIED] ' + JSON.stringify(SUB.modSamples.splice(0, 6)));
+    const pipes = Array.from(CHECK.pipes.entries()).sort((a, b) => b[1].sub - a[1].sub).slice(0, 14)
+      .map(([n, st]) => Object.assign({ pipe: n }, st));
+    console.log('[GPUCHECK] ' + JSON.stringify({ frame: G.frame, pipes, hazards: { overlap: CHECK.hazards.overlap,
+      afterBind: CHECK.hazards.afterBind }, deadHandles: CHECK.dead || 0, noReuse: !!CHECK.noReuse,
+      passSplits: ORDER.splits, errors: G.errors.length,
+      lastErrors: G.errors.slice(-3) }));
+    if (CHECK.samples.length) console.log('[GPUCHECK-SAMPLES] ' + JSON.stringify(CHECK.samples.splice(0, 8)));
+    if (CHECK.hazards.samples.length) console.log('[GPUCHECK-HAZARDS] ' + JSON.stringify(CHECK.hazards.samples.splice(0, 8)));
   }
 
   /** Buffer write ordered with recorded commands: data goes through a transient chunk + copyBufferToBuffer. */
   G.writeBufferStaged = function (dst, dstOffset, srcAddr, size) {
     if (size <= 0) return;
+    G.stats.bufferWrites++;
+    G.stats.bufferWriteBytes += size;
     const b = G.obj[dst];
+    if (G.passState) {
+      if (ORDER.split && (b.usage & (B_VERTEX | B_INDEX | B_INDIRECT))) {
+        // Geometry written while a pass is open: an immediate queue write would
+        // land before every command already recorded in this encoder, so both
+        // the draws recorded before it (which must see the old data) and the
+        // copies recorded before it (which must not overwrite it) would be
+        // wrong. Close the pass, record the copy in order, and reopen it.
+        splitPass(() => writeOrdered(b, dstOffset, srcAddr, size));
+        return;
+      }
+      // Mapped ring buffers (dynamic uniforms, cloud meshes) are flushed from
+      // writeData() while a render pass is open. queue.writeBuffer is not an
+      // encoder command, so writing directly keeps the pass and its recorded
+      // draws alive; ending the pass here used to null passState and crash the
+      // next setPipeline.
+      const u8 = H().u8;
+      if (!b.shadow) b.shadow = H().calloc(Math.max(4, b.size));
+      if (!(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) {
+        u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
+      }
+      const start = dstOffset & ~3, pre = dstOffset - start;
+      const n = Math.min(Math.ceil((pre + size) / 4) * 4, Math.max(4, b.buf.size - start));
+      if (CHECK.on) {
+        checkPending(b, start, start + n, 'in-pass');
+        const mirror = mirrorOf(b);
+        if (mirror) mirror.set(u8.subarray(b.shadow + start, b.shadow + start + Math.min(n, mirror.length - start)), start);
+        if (isHeap(b)) noteHeapWrite(b, dstOffset, dstOffset + size, u8, b.shadow + dstOffset);
+      }
+      G.queue.writeBuffer(b.buf, start, u8, b.shadow + start, n);
+      return;
+    }
+    writeOrdered(b, dstOffset, srcAddr, size);
+  };
+
+  /** The write as an encoder command (or a submit + queue write when unaligned); no pass may be open. */
+  function writeOrdered(b, dstOffset, srcAddr, size) {
+    const u8 = H().u8;
+    const mirror = CHECK.on ? mirrorOf(b) : null;
     if (dstOffset % 4) {
       // unaligned destination: flush everything recorded so far and write directly through the queue
-      G.submit();
+      G.submit('unaligned');
       const start = dstOffset & ~3, pre = dstOffset - start;
       const n = Math.ceil((pre + size) / 4) * 4;
       const tmp = new Uint8Array(n);
-      if (b.shadow) tmp.set(H().u8.subarray(b.shadow + start, b.shadow + start + n));
-      tmp.set(H().u8.subarray(srcAddr, srcAddr + size), pre);
+      if (b.shadow) tmp.set(u8.subarray(b.shadow + start, b.shadow + start + n));
+      tmp.set(u8.subarray(srcAddr, srcAddr + size), pre);
+      if (mirror) mirror.set(tmp.subarray(0, Math.min(n, mirror.length - start)), start);
+      if (CHECK.on && isHeap(b)) noteHeapWrite(b, dstOffset, dstOffset + size, tmp, pre);
       G.queue.writeBuffer(b.buf, start, tmp);
       return;
     }
     const n = Math.ceil(size / 4) * 4;
     const off = G.transientAlloc(n, 4);
     const chunk = G.lastTransient;
-    H().u8.copyWithin(chunk.shadow + off, srcAddr, srcAddr + size);
-    if (n > size) H().u8.fill(0, chunk.shadow + off + size, chunk.shadow + off + n);
+    u8.copyWithin(chunk.shadow + off, srcAddr, srcAddr + size);
+    if (n > size) u8.fill(0, chunk.shadow + off + size, chunk.shadow + off + n);
     if (b.shadow && b.shadow !== srcAddr + 0 && !(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) {
-      H().u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
+      u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
     }
     endPass();
-    const limit = b.buf.size - dstOffset;
-    encoder().copyBufferToBuffer(chunk.buf, off, b.buf, dstOffset, Math.min(n, limit));
-  };
+    const len = Math.min(n, b.buf.size - dstOffset);
+    if (CHECK.on) {
+      if (mirror) mirror.set(u8.subarray(chunk.shadow + off, chunk.shadow + off + Math.min(len, mirror.length - dstOffset)), dstOffset);
+      notePending(b, dstOffset, dstOffset + len);
+      if (isHeap(b)) noteHeapWrite(b, dstOffset, dstOffset + size, u8, chunk.shadow + off);
+    }
+    encoder().copyBufferToBuffer(chunk.buf, off, b.buf, dstOffset, len);
+  }
+
+  // Write-ordering mode. 'split' (?gpuorder=split) closes and reopens the open
+  // render pass around geometry writes so they keep GL's command order.
+  const ORDER = { split: false, splits: 0 };
+  G.order = ORDER;
+
+  /**
+   * Close the open render pass, run recordCopy (an encoder-ordered write), then
+   * reopen the pass on the same attachments with load ops and the same bound
+   * state. Draws recorded before the write see the old data, draws after it the
+   * new data, exactly as in the GL command stream Java issued.
+   */
+  function splitPass(recordCopy) {
+    const s = G.passState;
+    const d = s.desc;
+    G.pass.end();
+    G.pass = null;
+    G.passState = null;
+    recordCopy();
+    const colorAttachments = d.colors.map((c) => (c ? { view: attachmentView(G.obj[c[0]], c[1]), loadOp: 'load', storeOp: 'store' } : null));
+    let depthStencilAttachment;
+    if (d.depth) {
+      const v = G.obj[d.depth[0]];
+      depthStencilAttachment = { view: attachmentView(v, 0), depthLoadOp: 'load', depthStoreOp: 'store' };
+      if (hasStencil(v.tex.format)) Object.assign(depthStencilAttachment, { stencilLoadOp: 'load', stencilStoreOp: 'store' });
+    }
+    G.pass = encoder().beginRenderPass({ colorAttachments, depthStencilAttachment });
+    G.pass.setViewport(0, 0, s.width, s.height, 0, 1);
+    if (s.scissor) G.pass.setScissorRect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3]);
+    if (s.variant) G.pass.setPipeline(s.variant.pipeline);
+    for (let i = 0; i < s.vertex.length; i++) {
+      const v = s.vertex[i];
+      if (v) G.pass.setVertexBuffer(i, v[0], v[1]);
+    }
+    if (s.index) G.pass.setIndexBuffer(s.index, s.indexFormat);
+    // Bind groups are per pass: force the next draw to set them again.
+    s.lastPlan = null;
+    s.lastOffsets = null;
+    G.passState = s;
+    G.stats.passes++;
+    ORDER.splits++;
+  }
 
   G.copyBuffer = function (src, srcOff, dst, dstOff, size) {
     endPass();
-    encoder().copyBufferToBuffer(G.obj[src].buf, srcOff, G.obj[dst].buf, dstOff, Math.ceil(size / 4) * 4);
+    const len = Math.ceil(size / 4) * 4;
+    if (CHECK.on) {
+      const s = G.obj[src], d = G.obj[dst];
+      const dm = mirrorOf(d);
+      if (dm) {
+        if (s.mirror && !s.mirrorBad) dm.set(s.mirror.subarray(srcOff, Math.min(srcOff + len, s.mirror.length)), dstOff);
+        else d.mirrorBad = true;
+      }
+      notePending(d, dstOff, dstOff + len);
+      if (isHeap(d)) noteHeapWrite(d, dstOff, dstOff + size, s.shadow ? H().u8 : null, s.shadow ? s.shadow + srcOff : 0);
+    }
+    encoder().copyBufferToBuffer(G.obj[src].buf, srcOff, G.obj[dst].buf, dstOff, len);
   };
 
   // ------------------------------------------------------------------ textures
@@ -353,6 +1024,8 @@
   G.writeTexture = function (texId, srcAddr, srcBytes, mip, x, y, w, h, layer, srcStride) {
     const t = G.obj[texId];
     if (w <= 0 || h <= 0) return;
+    G.stats.textureWrites++;
+    G.stats.textureWriteBytes += srcBytes || (w * h * 4);
     const conv = srcStride ? null : sourceToTexelBytes(t, srcAddr, w, h);
     const { tight, aligned } = rowLayout(t, w);
     const stride = srcStride || tight;
@@ -372,6 +1045,7 @@
 
   G.copyBufferToTexture = function (bufId, srcOffset, srcRowLength, srcRows, texId, mip, x, y, w, h, layer) {
     const t = G.obj[texId], b = G.obj[bufId];
+    G.stats.textureCopies++;
     const { bpt } = rowLayout(t, w);
     const rowLen = (srcRowLength || w) * bpt;
     endPass();
@@ -398,6 +1072,7 @@
    */
   G.copyTextureToBuffer = function (texId, bufId, dstOffset, mip, x, y, w, h, callbackId) {
     const t = G.obj[texId], b = G.obj[bufId];
+    G.stats.readbacks++;
     const { bpt, tight, aligned } = rowLayout(t, w);
     const tmp = G.device.createBuffer({ size: aligned * h, usage: GU.COPY_DST | GU.MAP_READ });
     endPass();
@@ -425,39 +1100,74 @@
   };
 
   // ------------------------------------------------------------------ clears
+  /** Cache single-layer / single-mip views used by clears instead of creating one per frame. */
+  function clearView(t, layer) {
+    t.clearViews ||= {};
+    const key = String(layer | 0);
+    let v = t.clearViews[key];
+    if (!v) {
+      v = t.tex.createView({ dimension: '2d', baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: layer | 0, arrayLayerCount: 1 });
+      t.clearViews[key] = v;
+    }
+    return v;
+  }
+
   G.clearColor = function (texId, r, g, b, a) {
     const t = G.obj[texId];
     endPass();
     for (let layer = 0; layer < t.layers; layer++) {
-      const view = t.tex.createView({ dimension: '2d', baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 });
-      encoder().beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: { r, g, b, a } }] }).end();
+      encoder().beginRenderPass({ colorAttachments: [{ view: clearView(t, layer), loadOp: 'clear', storeOp: 'store', clearValue: { r, g, b, a } }] }).end();
     }
   };
 
   G.clearDepth = function (texId, depth) {
     const t = G.obj[texId];
     endPass();
-    const view = t.tex.createView({ dimension: '2d', baseMipLevel: 0, mipLevelCount: 1 });
-    const att = { view, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: depth };
+    const att = { view: clearView(t, 0), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: depth };
     if (hasStencil(t.format)) Object.assign(att, { stencilLoadOp: 'clear', stencilStoreOp: 'store', stencilClearValue: 0 });
     encoder().beginRenderPass({ colorAttachments: [], depthStencilAttachment: att }).end();
   };
+
+  // A ring of 32-byte uniform buffers. Reusing one buffer for several clears
+  // in the same frame would make every draw observe the last write, because
+  // queue.writeBuffer is ordered before the whole command buffer.
+  const clearUniformPool = [];
+  let clearUniformUsed = 0;
+  const clearBindGroupCache = new Map();
+  function clearUniform() {
+    const slot = clearUniformUsed++;
+    let u = clearUniformPool[slot];
+    if (!u) {
+      u = G.device.createBuffer({ size: 32, usage: GU.UNIFORM | GU.COPY_DST });
+      clearUniformPool.push(u);
+    }
+    return u;
+  }
+  function clearBindGroup(slot, colorFormat, depthFormat, buffer) {
+    const key = slot + '|' + colorFormat + '|' + depthFormat;
+    let bg = clearBindGroupCache.get(key);
+    if (!bg) {
+      bg = G.device.createBindGroup({ layout: clearPipeline(colorFormat, depthFormat).getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer } }] });
+      clearBindGroupCache.set(key, bg);
+    }
+    return bg;
+  }
 
   G.clearColorDepthRegion = function (colorId, r, g, b, a, depthId, depth, x, y, w, h) {
     // partial clear: a render pass that loads, with a scissored full-screen clear draw
     const c = G.obj[colorId], d = G.obj[depthId];
     endPass();
     const pass = encoder().beginRenderPass({
-      colorAttachments: [{ view: c.tex.createView({ dimension: '2d', mipLevelCount: 1, arrayLayerCount: 1 }), loadOp: 'load', storeOp: 'store' }],
-      depthStencilAttachment: Object.assign({ view: d.tex.createView({ dimension: '2d', mipLevelCount: 1 }), depthLoadOp: 'load', depthStoreOp: 'store' },
+      colorAttachments: [{ view: clearView(c, 0), loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: Object.assign({ view: clearView(d, 0), depthLoadOp: 'load', depthStoreOp: 'store' },
         hasStencil(d.format) ? { stencilLoadOp: 'load', stencilStoreOp: 'store' } : {}),
     });
     pass.setScissorRect(x, y, w, h);
     pass.setPipeline(clearPipeline(c.format, d.format));
-    const ub = new Float32Array([r, g, b, a, depth, 0, 0, 0]);
-    const u = G.device.createBuffer({ size: 32, usage: GU.UNIFORM | GU.COPY_DST });
-    G.queue.writeBuffer(u, 0, ub);
-    pass.setBindGroup(0, G.device.createBindGroup({ layout: pass.__layout || clearPipeline(c.format, d.format).getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: u } }] }));
+    const u = clearUniform();
+    G.queue.writeBuffer(u, 0, new Float32Array([r, g, b, a, depth, 0, 0, 0]));
+    pass.setBindGroup(0, clearBindGroup(clearUniformUsed - 1, c.format, d.format, u));
     pass.draw(3);
     pass.end();
   };
@@ -489,8 +1199,30 @@
     ONE_MINUS_DST_ALPHA: 'one-minus-dst-alpha', ONE_MINUS_DST_COLOR: 'one-minus-dst', ONE_MINUS_SRC_ALPHA: 'one-minus-src-alpha',
     ONE_MINUS_SRC_COLOR: 'one-minus-src', SRC_ALPHA: 'src-alpha', SRC_ALPHA_SATURATE: 'src-alpha-saturated', SRC_COLOR: 'src', ZERO: 'zero' };
   const BLEND_OP = { ADD: 'add', SUBTRACT: 'subtract', REVERSE_SUBTRACT: 'reverse-subtract', MIN: 'min', MAX: 'max' };
-  const TOPOLOGY = { LINES: 'triangle-list', DEBUG_LINES: 'line-list', DEBUG_LINE_STRIP: 'line-strip', POINTS: 'point-list',
+  const TOPOLOGY = { LINES: 'line-list', DEBUG_LINES: 'line-list', DEBUG_LINE_STRIP: 'line-strip', POINTS: 'point-list',
     TRIANGLES: 'triangle-list', TRIANGLE_STRIP: 'triangle-strip', TRIANGLE_FAN: 'triangle-list', QUADS: 'triangle-list' };
+
+  // WebGPU has no triangle-fan topology. Java still builds the sky dome (and a
+  // few debug shapes) as a fan with no index buffer, so expand the fan into a
+  // cached index buffer and draw it as indexed triangles. Without this, a fan
+  // of N vertices was drawn as floor(N/3) unrelated triangles, which is what
+  // produced the torn blue "sky" and stray triangles across the screen.
+  function fanIndexBuffer(vertexCount) {
+    let buf = G.fanIndexBuffers.get(vertexCount);
+    if (buf) return buf;
+    const triangles = Math.max(0, vertexCount - 2);
+    const indices = new Uint32Array(triangles * 3);
+    for (let t = 0, o = 0; t < triangles; t++) {
+      indices[o++] = 0;
+      indices[o++] = t + 1;
+      indices[o++] = t + 2;
+    }
+    buf = G.device.createBuffer({ label: 'fan-indices-' + vertexCount, size: indices.byteLength,
+      usage: GU.INDEX | GU.COPY_DST });
+    G.queue.writeBuffer(buf, 0, indices);
+    G.fanIndexBuffers.set(vertexCount, buf);
+    return buf;
+  }
 
   function blendComponent(eq) {
     const op = BLEND_OP[eq.op];
@@ -511,12 +1243,17 @@
    */
   G.createPipeline = function (json) {
     const desc = JSON.parse(json);
-    const p = { kind: 'pipeline', desc, variants: new Map(), modules: {}, error: null, samplerBindings: new Set() };
+    const p = { kind: 'pipeline', desc, variants: new Map(), modules: {}, error: null, samplerBindings: new Set(), textureDimensions: {} };
+    const shaderStart = performance.now();
     try {
       for (const sh of desc.shaders) {
         const words = new Uint32Array(H().buffer.slice(sh.spv[0], sh.spv[0] + sh.spv[1]));
         const r = globalThis.__mcShaders.toWGSL(words, 1);
         let code = r.code;
+        // The translated WGSL is authoritative: layout dimensions must match the shader's declared texture type.
+        for (const match of code.matchAll(/@group\(0\)\s*@binding\((\d+)\)[\s\S]{0,240}?var(?:<[^>]+>)?\s+[A-Za-z_]\w*\s*:\s*texture_(2d|cube)\b/g)) {
+          p.textureDimensions[Number(match[1])] = match[2];
+        }
         if (sh.stage === 'vertex') code = patchVertexWGSL(code);
         for (const s of r.samplers) p.samplerBindings.add(s.binding);
         const module = G.device.createShaderModule({ code, label: desc.name + ':' + sh.stage });
@@ -526,15 +1263,35 @@
       p.error = String(e && e.message || e);
       console.warn('pipeline ' + desc.name + ' unavailable: ' + p.error);
     }
+    G.stats.shaderMs += performance.now() - shaderStart;
     G.stats.pipelines++;
+    G.pipelines.add(p);
     return put(p);
   };
   G.pipelineError = (id) => G.obj[id].error || '';
-  G.destroyPipeline = (id) => release(id);
+  G.destroyPipeline = function (id) {
+    const p = G.obj[id];
+    if (!p) return;
+    // Drop the pipeline and everything it retains (shader modules, layouts,
+    // bind groups) as soon as Java destroys it. Keeping destroyed pipelines in
+    // a global list leaked GPU memory across resource reloads and dimensions.
+    G.pipelines.delete(p);
+    // Plans are released with the pipeline. Keep the global counter honest:
+    // without this, every resource reload permanently inflated planTotal and
+    // eventually forced a full plan-cache flush (and a bind-group rebuild
+    // wave) on a live renderer that had not actually grown.
+    G.planTotal -= p.planCount || 0;
+    p.plans = null;
+    p.planCount = 0;
+    p.variants = null;
+    p.modules = null;
+    p.desc = null;
+    release(id);
+  };
 
   /** Pipeline variant for the bound texture sample types (depth / unfilterable textures need other layouts). */
-  function pipelineVariant(p, sampleKinds, indexFormat) {
-    const key = sampleKinds.join(',') + '|' + (indexFormat || '');
+  function pipelineVariant(p, sampleKinds, indexFormat, passDepthFormat) {
+    const key = sampleKinds.join(',') + '|' + (indexFormat || '') + '|' + (passDepthFormat || '');
     let v = p.variants.get(key);
     if (v) return v;
     const d = p.desc;
@@ -544,7 +1301,7 @@
         g0.push({ binding: i, visibility: SS.VERTEX | SS.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } });
       } else if (u.type === 'COMBINED_IMAGE_SAMPLER') {
         const kind = sampleKinds[i] || 'float';
-        g0.push({ binding: i, visibility: SS.VERTEX | SS.FRAGMENT, texture: { sampleType: kind, viewDimension: u.cube ? 'cube' : '2d' } });
+        g0.push({ binding: i, visibility: SS.VERTEX | SS.FRAGMENT, texture: { sampleType: kind, viewDimension: p.textureDimensions[i] || (u.cube ? 'cube' : '2d') } });
         if (p.samplerBindings.has(i)) {
           g1.push({ binding: i, visibility: SS.VERTEX | SS.FRAGMENT,
             sampler: { type: kind === 'float' ? 'filtering' : 'non-filtering' } });
@@ -579,15 +1336,23 @@
         stripIndexFormat: topology.endsWith('strip') ? (indexFormat || undefined) : undefined },
     };
     if (p.modules.fragment) desc.fragment = { module: p.modules.fragment.module, entryPoint: 'main', targets };
-    if (d.depth) {
+    // A pipeline used in a pass with a depth attachment must declare the
+    // same depth format, even when it does not test or write depth. The Java
+    // descriptor does not always carry a depthFormat, so use the active pass.
+    const depthFormat = passDepthFormat || (Number.isInteger(d.depthFormat) && d.depthFormat >= 0
+      ? texFormat(d.depthFormat) : null);
+    if (d.depth && depthFormat) {
       desc.depthStencil = {
-        format: texFormat(d.depthFormat), depthWriteEnabled: !!d.depth.write, depthCompare: COMPARE[d.depth.compare],
+        format: depthFormat, depthWriteEnabled: !!d.depth.write, depthCompare: COMPARE[d.depth.compare],
         depthBias: Math.round(d.depth.biasConst), depthBiasSlopeScale: d.depth.biasScale,
       };
-    } else if (d.depthFormat >= 0) {
-      desc.depthStencil = { format: texFormat(d.depthFormat), depthWriteEnabled: false, depthCompare: 'always' };
+    } else if (depthFormat) {
+      desc.depthStencil = { format: depthFormat, depthWriteEnabled: false, depthCompare: 'always' };
     }
+    const pipelineStart = performance.now();
     v = { pipeline: G.device.createRenderPipeline(desc), layouts };
+    G.stats.pipelineMs += performance.now() - pipelineStart;
+    G.stats.pipelineCount++;
     p.variants.set(key, v);
     return v;
   }
@@ -602,14 +1367,25 @@
       G.pass.end();
       G.pass = null;
       G.passState = null;
+      // ?gpuverify=1: copy sampled terrain ranges right after the pass that drew them.
+      if (TV.rbPending.length) recordReadbacks();
     }
   }
 
   /**
    * colors: [[viewId, layer, clear?, r,g,b,a] | null], depth: [viewId, clear?, value] | null, area [x,y,w,h]
    */
+  const beginPassCache = new Map();
   G.beginPass = function (json) {
-    const d = JSON.parse(json);
+    let d = beginPassCache.get(json);
+    if (!d) {
+      d = JSON.parse(json);
+      G.stats.beginPassMisses++;
+      if (beginPassCache.size > 512) beginPassCache.clear();
+      beginPassCache.set(json, d);
+    } else {
+      G.stats.beginPassHits++;
+    }
     endPass();
     const colorAttachments = d.colors.map((c) => {
       if (!c) return null;
@@ -632,10 +1408,11 @@
     const mip = first ? G.obj[first[0]].baseMip : 0;
     const tw = Math.max(1, tex.w >> mip), th = Math.max(1, tex.h >> mip);
     G.passState = { width: tw, height: th, pipeline: null, variant: null, vertex: [], index: null, indexFormat: 'uint32',
-      area: d.area, depthFormat };
+      area: d.area, depthFormat, lastPlan: null, lastOffsets: null, scissor: null, desc: d };
     G.pass.setViewport(0, 0, tw, th, 0, 1);
     const [x, y, w, h] = clampRect(d.area, tw, th);
     G.pass.setScissorRect(x, y, w, h);
+    G.passState.scissor = [x, y, w, h];
     G.stats.passes++;
   };
 
@@ -648,160 +1425,492 @@
 
   G.setPipeline = function (id) {
     const s = G.passState;
-    s.pipeline = G.obj[id];
+    if (!s) return;
+    const p = G.obj[id];
+    if (s.pipeline === p) { G.stats.pipelineSkips++; return; }
+    s.pipeline = p;
     s.variant = null;
+    // A new pipeline can use different bind-group layouts, so the cached
+    // bindings are no longer known to match.
+    s.lastPlan = null;
+    s.lastOffsets = null;
   };
 
   G.setVertexBuffer = function (slot, bufId, offset) {
-    G.passState.vertex[slot] = bufId ? [G.obj[bufId].buf, offset] : null;
-    if (bufId) G.pass.setVertexBuffer(slot, G.obj[bufId].buf, offset);
+    const s = G.passState;
+    if (!s) return;
+    if (CHECK.on && bufId && !G.obj[bufId]) { deadHandle('setVertexBuffer', bufId); return; }
+    const buf = bufId ? G.obj[bufId].buf : null;
+    if (BV.on) {
+      // Bound by the next draw (bindVertexBuffers), which may add baseVertex * stride.
+      (s.vreq || (s.vreq = []))[slot] = buf ? [buf, offset] : null;
+      if (CHECK.on && buf) {
+        buf.__mw.boundEpoch = CHECK.epoch;
+        const o = G.obj[bufId];
+        if (o.chunk) noteTransientUse(o.chunk, offset, 16, 'vertex');
+      }
+      return;
+    }
+    const prev = s.vertex[slot];
+    if (prev && prev[0] === buf && prev[1] === offset) { G.stats.vertexSkips++; return; }
+    if (!prev && !buf) return;
+    s.vertex[slot] = buf ? [buf, offset] : null;
+    if (buf) G.pass.setVertexBuffer(slot, buf, offset);
+    if (CHECK.on && buf) {
+      buf.__mw.boundEpoch = CHECK.epoch;
+      const o = G.obj[bufId];
+      if (o.chunk) noteTransientUse(o.chunk, offset, 16, 'vertex');
+    }
   };
+
+  // baseVertex folding (default on Apple GPUs, see init): Java's requested
+  // vertex buffer bindings live in passState.vreq and each draw binds them,
+  // adding baseVertex * stride to every per-vertex buffer so the driver is
+  // asked for baseVertex 0. Same vertices; at most one rebind per draw.
+  const BV = { on: false, folded: 0 };
+  function isApplePlatform() {
+    try {
+      const hint = navigator.userAgentData && navigator.userAgentData.platform;
+      if (hint) return /mac|ios/i.test(hint);
+      return /Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || '');
+    } catch (e) {
+      return false;
+    }
+  }
+  function perVertexBuffer(vbs, slot) {
+    for (const vb of vbs) if (vb.slot === slot) return vb.step || !vb.stride ? null : vb;
+    return null;
+  }
+  /** Binds Java's requested vertex buffers for one draw; returns the baseVertex to pass to the driver. */
+  function bindVertexBuffers(s, baseVertex) {
+    const req = s.vreq;
+    if (!req) return baseVertex;
+    const vbs = s.pipeline && s.pipeline.desc ? s.pipeline.desc.vertexBuffers : null;
+    let fold = baseVertex !== 0 && !!vbs;
+    if (fold) {
+      for (const vb of vbs) {
+        if (vb.step || !vb.stride) continue;
+        const r = req[vb.slot];
+        if (!r) continue;
+        const off = r[1] + baseVertex * vb.stride;
+        if (off < 0 || off > r[0].size || off % 4) { fold = false; break; }
+      }
+    }
+    for (let i = 0; i < req.length; i++) {
+      const r = req[i];
+      if (!r) continue;
+      let off = r[1];
+      if (fold) {
+        const vb = perVertexBuffer(vbs, i);
+        if (vb) off += baseVertex * vb.stride;
+      }
+      const a = s.vertex[i];
+      if (a && a[0] === r[0] && a[1] === off) { G.stats.vertexSkips++; continue; }
+      G.pass.setVertexBuffer(i, r[0], off);
+      s.vertex[i] = [r[0], off];
+    }
+    if (fold) { BV.folded++; return 0; }
+    return baseVertex;
+  }
+  /** Draw checks read the bindings Java asked for, not the folded ones. */
+  function withRequestedBindings(s, fn) {
+    if (!BV.on || !s.vreq) return fn();
+    const bound = s.vertex;
+    s.vertex = s.vreq;
+    try { return fn(); } finally { s.vertex = bound; }
+  }
 
   G.setIndexBuffer = function (bufId, is32) {
     const s = G.passState;
-    s.indexFormat = is32 ? 'uint32' : 'uint16';
-    s.index = bufId ? G.obj[bufId].buf : null;
-    if (bufId) G.pass.setIndexBuffer(s.index, s.indexFormat);
+    if (!s) return;
+    if (CHECK.on && bufId && !G.obj[bufId]) { deadHandle('setIndexBuffer', bufId); return; }
+    const format = is32 ? 'uint32' : 'uint16';
+    const buf = bufId ? G.obj[bufId].buf : null;
+    if (s.index === buf && s.indexFormat === format) { G.stats.indexSkips++; return; }
+    s.indexFormat = format;
+    s.index = buf;
+    if (buf) G.pass.setIndexBuffer(buf, format);
+    if (CHECK.on && buf) buf.__mw.boundEpoch = CHECK.epoch;
   };
 
   G.setScissor = function (enabled, x, y, w, h) {
     const s = G.passState;
+    if (!s) return;
     const r = enabled ? clampRect([x, y, w, h], s.width, s.height) : clampRect(s.area, s.width, s.height);
+    const prev = s.scissor;
+    if (prev && prev[0] === r[0] && prev[1] === r[1] && prev[2] === r[2] && prev[3] === r[3]) {
+      G.stats.scissorSkips++;
+      return;
+    }
+    s.scissor = r;
     G.pass.setScissorRect(r[0], r[1], r[2], r[3]);
   };
 
-  // Uniform values for the next draw: per binding [kind, a, b, c]: 1 = buffer(id, offset, size), 2 = view+sampler(viewId, samplerId)
-  const uniformState = [];
-  G.setUniformBuffer = function (index, bufId, offset, size) { uniformState[index] = [1, bufId, offset, size]; };
-  G.setUniformTexture = function (index, viewId, samplerId) { uniformState[index] = [2, viewId, samplerId]; };
-  G.clearUniforms = function (count) { uniformState.length = count; for (let i = 0; i < count; i++) uniformState[i] = null; };
+  // Uniform values for the next draw. Flat typed arrays keep the hot path
+  // allocation-free: kind 1 = buffer(id, offset, size), 2 = texture(viewId, samplerId).
+  const MAX_UNIFORMS = 64;
+  const uniformKind = new Int32Array(MAX_UNIFORMS);
+  const uniformA = new Int32Array(MAX_UNIFORMS);
+  const uniformB = new Float64Array(MAX_UNIFORMS);
+  const uniformC = new Float64Array(MAX_UNIFORMS);
+  let uniformCount = 0;
+  G.setUniformBuffer = function (index, bufId, offset, size) {
+    if (index < 0 || index >= MAX_UNIFORMS) return;
+    uniformKind[index] = 1; uniformA[index] = bufId; uniformB[index] = offset; uniformC[index] = size;
+    if (index >= uniformCount) uniformCount = index + 1;
+  };
+  G.setUniformTexture = function (index, viewId, samplerId) {
+    if (index < 0 || index >= MAX_UNIFORMS) return;
+    uniformKind[index] = 2; uniformA[index] = viewId; uniformB[index] = samplerId;
+    if (index >= uniformCount) uniformCount = index + 1;
+  };
+  G.clearUniforms = function (count) {
+    uniformCount = Math.min(MAX_UNIFORMS, count | 0);
+    uniformKind.fill(0, 0, uniformCount);
+  };
 
-  const bindGroupCache = new Map();
   function sampleKindOf(view) {
+    if (view.sampleKind) return view.sampleKind;
     const f = view.tex.format;
-    if (isDepth(f)) return 'depth';
-    if (/uint/.test(f)) return 'uint';
-    if (/sint/.test(f)) return 'sint';
-    if (/32float/.test(f) && !G.features.has('float32-filterable')) return 'unfilterable-float';
-    return 'float';
+    let kind = 'float';
+    if (isDepth(f)) kind = 'depth';
+    else if (/uint/.test(f)) kind = 'uint';
+    else if (/sint/.test(f)) kind = 'sint';
+    else if (/32float/.test(f) && !G.features.has('float32-filterable')) kind = 'unfilterable-float';
+    view.sampleKind = kind;
+    return kind;
+  }
+
+  function viewForShaderDimension(view, dimension) {
+    const isCube = dimension === 'cube';
+    if (isCube === !!view.tex.cube) return view.view;
+    if (isCube) {
+      throw new Error('shader requires a cube texture but bound texture is 2D');
+    }
+    // A cube texture is a six-layer 2D texture underneath. A 2D shader binding
+    // must receive a one-layer 2D view, not the cube view used by other shaders.
+    view.bindingViews ||= {};
+    if (!view.bindingViews['2d']) {
+      view.bindingViews['2d'] = view.tex.tex.createView({ dimension: '2d', baseMipLevel: view.baseMip,
+        mipLevelCount: view.mipCount, baseArrayLayer: 0, arrayLayerCount: 1,
+        aspect: isDepth(view.tex.format) && hasStencil(view.tex.format) ? 'depth-only' : 'all' });
+    }
+    return view.bindingViews['2d'];
+  }
+
+  /**
+   * A plan is a complete bind-group set for one pipeline + resource binding.
+   * Comparison uses numeric fields only: building a string key for every draw
+   * allocated in the hottest path (hundreds of chunk draws per frame).
+   */
+  function planMatches(plan, indexed, depthFormat, obj) {
+    if (plan.indexed !== indexed || plan.depthFormat !== depthFormat) return false;
+    const sig = plan.sig;
+    for (let i = 0, j = 0; i < sig.length; i += 4, j++) {
+      const k = uniformKind[j];
+      if (sig[i] !== k || sig[i + 1] !== uniformA[j]) return false;
+      const o = obj[uniformA[j]];
+      if (!o || sig[i + 2] !== o.serial) return false;
+      if (sig[i + 3] !== (k === 1 ? uniformC[j] : uniformB[j])) return false;
+    }
+    return true;
   }
 
   function bindAndValidate() {
     const s = G.passState, p = s.pipeline;
-    if (!p || p.error || !p.modules.vertex) return false;
+    if (!p || p.error || !p.modules || !p.modules.vertex) return false;
     const d = p.desc;
-    const kinds = d.uniforms.map((u, i) => {
-      if (u.type !== 'COMBINED_IMAGE_SAMPLER') return '';
-      const val = uniformState[i];
-      return val && G.obj[val[1]] ? sampleKindOf(G.obj[val[1]]) : 'float';
-    });
-    const indexed = s.drawIndexed ? s.indexFormat : '';
-    let v;
-    try {
-      v = pipelineVariant(p, kinds, indexed);
-    } catch (e) {
-      p.error = String(e.message || e);
-      console.warn('pipeline ' + d.name + ': ' + p.error);
-      return false;
+    const obj = G.obj;
+    const n = d.uniforms.length;
+    const indexed = !!s.drawIndexed;
+    const depthFormat = s.depthFormat || '';
+    let hash = Math.imul(indexed ? 0x27d4eb2d : 0x165667b1, 31) ^ depthFormat.length;
+    for (let i = 0; i < n; i++) {
+      const k = uniformKind[i];
+      if (!k) return false;
+      const o = obj[uniformA[i]];
+      if (!o) return false;
+      // Include the handle serial: Java reuses freed handle slots, and a plan
+      // keyed only by the slot would keep a bind group pointing at the old
+      // buffer/texture after a delete.
+      hash = (Math.imul(hash ^ k, 0x85ebca6b) + uniformA[i]) | 0;
+      hash = (Math.imul(hash ^ o.serial, 0xc2b2ae35)
+          + (k === 1 ? uniformC[i] : uniformB[i])) | 0;
     }
-    if (s.variant !== v) {
-      G.pass.setPipeline(v.pipeline);
-      s.variant = v;
-    }
-    // group 0: buffers (dynamic offsets) and textures; group 1: samplers
-    const e0 = [], e1 = [], offsets = [];
-    let key0 = '', key1 = '';
-    for (let i = 0; i < d.uniforms.length; i++) {
-      const u = d.uniforms[i], val = uniformState[i];
-      if (!val) { return false; }
-      if (u.type === 'UNIFORM_BUFFER' || u.type === 'TEXEL_BUFFER') {
-        const b = G.obj[val[1]];
-        // WGSL struct sizes are rounded up to 16 bytes; std140 data may end earlier (e.g. a trailing vec3)
-        const size = Math.min(Math.ceil(val[3] / 16) * 16, b.buf.size - val[2]);
-        e0.push({ binding: i, resource: { buffer: b.buf, offset: 0, size } });
-        offsets.push(val[2]);
-        key0 += 'b' + val[1] + ':' + size + ',';
-      } else {
-        const view = G.obj[val[1]], smp = G.obj[val[2]];
-        e0.push({ binding: i, resource: view.view });
-        key0 += 't' + val[1] + ',';
-        if (p.samplerBindings.has(i)) {
-          e1.push({ binding: i, resource: kinds[i] === 'float' ? smp.s : smp.nonFiltering });
-          key1 += val[2] + (kinds[i] === 'float' ? 'f' : 'n') + ',';
+    let plan = null;
+    let bucket = p.plans && p.plans.get(hash);
+    if (bucket) {
+      for (let j = 0; j < bucket.length; j++) {
+        if (planMatches(bucket[j], indexed, depthFormat, obj)) {
+          plan = bucket[j];
+          break;
         }
       }
     }
-    G.pass.setBindGroup(0, cachedBindGroup(v.layouts[0], key0, e0), offsets);
-    G.pass.setBindGroup(1, cachedBindGroup(v.layouts[1], key1, e1));
-    return true;
-  }
-
-  function cachedBindGroup(layout, key, entries) {
-    let m = bindGroupCache.get(layout);
-    if (!m) { m = new Map(); bindGroupCache.set(layout, m); }
-    let bg = m.get(key);
-    if (!bg) {
-      bg = G.device.createBindGroup({ layout, entries });
-      m.set(key, bg);
-      G.stats.bindGroups++;
-      if (m.size > 4096) m.clear();
+    if (plan) {
+      // The bind group's dynamic offsets are per draw. A plan is keyed by
+      // buffer identity and binding size, not by the rotating ring offset, so
+      // refresh the offsets before recording the bind. Keeping the first
+      // draw's offsets made every later draw read whichever frame happened to
+      // occupy that slot (flickering GUI colours/transforms and stale fog).
+      let oi = 0;
+      for (let i = 0; i < n; i++) {
+        if (uniformKind[i] === 1) plan.offsets[oi++] = uniformB[i];
+      }
     }
-    return bg;
+    if (!plan) {
+      G.stats.planMisses++;
+      const kinds = new Array(n).fill('');
+      const e0 = [], e1 = [], offsets = [], sig = new Float64Array(n * 4);
+      for (let i = 0, j = 0; i < n; i++, j += 4) {
+        const u = d.uniforms[i], k = uniformKind[i], id = uniformA[i];
+        sig[j] = k;
+        sig[j + 1] = id;
+        sig[j + 2] = obj[id].serial;
+        if (k === 1) {
+          const b = obj[id];
+          const size = Math.min(Math.ceil(uniformC[i] / 16) * 16, b.buf.size - uniformB[i]);
+          e0.push({ binding: i, resource: { buffer: b.buf, offset: 0, size } });
+          offsets.push(uniformB[i]);
+          sig[j + 3] = uniformC[i];
+        } else {
+          const view = obj[id], smp = obj[uniformB[i]];
+          const dimension = p.textureDimensions[i] || (u.cube ? 'cube' : '2d');
+          e0.push({ binding: i, resource: viewForShaderDimension(view, dimension) });
+          const kind = sampleKindOf(view);
+          kinds[i] = kind;
+          if (p.samplerBindings.has(i)) {
+            e1.push({ binding: i, resource: kind === 'float' ? smp.s : smp.nonFiltering });
+          }
+          sig[j + 3] = uniformB[i];
+        }
+      }
+      let variant;
+      try {
+        variant = pipelineVariant(p, kinds, s.drawIndexed ? s.indexFormat : '', s.depthFormat);
+      } catch (e) {
+        p.error = String(e.message || e);
+        console.warn('pipeline ' + d.name + ': ' + p.error);
+        return false;
+      }
+      plan = {
+        variant,
+        bg0: G.device.createBindGroup({ layout: variant.layouts[0], entries: e0 }),
+        bg1: G.device.createBindGroup({ layout: variant.layouts[1], entries: e1 }),
+        offsets, sig, indexed, depthFormat,
+      };
+      G.stats.bindGroups++;
+      // Bound the bind-group cache in both dimensions. A plan references live
+      // GPU objects, so clearing the whole cache is the only safe global cap;
+      // the per-pipeline cap keeps one shader-heavy frame from evicting every
+      // other pipeline's plans.
+      if (++G.planTotal > 4096) {
+        G.stats.planEvictions += G.planTotal;
+        for (const q of G.pipelines) {
+          if (q.plans) { q.plans.clear(); q.planCount = 0; }
+        }
+        G.planTotal = 0;
+      }
+      if (!p.plans) p.plans = new Map();
+      else if (p.planCount >= 1024) {
+        // The GUI's animated-sprite pipeline legitimately needs ~500 plans
+        // (one per sprite view). The old 512 cap cleared the entire cache the
+        // moment it filled, so the same bind groups were rebuilt every few
+        // frames: 34,816 evictions in a 2,000-frame title soak. Drop only the
+        // oldest bucket instead; the hot working set then stays resident.
+        const oldest = p.plans.keys().next();
+        if (!oldest.done) {
+          const stale = p.plans.get(oldest.value);
+          p.plans.delete(oldest.value);
+          const staleCount = stale ? stale.length : 0;
+          p.planCount -= staleCount;
+          G.planTotal -= staleCount;
+          G.stats.planEvictions += staleCount;
+        }
+      }
+      bucket = p.plans.get(hash);
+      if (!bucket) p.plans.set(hash, bucket = []);
+      bucket.push(plan);
+      p.planCount = (p.planCount || 0) + 1;
+    }
+    if (s.variant !== plan.variant) {
+      G.pass.setPipeline(plan.variant.pipeline);
+      s.variant = plan.variant;
+    }
+    // Re-binding an identical bind group and dynamic-offset vector is pure
+    // Dawn validation overhead. GUI batches frequently draw many quads with
+    // one pipeline and one uniform slice; skip those repeats.
+    const samePlan = s.lastPlan === plan;
+    let offsetsChanged = !samePlan;
+    if (samePlan) {
+      const prev = s.lastOffsets;
+      if (!prev || prev.length !== plan.offsets.length) {
+        offsetsChanged = true;
+      } else {
+        for (let i = 0; i < plan.offsets.length; i++) {
+          if (prev[i] !== plan.offsets[i]) { offsetsChanged = true; break; }
+        }
+      }
+    }
+    if (!samePlan) {
+      G.pass.setBindGroup(1, plan.bg1);
+    }
+    if (!samePlan || offsetsChanged) {
+      G.pass.setBindGroup(0, plan.bg0, plan.offsets);
+      const offsets = s.lastOffsets || (s.lastOffsets = []);
+      offsets.length = plan.offsets.length;
+      for (let i = 0; i < plan.offsets.length; i++) offsets[i] = plan.offsets[i];
+    } else {
+      G.stats.bindSkips++;
+    }
+    s.lastPlan = plan;
+    if (CHECK.on) {
+      // Remember which uniform bytes this draw reads, so a later write to them
+      // before the encoder is submitted shows up as a hazard.
+      for (let i = 0; i < n; i++) {
+        if (uniformKind[i] !== 1) continue;
+        const o = obj[uniformA[i]];
+        if (o.chunk) {
+          noteTransientUse(o.chunk, uniformB[i], uniformC[i], 'uniform');
+        } else {
+          if (o.ubEpoch !== CHECK.epoch) { o.ubEpoch = CHECK.epoch; o.ubR = []; }
+          if (o.ubR.length < 16384) o.ubR.push(uniformB[i], uniformB[i] + uniformC[i]);
+        }
+      }
+    }
+    return true;
   }
 
   G.draw = function (vertexCount, instanceCount, firstVertex, firstInstance) {
     const s = G.passState;
+    if (!s) { if (CHECK.on) SUB.noPass++; return; }
     s.drawIndexed = false;
-    if (!bindAndValidate()) return;
+    if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
+    if (BV.on) bindVertexBuffers(s, 0);
+    if (CHECK.on) {
+      const st = pipeStats(s.pipeline);
+      st.sub++;
+      st.kinds.array = (st.kinds.array || 0) + 1;
+      const cap = vertexCapacity(s);
+      if (firstVertex < 0 || firstVertex + vertexCount > cap) {
+        st.vOob++;
+        checkSample(st, { problem: 'array-range', pipe: s.pipeline.desc.name, firstVertex, vertexCount, capacity: cap,
+          frame: G.frame });
+      }
+    }
+    const p = s.pipeline;
+    if (p && p.desc && p.desc.topology === 'TRIANGLE_FAN' && vertexCount >= 3) {
+      // Expand the fan into triangles. The base vertex is passed as baseVertex
+      // so vertex buffers with a first-vertex offset still resolve correctly.
+      G.pass.setIndexBuffer(fanIndexBuffer(vertexCount), 'uint32');
+      G.pass.drawIndexed((vertexCount - 2) * 3, instanceCount, 0, firstVertex, firstInstance);
+      G.stats.draws++;
+      return;
+    }
     G.pass.draw(vertexCount, instanceCount, firstVertex, firstInstance);
     G.stats.draws++;
   };
 
   G.drawIndexed = function (indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
     const s = G.passState;
+    if (!s) { if (CHECK.on) SUB.noPass++; return; }
     s.drawIndexed = true;
-    if (!s.index || !bindAndValidate()) return;
-    G.pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
+    if (CHECK.on) {
+      pipeStats(s.pipeline).draws++;
+      withRequestedBindings(s, () => checkIndexed('direct', firstIndex, indexCount, baseVertex, firstInstance));
+    }
+    G.pass.drawIndexed(indexCount, instanceCount, firstIndex, BV.on ? bindVertexBuffers(s, baseVertex) : baseVertex, firstInstance);
     G.stats.draws++;
   };
 
   /** multiDraw: drawParams in the heap as [firstIndex/firstVertex, count, baseVertex] triples (see Java). */
   G.multiDrawIndexed = function (addr, drawCount) {
     const s = G.passState;
+    if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
     s.drawIndexed = true;
-    if (!s.index || !bindAndValidate()) return;
+    if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
     const dv = H().dv;
+    if (CHECK.on) {
+      pipeStats(s.pipeline).draws++;
+      withRequestedBindings(s, () => {
+        for (let i = 0; i < drawCount; i++) {
+          const p = addr + i * 12;
+          checkIndexed('multi', dv.getInt32(p, true), dv.getInt32(p + 4, true), dv.getInt32(p + 8, true), 0);
+        }
+      });
+    }
     for (let i = 0; i < drawCount; i++) {
       const p = addr + i * 12;
-      G.pass.drawIndexed(dv.getInt32(p + 4, true), 1, dv.getInt32(p, true), dv.getInt32(p + 8, true), 0);
+      const baseVertex = dv.getInt32(p + 8, true);
+      G.pass.drawIndexed(dv.getInt32(p + 4, true), 1, dv.getInt32(p, true), BV.on ? bindVertexBuffers(s, baseVertex) : baseVertex, 0);
     }
     G.stats.draws += drawCount;
   };
 
   G.drawIndexedIndirect = function (bufId, offset, drawCount) {
     const s = G.passState;
+    if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
     s.drawIndexed = true;
-    if (!s.index || !bindAndValidate()) return;
+    if (BV.on) bindVertexBuffers(s, 0);
+    if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
+    if (CHECK.on) {
+      pipeStats(s.pipeline).draws++;
+      const ind = G.obj[bufId];
+      const m = ind.mirror && !ind.mirrorBad ? new DataView(ind.mirror.buffer) : null;
+      for (let i = 0; i < drawCount; i++) {
+        const o = offset + i * 20;
+        if (!m || o + 20 > ind.mirror.length) { pipeStats(s.pipeline).unchecked++; continue; }
+        // [indexCount, instanceCount, firstIndex, baseVertex, firstInstance]
+        checkIndexed('indirect', m.getUint32(o + 8, true), m.getUint32(o, true), m.getInt32(o + 12, true),
+          m.getUint32(o + 16, true));
+      }
+    }
     for (let i = 0; i < drawCount; i++) G.pass.drawIndexedIndirect(G.obj[bufId].buf, offset + i * 20);
     G.stats.draws += drawCount;
   };
 
   G.drawIndirect = function (bufId, offset, drawCount) {
     const s = G.passState;
+    if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
     s.drawIndexed = false;
-    if (!bindAndValidate()) return;
+    if (BV.on) bindVertexBuffers(s, 0);
+    if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
+    if (CHECK.on) { const st = pipeStats(s.pipeline); st.draws++; st.sub += drawCount; st.kinds.arrayIndirect = (st.kinds.arrayIndirect || 0) + drawCount; }
     for (let i = 0; i < drawCount; i++) G.pass.drawIndirect(G.obj[bufId].buf, offset + i * 16);
     G.stats.draws += drawCount;
   };
 
-  G.submit = function () {
+  /**
+   * cause: undefined when Java submits, 'present' at the frame end, 'fence' or
+   * 'unaligned' for the backend's own internal submits.
+   */
+  G.submit = function (cause) {
+    const hidden = cause === 'fence' || cause === 'unaligned';
+    if (CHECK.on) {
+      const k = cause || 'java';
+      SUB.causes[k] = (SUB.causes[k] || 0) + 1;
+      if (hidden && G.passState) {
+        // Java still has this render pass open: every draw it records next is dropped.
+        SUB.passKilled++;
+        if (SUB.killSamples.length < 8) {
+          const s = G.passState;
+          SUB.killSamples.push({ cause: k, frame: G.frame, pipe: (s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?',
+            stack: String(new Error().stack || '').split('\n').slice(2, 9).map((l) => l.trim()).join(' | ') });
+        }
+      }
+      verifyTransientBinds();
+    }
     endPass();
-    flushTransient();
+    flushTransient(hidden);
     if (G.encoder) {
       G.queue.submit([G.encoder.finish()]);
       G.encoder = null;
       G.stats.submits++;
     }
+    CHECK.epoch++;
+    SUB.serial++;
+    clearUniformUsed = 0;
     if (G.deferred.length) {
       const list = G.deferred;
       G.deferred = [];
@@ -816,15 +1925,46 @@
 
   // fences: resolved when all work submitted so far has completed
   G.createFence = function () {
-    G.submit();
+    G.submit('fence');
     const f = { done: false };
-    G.queue.onSubmittedWorkDone().then(() => { f.done = true; });
+    if (G.lost || !G.device || !G.queue) {
+      // A lost device never resolves onSubmittedWorkDone. Complete the fence
+      // immediately so Java's render thread can observe the failure instead of
+      // blocking forever.
+      f.failed = true;
+      f.error = G.lost ? String(G.lost.message || 'WebGPU device lost') : 'WebGPU device unavailable';
+      f.done = true;
+      return put(f);
+    }
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      f.done = true;
+      if (error) {
+        // A rejected completion promise must not strand Java's Render thread.
+        // This can happen after device loss or invalid GPU command submission.
+        f.failed = true;
+        f.error = String(error && error.message || error);
+        console.error('WebGPU fence completion failed: ' + f.error);
+      }
+    };
+    // Last-resort guard for a wedged GPU process. Normal frames settle in a
+    // few milliseconds; a fence that takes 30 s means the device is gone.
+    const timer = setTimeout(() => finish('fence timed out after 30 s'), 30000);
+    G.queue.onSubmittedWorkDone().then(() => {
+      clearTimeout(timer);
+      finish();
+    }, (error) => {
+      clearTimeout(timer);
+      finish(error);
+    });
     return put(f);
   };
   G.fenceDone = (id) => !G.obj[id] || G.obj[id].done;
   G.fencePromise = function (id) {
     const f = G.obj[id];
-    if (!f || f.done) return Promise.resolve();
+    if (!f || f.done || G.lost) return Promise.resolve();
     return G.queue.onSubmittedWorkDone();
   };
   G.destroyFence = (id) => release(id);
@@ -864,18 +2004,126 @@
         fragment: { module, entryPoint: 'fs', targets: [{ format: G.canvasFormat }] }, primitive: { topology: 'triangle-list' } });
       blitSampler = G.device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
     }
+    // The source view and its bind group are stable for a given Java texture
+    // view; recreating them every frame showed up as a steady GPU/JS allocation.
+    if (!v.blitView) {
+      v.blitView = v.tex.tex.createView({ dimension: '2d', baseMipLevel: v.baseMip, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
+      v.blitBindGroup = G.device.createBindGroup({ layout: blitPipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: v.blitView }, { binding: 1, resource: blitSampler }] });
+    }
     const target = G.context.getCurrentTexture();
     const pass = encoder().beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
     pass.setPipeline(blitPipeline);
-    pass.setBindGroup(0, G.device.createBindGroup({ layout: blitPipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: v.tex.tex.createView({ dimension: '2d', baseMipLevel: v.baseMip, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 }) },
-        { binding: 1, resource: blitSampler }] }));
+    pass.setBindGroup(0, v.blitBindGroup);
     pass.draw(3);
     pass.end();
   };
 
+  G.snapshot = function () {
+    const s = G.stats;
+    return {
+      frame: G.frame,
+      draws: s.draws, passes: s.passes, submits: s.submits, bindGroups: s.bindGroups,
+      pipelines: s.pipelines, livePipelines: s.livePipelines, liveBuffers: s.liveBuffers,
+      liveTextures: s.liveTextures, liveViews: s.liveViews, liveSamplers: s.liveSamplers,
+      transientBytes: s.transientBytes, transientChunks: G.transient.length,
+      objSlots: G.obj.length, freeSlots: G.free.length, planTotal: G.planTotal,
+      presentAvg: +G.presentAvg.toFixed(2), intervalAvg: +G.intervalAvg.toFixed(2),
+      gpuAvg: +G.gpuAvg.toFixed(2), adapter: G.adapterName || '', fallback: !!G.isFallback,
+      heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1,
+      heapTotalMB: performance.memory ? Math.round(performance.memory.totalJSHeapSize / 1048576) : -1,
+      heapLimitMB: performance.memory ? Math.round(performance.memory.jsHeapSizeLimit / 1048576) : -1,
+      nativeHeapMB: H() ? Math.round(H().inUse / 1048576) : -1,
+      nativeHeapPeakMB: H() ? Math.round(H().peak / 1048576) : -1,
+      bufferWrites: s.bufferWrites, bufferWriteMB: +(s.bufferWriteBytes / 1048576).toFixed(1),
+      textureWrites: s.textureWrites, textureWriteMB: +(s.textureWriteBytes / 1048576).toFixed(1),
+      textureCopies: s.textureCopies, readbacks: s.readbacks,
+      planMisses: s.planMisses, planEvictions: s.planEvictions,
+      bindSkips: s.bindSkips, pipelineSkips: s.pipelineSkips,
+      vertexSkips: s.vertexSkips, indexSkips: s.indexSkips, scissorSkips: s.scissorSkips,
+      pipelineMs: +s.pipelineMs.toFixed(1), shaderMs: +s.shaderMs.toFixed(1),
+      pipelineCount: s.pipelineCount, beginPassHits: s.beginPassHits, beginPassMisses: s.beginPassMisses,
+      transientUploads: s.transientUploads, transientUploadMB: +(s.transientUploadBytes / 1048576).toFixed(1),
+      topPlans: [...G.pipelines]
+        .filter((p) => p.planCount)
+        .sort((a, b) => b.planCount - a.planCount)
+        .slice(0, 5)
+        .map((p) => ({ name: (p.desc && p.desc.name) || '?', plans: p.planCount })),
+      lost: G.lost ? String(G.lost.message || 'device lost') : '',
+      errors: G.errors.slice(-3),
+    };
+  };
+
+  /**
+   * Reclaims caches at a frame boundary. Bind groups and pipeline plans are
+   * pure caches; dropping them is safe and returns GPU/JS memory after a
+   * resource reload. Upload chunks are only released after 120 frames so a
+   * submitted command buffer can no longer reference them.
+   */
+  function trimCaches() {
+    if (G.planTotal > 2048) {
+      G.stats.planEvictions += G.planTotal;
+      for (const q of G.pipelines) {
+        if (q.plans) { q.plans.clear(); q.planCount = 0; }
+      }
+      G.planTotal = 0;
+    }
+    if (beginPassCache.size > 256) beginPassCache.clear();
+    if (clearBindGroupCache.size > 256) clearBindGroupCache.clear();
+    let bytes = 0;
+    for (const c of G.transient) bytes += c.size;
+    if (bytes > (64 << 20)) {
+      const idle = G.transient
+        .filter((c) => !c.dead && G.frame - (c.lastUsed || 0) >= 120)
+        .sort((a, b) => (a.lastUsed || 0) - (b.lastUsed || 0));
+      for (const c of idle) {
+        if (bytes <= (48 << 20)) break;
+        bytes -= c.size;
+        c.dead = true;
+        release(c.id);
+        const shadow = c.shadow;
+        G.deferred.push(() => { if (shadow) H().free(shadow); c.buf.destroy(); });
+        G.stats.transientBytes -= c.size;
+      }
+      if (idle.length) {
+        G.transient = G.transient.filter((c) => !c.dead);
+        G.stats.transientChunks = G.transient.length;
+      }
+    }
+  }
+
   G.present = function () {
-    G.submit();
+    const t0 = performance.now();
+    G.submit('present');
+    const t1 = performance.now();
     G.frame++;
+    G.presentMs = t1 - t0;
+    G.presentAvg = G.presentAvg ? G.presentAvg * 0.9 + G.presentMs * 0.1 : G.presentMs;
+    if (G.lastPresentAt) {
+      G.intervalMs = t1 - G.lastPresentAt;
+      G.intervalAvg = G.intervalAvg ? G.intervalAvg * 0.9 + G.intervalMs * 0.1 : G.intervalMs;
+    }
+    G.lastPresentAt = t1;
+    // Queue latency, not submit time, is the number that explains a low frame
+    // rate: if this tracks intervalAvg the GPU is the bottleneck, and a large
+    // gap means the Java/JS side is. One probe in flight keeps the promise
+    // overhead out of the hot path.
+    if (!G.gpuProbe && G.queue && G.device && !G.lost) {
+      G.gpuProbe = true;
+      const probeAt = t1;
+      G.queue.onSubmittedWorkDone().then(() => {
+        G.gpuProbe = false;
+        const ms = performance.now() - probeAt;
+        G.gpuAvg = G.gpuAvg ? G.gpuAvg * 0.9 + ms * 0.1 : ms;
+      }, () => {
+        G.gpuProbe = false;
+      });
+    }
+    if ((G.frame & 511) === 0) trimCaches();
+    if (CHECK.on) {
+      CHECK.idxBudget = 3000000;
+      TV.rbBudget = 6;
+      checkReport();
+    }
   };
 })();

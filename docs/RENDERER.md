@@ -24,16 +24,28 @@ to M2c.
 
 ## 2. Repo reality (important)
 
-This repository does **not** yet compile the Java client to WASM. The current build is
-TeaVM → JavaScript: `build/web/clientmain.js` (~279 MB) boots the real Minecraft 26.3
-client through registries/bootstrap and now reaches window creation, where it stops on a
-Vulkan feature-struct probe (`VkPhysicalDeviceFeatures2 … required member null`). There is
-no world generation, game loop or rendering in the browser build yet.
+The Java client is compiled by TeaVM to JavaScript (not WASM): `ClientMain`
+calls Mojang's real `net.minecraft.client.main.Main`. The browser port does not
+pretend that a graphics context exists. It routes renderpearl's preferred backend
+to the custom WebGPU implementation (`GraphicsPatches` /
+`WebGpuBackend`), creates an SDL-compatible DOM canvas, and redirects the
+Vulkan feature-table bootstrap away from LWJGL's Vulkan structs
+(`patches/rules.txt`). The Java brain runs in an off-screen iframe in the hybrid
+page; `web/bridge.js` forwards its real client-level section snapshots to the
+Rust Body in the parent page.
+
+The old `VkPhysicalDeviceFeatures2 … required member null` note above was the
+historical blocker that motivated those targeted patches; it is not proof that
+the current code still fails there. The dedicated CI workflow
+`verify-client-browser.yml` now builds the actual `ClientMain`, builds the Rust
+WebGPU Body, launches an isolated singleplayer smoke world, and waits for a real
+Java section to reach the Rust bridge. Until that browser workflow passes, do
+not treat world generation or Java-to-Rust delivery as verified.
 
 Consequences:
 
 - The Body crate below is developed **standalone** and does not depend on the Brain
-  packaging. It can be verified with the triangle + synthetic sections today.
+  packaging. It can be verified with the triangle harness and real Java sections today.
 - The eventual Brain packaging for mobile must be a WASM build (TeaVM WASM-GC target or
   another Java→wasm path) plus aggressive reachability trimming. A 279 MB JS bundle cannot
   ship under Safari's ~1.4–1.5 GB tab limit. That is a separate workstream.
@@ -49,7 +61,7 @@ renderer/
 ├── .gitignore
 └── src/
     ├── lib.rs            # surface/device, chunk pipeline, depth, camera, RAF, stats
-    ├── bridge.rs         # section store, upload_section export, synthetic world
+    ├── bridge.rs         # section store + upload_section export
     ├── arena.rs          # vertex/index arena + per-section draw ranges
     ├── cull.rs           # frustum planes + section AABB test
     ├── mesh.rs           # 18³ border assembly + 16³ greedy mesher
@@ -85,9 +97,14 @@ The HTML page is harness glue only: `await init(); run();`.
 
 ![Milestone 0 triangle](m0-triangle.png)
 
-### 4.2 M1 — synthetic chunk path (verified)
+### 4.2 M1 — synthetic chunk path (verified, historical)
 
-- `bridge::generate_demo()` fills 32 stored sections (4×4 chunks, 2 layers) with a sine
+> **Removed.** The synthetic world generator (`worldgen.rs`, `noise.rs`,
+> `bridge::generate_demo`) was deleted. The Body now starts with an empty sky
+> and only renders sections uploaded by the real Java Brain. The measurements
+> below document how the mesher was validated before Java was wired in.
+
+- `bridge::generate_demo()` filled 32 stored sections (4×4 chunks, 2 layers) with a sine
   heightmap: stone below, four layers of dirt, grass on top. 15 of the top-layer sections
   are fully air, so only 17 contain geometry.
 - `mesh.rs` assembles an **18³ padded volume** from the center section plus its six
@@ -124,7 +141,7 @@ a Worker so this stall never reaches the render loop.
 
 ### 4.3 M2a — arena + frustum culling (verified)
 
-- The demo world is now 8×8 chunks (128×128 blocks): 128 stored sections, 72 non-empty.
+- The historical demo world was 8×8 chunks (128×128 blocks): 128 stored sections, 72 non-empty.
   The arena skips the 56 all-air sections, so it only holds drawable geometry.
 - `arena.rs` packs all section meshes into one vertex buffer and one index buffer. Every
   section records an index range and a world AABB; the render loop issues one `draw_indexed`
@@ -165,7 +182,7 @@ a Worker.
 
 The Body stopped inventing colours and now samples the same pixels the Java client does.
 
-- **Texture array, not an atlas.** `client-resources.bin` carries the vanilla block PNGs
+- **Texture array, not an atlas.** `minecraft-java-edition-v26.3-assets.bin` carries the vanilla block PNGs
   from the user's own 26.3 jar; `renderer/index.html` hands each one to
   `upload_texture(layer, bytes)` and Rust decodes it (`png` crate), resamples to 16×16,
   builds a 4-level mip chain and copies it into one `texture_2d_array` of 16 layers. An
@@ -400,5 +417,25 @@ startup, confirming the raw-sRGB path. Screenshots above are CDP captures of the
 - **M3** — wire to the Java Brain (TeaVM build; transport v0), first real chunks and the
   camera pose supplied by Java.
 - **M4** — entities, sky/fog/lightmap, cutout + translucent sorting.
+
+### Entity & Hand Animation Bridge
+
+The Java Brain remains authoritative for entity simulation and animation pose calculation. M4 must connect those results to the Rust WebGPU Body; Java-side calculations alone do not make animated models visible.
+
+Investigation targets in the Minecraft client:
+
+- `net.minecraft.client.model.geom.ModelPart` — capture the evaluated per-part pose (translation, rotation, and scale) after animation setup.
+- `net.minecraft.client.renderer.entity.EntityRenderDispatcher` — identify the entity render boundary and collect entity model instances and render state.
+- `net.minecraft.client.renderer.FirstPersonHandsAndItemsRenderer` — capture first-person arm and held-item pose transforms, including swing/use progress.
+
+Implementation requirements:
+
+- Export evaluated transforms (prefer compact typed arrays; use 4×4 matrices only where needed) together with stable entity/model/part identifiers.
+- Include render-tick and partial-tick timing so Rust interpolates presentation only; never feed interpolated values back into Java physics.
+- Add a Rust entity/model pipeline that consumes dynamic geometry or reusable model meshes plus per-part transforms. Chunk buffers alone are insufficient.
+- Treat first-person hands/items as a distinct render pass with the correct depth, lighting, and ordering relative to the HUD.
+- Verify with a walking zombie (opposing arm/leg swing), head tracking, player arm movement, and sword swing before claiming parity.
+
+Status: planned for M4; no complete Java-to-Rust bone-transform or first-person item-pose bridge has been verified yet.
 - **M5** — mods (logic stays Java; Body only honours block/entity state).
 - **M6** — Iris subset (GLSL→WGSL via naga, shadow/gbuffer/composite passes).

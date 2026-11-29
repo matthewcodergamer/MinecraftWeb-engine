@@ -1,0 +1,231 @@
+name: Perf on a real GPU (macOS)
+
+# Measures frame times on a real GPU (Apple M1 runner, Metal) instead of the
+# SwiftShader software rasterizer the Linux job is limited to. It reuses the
+# Java->Wasm build from "Verify real Minecraft client in browser" whose Java
+# sources match this commit, so web-only changes are measured in minutes.
+#
+# Scenarios:
+#   macbook2018-*  tier 1 defaults (render distance 4) with the page's main thread
+#                  slowed 2x, roughly a 2018 13" MacBook Pro's i5 vs this M1 runner.
+#   betterpc-*     tier 2 defaults (render distance 8) at full M1 speed.
+#   matrix.seed    non-empty: create that seed's world directly (same terrain every run).
+
+on:
+  push:
+    branches: ["perf/**"]
+    paths:
+      - "web/**"
+      - "scripts/cdp.py"
+      - "src/**"
+      - "patches/**"
+      - "tools/src/**"
+      - ".github/workflows/perf-mac.yml"
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "Run id whose minecraft-web-client artifact to test (blank = newest build matching this commit's Java sources)"
+        required: false
+
+concurrency:
+  group: perf-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pick-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      run_id: ${{ steps.pick.outputs.run_id }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pick the Java build to measure
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          INPUT_RUN: ${{ github.event.inputs.artifact_run_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_RUN:-}" ]; then
+            echo "run_id=$INPUT_RUN" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Everything that goes into the wasm, its runtime and the asset archive.
+          JAVA_PATHS="src patches tools scripts/build.sh scripts/patch_teavm_wasm_runtime.py scripts/pack_resources.py scripts/fetch_minecraft.py scripts/fetch_deps.py"
+          deadline=$(( $(date +%s) + 85 * 60 ))
+          while :; do
+            runs=$(gh api "repos/$REPO/actions/workflows/verify-client-browser.yml/runs?per_page=40" \
+              --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.status)"')
+            chosen=""
+            pending=""
+            while read -r id sha status; do
+              [ -n "$id" ] || continue
+              git cat-file -e "${sha}^{commit}" 2>/dev/null || continue
+              git diff --quiet "$sha" HEAD -- $JAVA_PATHS || continue
+              n=$(gh api "repos/$REPO/actions/runs/$id/artifacts" \
+                --jq '[.artifacts[] | select(.name == "minecraft-web-client" and (.expired | not))] | length')
+              if [ "$n" -gt 0 ]; then chosen=$id; break; fi
+              if [ "$status" != "completed" ]; then pending=$id; fi
+            done <<< "$runs"
+            if [ -n "$chosen" ]; then
+              echo "Using the minecraft-web-client artifact from run $chosen"
+              echo "run_id=$chosen" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ -z "$pending" ]; then
+              echo "No build of this commit's Java sources exists yet; push to run 'Verify real Minecraft client in browser' first."
+              exit 1
+            fi
+            if [ "$(date +%s)" -gt "$deadline" ]; then
+              echo "Timed out waiting for run $pending to upload its build."
+              exit 1
+            fi
+            echo "Waiting for run $pending to upload minecraft-web-client..."
+            sleep 60
+          done
+
+  mac:
+    needs: pick-build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Fixed seed (a lilac forest: dense cutout vegetation) so branches are
+          # compared on the same terrain.
+          - name: macbook2018-seed
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: "1"
+            throttle: "2"
+            extra: ""
+          - name: betterpc-seed
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: "2"
+            throttle: "1"
+            extra: ""
+          # Metal correctness: default baseVertex handling (folded on Apple GPUs)
+          # with every terrain draw checked against its upload.
+          - name: metal-check-seed
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: "1"
+            throttle: "1"
+            extra: "&gpucheck=1"
+    name: ${{ matrix.name }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ needs.pick-build.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Stage the site
+        run: |
+          set -euo pipefail
+          mkdir -p build/web
+          cp -R web/. build/web/
+          cp artifact/* build/web/
+          ls -la build/web/minecraft-java-edition-v26.3*
+
+      - name: Machine
+        run: |
+          if [ "$(uname)" = "Darwin" ]; then
+            sysctl -n machdep.cpu.brand_string || true
+            sysctl -n hw.ncpu || true
+            echo "RAM bytes: $(sysctl -n hw.memsize || true)"
+          else
+            nproc; free -m | head -2
+          fi
+
+      - name: Measure ${{ matrix.name }}
+        env:
+          MW_PERF_DIAG: "1"
+          WORLD: ${{ matrix.world }}
+          TIER: ${{ matrix.tier }}
+          THROTTLE: ${{ matrix.throttle }}
+          EXTRA: ${{ matrix.extra }}
+          SEED: ${{ matrix.seed }}
+          USE_GPU: ${{ matrix.gpu }}
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID" EXIT
+          for i in $(seq 1 30); do
+            curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break
+            sleep 1
+          done
+          curl -fsSI "http://127.0.0.1:8766/minecraft-java-edition-v26.3.wasm" | head -5
+          TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 5000; })(document.getElementById('mc-brain').contentWindow)"
+          if [ "$WORLD" = "flat" ]; then
+            CREATE="click=Singleplayer@TitleScreen;click=World@CreateWorldScreen;cycle=World Type|Superflat;click=Create New World@CreateWorldScreen"
+          else
+            CREATE="click=Singleplayer@TitleScreen;click=Create New World@CreateWorldScreen"
+          fi
+          ACTIONS="${TITLE_READY};shot=build/title_screen.png;${CREATE}"
+          if [ -n "${SEED:-}" ]; then
+            # Fixed-seed world: the page asks Java to create it as soon as the
+            # title screen is idle, so there is nothing to click.
+            EXTRA="${EXTRA}&seed=${SEED}&name=CI${SEED}&type=normal&mode=survival"
+            ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
+          fi
+          GPU_FLAG=""
+          if [ "$USE_GPU" = "1" ]; then GPU_FLAG="--gpu"; fi
+          if [ "$(uname)" != "Darwin" ]; then export CHROME=/usr/bin/google-chrome; fi
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0&tier=${TIER}${EXTRA}" \
+            $GPU_FLAG \
+            --emulate-focus \
+            --cpu-throttle "$THROTTLE" \
+            --window-size 1440,900 \
+            --timeout 2400 \
+            --soak-seconds 90 \
+            --walk-seconds 45 \
+            --soak-screenshot build/soak.png \
+            --cpu-profile build/profile.json \
+            --cpu-profile-seconds 20 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "${ACTIONS}" \
+            --actions-timeout 1500 \
+            --screenshot build/world.png \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --assert-js "window.__mc && window.__mc.javaStage === 'world-level-and-player-ready'" \
+            2>&1 | tee build/cdp.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.name }}"
+            echo '```'
+            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ )|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -400 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

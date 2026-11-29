@@ -1,0 +1,167 @@
+name: Deploy verified client to Hugging Face
+
+# Publishes the exact WebAssembly artifact produced by the browser verification
+# workflow. The HF write token stays in repository secrets and is never printed,
+# checked in, or passed through this workflow's inputs.
+on:
+  # Manual only. The repository HF_TOKEN secret was stale on 2026-11-25 and
+  # must be rotated to a token with write access before dispatching this.
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Verify real Minecraft client in browser run id
+        required: true
+        default: "45597544527"
+      hf_repo:
+        description: Hugging Face Space repo id
+        required: true
+        default: "matthewcodergamer/minecraft-browser"
+      hf_path:
+        description: Destination folder inside the Space (empty = repo root)
+        required: false
+        default: ""
+      wasm_repo:
+        description: Model repository that streams the 112 MB WebAssembly module
+        required: false
+        default: "matthewcodergamer/minecraft-web-client"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RUN_ID: ${{ github.event.inputs.run_id || '45597544527' }}
+      HF_REPO: ${{ github.event.inputs.hf_repo || 'matthewcodergamer/minecraft-browser' }}
+      HF_PATH: ${{ github.event.inputs.hf_path || '' }}
+      HF_WASM_REPO: ${{ github.event.inputs.wasm_repo || 'matthewcodergamer/minecraft-web-client' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the Hugging Face client
+        run: python3 -m pip install --upgrade huggingface_hub
+
+      - name: Download the verified WebAssembly build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf build/ci
+          gh run download "$RUN_ID" \
+            --repo "${{ github.repository }}" \
+            --name minecraft-web-client \
+            --dir build/ci
+          test -s build/ci/minecraft-java-edition-v26.3.wasm
+          test -s build/ci/minecraft-java-edition-v26.3.wasm-runtime.js
+          test -s build/ci/minecraft-java-edition-v26.3-assets.bin
+          ls -lh build/ci
+
+      - name: Stage production names
+        run: |
+          set -euo pipefail
+          rm -rf deploy
+          mkdir -p deploy/wasm deploy/resources deploy/parts
+          cp build/ci/minecraft-java-edition-v26.3.wasm deploy/wasm/
+          cp build/ci/minecraft-java-edition-v26.3.wasm-runtime.js deploy/wasm/
+          cp build/ci/minecraft-java-edition-v26.3-assets.bin deploy/resources/
+
+      - name: Strip debug names from the streaming module
+        run: |
+          set -euo pipefail
+          # TeaVM's name section lists every Java method. It is ~46% of the
+          # module (about 51 MB here) and is only used for crash stacks and CPU
+          # profiles. Chrome never executes it, so publish the stripped module
+          # and cut the download in half. Profiles still come from the
+          # unstripped CI artifact.
+          python3 scripts/strip_wasm_names.py \
+            deploy/wasm/minecraft-java-edition-v26.3.wasm \
+            deploy/wasm/minecraft-java-edition-v26.3.wasm
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("deploy/wasm/minecraft-java-edition-v26.3.wasm")
+          head = path.read_bytes()[:8]
+          assert head == b"\x00asm\x01\x00\x00\x00", "stripped module is not wasm"
+          assert path.stat().st_size < 80 * 1024 * 1024, "name section was not stripped"
+          print(f"production module: {path.stat().st_size:,} bytes")
+          PY
+
+      - name: Publish the streaming WebAssembly module
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_file(
+              path_or_fileobj="deploy/wasm/minecraft-java-edition-v26.3.wasm",
+              path_in_repo="minecraft-java-edition-v26.3.wasm",
+              repo_id=os.environ["HF_WASM_REPO"],
+              repo_type="model",
+              commit_message="wasm: publish verified browser client",
+          )
+          print("published WebAssembly to", os.environ["HF_WASM_REPO"])
+          PY
+          # The Space shell streams the module from the model repository.
+          # Keeping a second 112 MB copy on the Space only burns storage quota.
+          # The small TeaVM runtime JS still belongs on the Space, so remove
+          # only the module and let upload_hf.py publish the runtime.
+          rm -f deploy/wasm/minecraft-java-edition-v26.3.wasm
+
+      - name: Fetch the complete live asset archive
+        run: |
+          set -euo pipefail
+          # The CI pack is intentionally jar-only and skips external sounds and
+          # languages. Keep the complete archive already served by the Space so
+          # tutorial toasts, achievements, fonts, and sound metadata stay intact.
+          curl -fL --retry 5 --retry-delay 3 \
+            https://matthewcodergamer-minecraft-browser.static.hf.space/minecraft-java-edition-v26.3-assets.bin \
+            -o deploy/resources/minecraft-java-edition-v26.3-assets.bin
+          python3 - <<'PY'
+          import json, struct
+          from pathlib import Path
+          path = Path("deploy/resources/minecraft-java-edition-v26.3-assets.bin")
+          with path.open("rb") as archive:
+              assert archive.read(4) == b"MCRS", "bad archive magic"
+              length = struct.unpack("<I", archive.read(4))[0]
+              index = json.loads(archive.read(length))
+          for key in (
+              "assets/minecraft/textures/gui/sprites/toast/tutorial.png",
+              "assets/minecraft/textures/gui/sprites/toast/advancement.png",
+              "assets/minecraft/sounds.json",
+          ):
+              assert key in index, f"missing {key}"
+          print(f"asset archive: {path.stat().st_size:,} bytes, {len(index):,} entries")
+          PY
+
+      - name: Restore the real title-screen panoramas
+        run: |
+          set -euo pipefail
+          # The live archive preserves sounds/languages/toasts, but the 26.3 jar
+          # stores 1x1 grey placeholders for the six panorama faces. Replace
+          # only those entries with the committed 1024x1024 PNGs.
+          python3 scripts/patch_panorama.py \
+            deploy/resources/minecraft-java-edition-v26.3-assets.bin \
+            web/ui/panorama
+
+      - name: Publish to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO_TYPE: space
+          # The runner has software WebGPU, but leave the live visual check to
+          # the deployment host. The upload itself is the authoritative step.
+          HF_SKIP_LIVE_VERIFY: "1"
+        run: |
+          set -euo pipefail
+          python3 scripts/upload_hf.py deploy/parts "$HF_REPO" "$HF_PATH"

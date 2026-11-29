@@ -5,11 +5,34 @@
 #   BODY / BODY_STATIC  replace a method body with a call to the target
 # Every rule must preserve the original method's documented behaviour (see docs/MIGRATION_MATRIX.md).
 
+# --- JS backend: EventQueue.interrupt has no JavaScript implementation ----------------------
+# TeaVM's classlib (TArrayBlockingQueue, TReferenceQueue) still references EventQueue.offer
+# in platform-guarded branches. The JS backend keeps those branches in its dependency graph
+# even though PlatformDetector.isLowLevel()/isWebAssemblyGC() are false at run time, so the
+# empty-queue path reaches the C/Wasm-only native interrupt(). There is no native fiber to
+# wake on the JavaScript event loop; Platform.postpone/Platform.schedule own scheduling there.
+# Wasm GC uses EventQueue.offerWasmGC and never reaches this method, so the no-op is safe for
+# both targets. This is a build-only fix: no client/game logic changes.
+BODY_STATIC org.teavm.runtime.EventQueue interrupt()V -> mcport.rt.patch.LibraryPatches noop
+
+# --- Browser resource-pack ZIP loading ------------------------------------------------------
+# FolderPackDetector is private; BODY_OBJECT erases only the helper receiver type, not the
+# actual runtime receiver. ZIP bytes are read through NIO and served from memory.
+BODY_OBJECT net.minecraft.server.packs.repository.FolderRepositorySource$FolderPackDetector createZipPack(Ljava/nio/file/Path;)Lnet/minecraft/server/packs/repository/Pack$ResourcesSupplier; -> mcport.rt.patch.BrowserZipPackResources create
+
+# Route provider stream reads through newByteChannel directly. This avoids TeaVM's inherited
+# FileSystemProvider.newInputStream dispatch while retaining LinkFSProvider delegation.
+REDIRECT java.nio.file.spi.FileSystemProvider newInputStream(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/InputStream; -> mcport.rt.fs.BrowserFileStreams newInputStream
+REDIRECT_STATIC java.nio.file.Files newByteChannel(Ljava/nio/file/Path;Ljava/util/Set;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/channels/SeekableByteChannel; -> mcport.rt.fs.BrowserFileStreams newByteChannel
+
 # --- JDK methods missing from TeaVM's class library ---------------------------------------
 # --- file system / assets ---------------------------------------------------------------
 # The browser has no launcher asset store; read the index from the client jar archive and
 # map logical names onto assets/<name> entries the host page already loaded.
 REDIRECT_STATIC net.minecraft.client.resources.IndexedAssetSource createIndexFs(Ljava/nio/file/Path;Ljava/lang/String;)Ljava/nio/file/Path; -> mcport.rt.patch.AssetIndexPatches createIndexFs
+# TeaVM's Files.find concatenates a null stream for directories and crashes when a pack
+# directory is listed; walk the tree directly instead (LinkFS-safe in Wasm GC).
+BODY_STATIC net.minecraft.server.packs.PathPackResources listPath(Ljava/lang/String;Ljava/nio/file/Path;Ljava/util/List;Lnet/minecraft/server/packs/PackResources$ResourceOutput;)V -> mcport.rt.patch.PathPackPatches listPath
 
 REDIRECT_STATIC java.lang.Character toString(I)Ljava/lang/String; -> mcport.rt.jdk.JdkExt characterToString
 REDIRECT_STATIC java.lang.Character codePointOf(Ljava/lang/String;)I -> mcport.rt.jdk.JdkExt characterCodePointOf
@@ -20,6 +43,9 @@ REDIRECT_STATIC java.lang.Math fma(FFF)F -> mcport.rt.jdk.JdkExt fma
 REDIRECT_STATIC java.lang.Math fma(DDD)D -> mcport.rt.jdk.JdkExt fma
 REDIRECT_STATIC java.util.Date from(Ljava/time/Instant;)Ljava/util/Date; -> mcport.rt.jdk.JdkExt dateFrom
 REDIRECT java.util.Date toInstant()Ljava/time/Instant; -> mcport.rt.jdk.JdkExt dateToInstant
+REDIRECT java.util.concurrent.TimeUnit convert(Ljava/time/Duration;)J -> mcport.rt.jdk.JdkExt timeUnitConvert
+REDIRECT_STATIC java.lang.Thread onSpinWait()V -> mcport.rt.jdk.JdkExt threadOnSpinWait
+REDIRECT java.nio.ByteBuffer slice(II)Ljava/nio/ByteBuffer; -> mcport.rt.jdk.JdkExt byteBufferSlice
 REDIRECT_STATIC java.util.stream.StreamSupport intStream(Ljava/util/Spliterator$OfInt;Z)Ljava/util/stream/IntStream; -> mcport.rt.jdk.JdkExt intStream
 REDIRECT_STATIC java.util.stream.StreamSupport longStream(Ljava/util/Spliterator$OfLong;Z)Ljava/util/stream/LongStream; -> mcport.rt.jdk.JdkExt longStream
 REDIRECT java.lang.Runtime maxMemory()J -> mcport.rt.jdk.JdkExt runtimeMaxMemory
@@ -29,6 +55,10 @@ REDIRECT java.lang.Class getGenericSuperclass()Ljava/lang/reflect/Type; -> mcpor
 BODY_STATIC org.joml.MemUtil createInstance()Lorg/joml/MemUtil; -> org.joml.BrowserMemUtil createInstance
 
 # --- net.minecraft.SystemReport: JMX/OSHI system probing -> browser equivalents ------------
+BODY_STATIC net.minecraft.client.Minecraft fillSystemReport(Lnet/minecraft/SystemReport;Lnet/minecraft/client/Minecraft;Lnet/minecraft/client/resources/language/LanguageManager;Ljava/lang/String;Lnet/minecraft/client/Options;)Lnet/minecraft/SystemReport; -> mcport.rt.SystemReportBrowser fillMinecraft
+BODY_STATIC net.minecraft.client.Minecraft lambda$fillUptime$0()Ljava/lang/String; -> mcport.rt.SystemReportBrowser uptime
+BODY net.minecraft.client.Minecraft fillUptime(Lnet/minecraft/CrashReportCategory;)V -> mcport.rt.SystemReportBrowser fillUptimeSafe
+BODY_STATIC net.minecraft.client.Minecraft saveReportAndShutdownSoundManager(Lnet/minecraft/client/Minecraft;Ljava/io/File;Lnet/minecraft/CrashReport;I)I -> mcport.rt.CrashReportBrowser saveReportAndShutdownSoundManager
 BODY_STATIC net.minecraft.SystemReport lambda$new$3()Ljava/lang/Object; -> mcport.rt.SystemReportBrowser heap
 BODY_STATIC net.minecraft.SystemReport lambda$new$4()Ljava/lang/Object; -> mcport.rt.SystemReportBrowser nonHeap
 BODY net.minecraft.SystemReport lambda$new$6()V -> mcport.rt.SystemReportBrowser hardware
@@ -36,6 +66,19 @@ BODY net.minecraft.SystemReport lambda$new$7()V -> mcport.rt.SystemReportBrowser
 BODY_STATIC net.minecraft.SystemReport printJvmFlags(Ljava/util/function/Predicate;)Ljava/lang/String; -> mcport.rt.SystemReportBrowser jvmFlags
 REDIRECT java.lang.Class getGenericInterfaces()[Ljava/lang/reflect/Type; -> mcport.rt.jdk.JdkExt classGetGenericInterfaces
 REDIRECT java.lang.Class isAnonymousClass()Z -> mcport.rt.jdk.JdkExt classIsAnonymousClass
+
+# --- Browser debug memory tracking: native reflection metadata is not available in TeaVM --------
+# Memory untracking is diagnostic-only; disable its reflective static bootstrap in the browser.
+BODY_STATIC com.mojang.blaze3d.platform.DebugMemoryUntracker <clinit>()V -> mcport.rt.patch.LibraryPatches noop
+
+# --- Client tick hot path: cache biome ambient particles per quart cell -----------------------
+# ClientLevel.doAnimateTick samples 1,334 random blocks per tick and asks for AMBIENT_PARTICLES
+# at each one; the default BlockPos overload resolves the biome and evaluates every attribute
+# layer every time (9.2% of sampled main-thread time, plus 4.7% biome palette lookups). The value
+# is constant inside a 4x4x4 biome cell, so cache it for about a second. Every other attribute
+# and reader falls through to the original three-argument method unchanged.
+BODY net.minecraft.world.attribute.EnvironmentAttributeReader getValue(Lnet/minecraft/world/attribute/EnvironmentAttribute;Lnet/minecraft/core/BlockPos;)Ljava/lang/Object; -> mcport.rt.patch.EnvironmentAttributePatches getValue
+BODY net.minecraft.world.attribute.EnvironmentAttributeMap$Entry applyModifier(Ljava/lang/Object;)Ljava/lang/Object; -> mcport.rt.patch.EnvironmentAttributePatches entryApplyModifier
 
 # --- Libraries: take the same fallback paths they use on JVMs without sun.misc.Unsafe ---------
 # Guava catches the failure (Exception|Error) and falls back to AtomicReferenceFieldUpdaterAtomicHelper.
@@ -54,6 +97,16 @@ REDIRECT_STATIC java.lang.ClassLoader getSystemResourceAsStream(Ljava/lang/Strin
 REDIRECT java.lang.Class getResource(Ljava/lang/String;)Ljava/net/URL; -> mcport.rt.ClasspathResources classGetResource
 REDIRECT java.lang.ClassLoader getResource(Ljava/lang/String;)Ljava/net/URL; -> mcport.rt.ClasspathResources loaderGetResource
 REDIRECT java.lang.ClassLoader getResources(Ljava/lang/String;)Ljava/util/Enumeration; -> mcport.rt.ClasspathResources loaderGetResources
+
+# --- TeaVM JSO arrays: use the optional-by-ref converters, which copy on Wasm GC ----------
+# The zero-copy fromJavaArray methods are not supported by Wasm GC. Their copyFromJavaArray
+# counterparts use @JSByRef(optional = true), retaining JS zero-copy where available and
+# allowing Wasm GC to transfer the arrays through its supported copy bridge.
+REDIRECT_STATIC org.teavm.jso.typedarrays.Int8Array fromJavaArray([B)Lorg/teavm/jso/typedarrays/Int8Array; -> org.teavm.jso.typedarrays.Int8Array copyFromJavaArray
+REDIRECT_STATIC org.teavm.jso.typedarrays.Int32Array fromJavaArray([I)Lorg/teavm/jso/typedarrays/Int32Array; -> org.teavm.jso.typedarrays.Int32Array copyFromJavaArray
+REDIRECT_STATIC org.teavm.jso.typedarrays.Uint16Array fromJavaArray([C)Lorg/teavm/jso/typedarrays/Uint16Array; -> org.teavm.jso.typedarrays.Uint16Array copyFromJavaArray
+REDIRECT_STATIC org.teavm.jso.typedarrays.Float32Array fromJavaArray([F)Lorg/teavm/jso/typedarrays/Float32Array; -> org.teavm.jso.typedarrays.Float32Array copyFromJavaArray
+REDIRECT_STATIC org.teavm.jso.typedarrays.BigInt64Array fromJavaArray([J)Lorg/teavm/jso/typedarrays/BigInt64Array; -> org.teavm.jso.typedarrays.BigInt64Array copyFromJavaArray
 
 # --- LWJGL platform layer -> browser (mcport.lwjgl): emulated native heap + JS natives table ----------
 BODY_STATIC org.lwjgl.system.MemoryUtil createBackend()Lorg/lwjgl/system/MemoryBackend; -> mcport.lwjgl.BrowserMemoryBackend create
@@ -126,6 +179,13 @@ REDIRECT java.nio.file.Path resolve(Ljava/lang/String;[Ljava/lang/String;)Ljava/
 REDIRECT_STATIC com.mojang.authlib.services.MinecraftServicesDiscoveryService create(Ljava/net/Proxy;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService; -> mcport.rt.patch.AuthPatches createOffline
 REDIRECT_STATIC com.mojang.authlib.services.MinecraftServicesDiscoveryService create(Ljava/net/Proxy;Z)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService; -> mcport.rt.patch.AuthPatches createOffline
 REDIRECT_STATIC com.mojang.authlib.services.MinecraftServicesDiscoveryService create(Ljava/net/Proxy;ZLcom/mojang/authlib/Environment;)Lcom/mojang/authlib/services/MinecraftServicesDiscoveryService; -> mcport.rt.patch.AuthPatches createOfflineWithEnv
+# Minecraft.createUserApiService always asks the discovery service for a live user API, whose
+# constructor schedules getAttributes over HTTPS. The browser has no session: hand the client
+# authlib's OFFLINE implementation instead (the same one offlineDeveloperMode uses).
+BODY com.mojang.authlib.services.MinecraftServicesDiscoveryService createUserApiService(Ljava/lang/String;)Lcom/mojang/authlib/minecraft/UserApiService; -> mcport.rt.patch.AuthPatches createOfflineUserApiService
+# And if a live user API is ever constructed anyway, its property fetch returns the offline set
+# instead of throwing AuthenticationUnavailableException on a worker thread.
+BODY com.mojang.authlib.services.MinecraftServicesUserApiService fetchProperties()Lcom/mojang/authlib/minecraft/UserApiService$UserProperties; -> mcport.rt.patch.AuthPatches offlineProperties
 
 # --- Client code that probes the OS / loads native libraries ---------------------------------
 BODY_STATIC com.mojang.blaze3d.platform.NativeLibrariesBootstrap loadLibraries()V -> mcport.rt.patch.ClientPatches loadNativeLibraries
@@ -139,11 +199,22 @@ STUB_CLASS com.mojang.jtracy.Loader
 # Chat-signing keys from servers (X.509): not available; Mojang's code reports CryptException as for a bad key.
 STUB net.minecraft.util.Crypt byteToPublicKey([B)Ljava/security/PublicKey;
 
+# --- FileFixerUpper: browser has neither atomic moves nor hard links -------------------------------
+# These are compile-time BODY replacements: they remove the original Path probing code (the
+# source of the Wasm-GC reference-cast failure) while preserving a fail-closed capability result.
+BODY_STATIC net.minecraft.util.filefix.FileFixerUpper detectFileSystemCapabilities(Ljava/nio/file/Path;)Lnet/minecraft/util/filefix/FileSystemCapabilities; -> mcport.rt.patch.FileFixPatches detectFileSystemCapabilities
+BODY_STATIC net.minecraft.util.filefix.FileFixerUpper supportsAtomicMove(Ljava/nio/file/Path;)Z -> mcport.rt.patch.FileFixPatches supportsAtomicMove
+BODY_STATIC net.minecraft.util.filefix.FileFixerUpper supportsHardLinks(Ljava/nio/file/Path;)Z -> mcport.rt.patch.FileFixPatches supportsHardLinks
+
 # --- Graphics: renderpearl backends for the browser (WebGPU preferred) -----------------------------
 # ClientBootstrap references VulkanFeatureSets only to run its empty bootstrap(); touching the class
 # initializes large Vk* feature structs that cannot reflect on TeaVM. The browser never uses Vulkan.
 REDIRECT_STATIC com.mojang.renderpearl.backend.vulkan.VulkanFeatureSets bootstrap()V -> mcport.rt.patch.ClientPatches noop
 BODY net.minecraft.client.PreferredGraphicsApi getBackendsToTry()[Lcom/mojang/renderpearl/api/device/GpuBackend; -> mcport.gpu.GraphicsPatches backendsToTry
+# Minecraft.<init> probes Vulkan when the preferred API is DEFAULT (the default) before it tries
+# the backends above. A browser has no Vulkan loader, and renderpearl's probe loads the loader and
+# instantiates @NativeType feature structs, which TeaVM cannot run: answer "unavailable" instead.
+BODY_STATIC com.mojang.renderpearl.backend.vulkan.VulkanBackend checkBackendAvailable()Lcom/mojang/renderpearl/api/device/BackendCreationException; -> mcport.gpu.GraphicsPatches vulkanUnavailable
 # JOML's Unsafe-based implementations are never selected (createInstance is patched above); fast dependency
 # analysis still reaches them.
 STUB_CLASS org.joml.MemUtil$MemUtilUnsafe
@@ -154,12 +225,265 @@ BODY_STATIC org.lwjgl.stb.STBImage nstbi_load_from_memory(JIJJJI)J -> mcport.lwj
 BODY_STATIC org.lwjgl.stb.STBImage nstbi_failure_reason()J -> mcport.lwjgl.StbNatives failureReason
 BODY_STATIC org.lwjgl.stb.STBImage nstbi_image_free(J)V -> mcport.lwjgl.StbNatives imageFree
 BODY_STATIC org.lwjgl.stb.STBImageResize nstbir_resize_uint8_linear(JIIIJIIII)J -> mcport.lwjgl.StbNatives resizeLinear
+BODY_STATIC org.lwjgl.stb.STBImageWrite nstbi_write_png_compression_level()J -> mcport.lwjgl.StbNatives pngCompressionLevel
+BODY_STATIC org.lwjgl.stb.STBImageWrite nstbi_write_force_png_filter()J -> mcport.lwjgl.StbNatives pngForceFilter
+BODY_STATIC org.lwjgl.stb.STBImageWrite nstbi_zlib_compress()J -> mcport.lwjgl.StbNatives zlibCompress
+BODY_STATIC org.lwjgl.stb.STBImageWrite nstbi_write_tga_with_rle()J -> mcport.lwjgl.StbNatives tgaWithRle
 BODY_STATIC org.lwjgl.stb.STBImageWrite nstbi_write_png_to_func(JJIIIJI)I -> mcport.lwjgl.StbNatives writePng
 ZERO_NATIVES org.lwjgl.stb.LibSTB
 # libffi: callback descriptors only (the browser bridge needs no CIFs); Vulkan memory allocator and Tracy are
-# never loaded in the browser.
+# never loaded in the browser. LibFFI.<clinit> wraps the ffi_type_* natives in FFIType objects, but those
+# natives return 0 here, and FFIType(0) is a checked null pointer. The callback path (LwjglPatches.upcallCreate
+# + apiCreateCIF) ignores the CIF and FFI types entirely, so leave the type table empty instead of building it.
 ZERO_NATIVES org.lwjgl.system.libffi.LibFFI
+BODY_STATIC org.lwjgl.system.libffi.LibFFI <clinit>()V -> mcport.lwjgl.LwjglPatches noop
 ZERO_NATIVES org.lwjgl.util.vma.Vma
 ZERO_NATIVES org.lwjgl.util.vma.LibVma
 ZERO_NATIVES com.mojang.jtracy.TracyBindings
 ZERO_NATIVES org.lwjgl.system.jni.JNINativeInterface
+
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getShortBE(Ljava/nio/ByteBuffer;I)S -> mcport.rt.patch.NettyVarHandlePatches getShortBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setShortBE(Ljava/nio/ByteBuffer;II)V -> mcport.rt.patch.NettyVarHandlePatches setShortBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getShortLE(Ljava/nio/ByteBuffer;I)S -> mcport.rt.patch.NettyVarHandlePatches getShortLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setShortLE(Ljava/nio/ByteBuffer;II)V -> mcport.rt.patch.NettyVarHandlePatches setShortLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getShortBE([BI)S -> mcport.rt.patch.NettyVarHandlePatches getShortBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setShortBE([BII)V -> mcport.rt.patch.NettyVarHandlePatches setShortBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getShortLE([BI)S -> mcport.rt.patch.NettyVarHandlePatches getShortLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setShortLE([BII)V -> mcport.rt.patch.NettyVarHandlePatches setShortLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getIntBE(Ljava/nio/ByteBuffer;I)I -> mcport.rt.patch.NettyVarHandlePatches getIntBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setIntBE(Ljava/nio/ByteBuffer;II)V -> mcport.rt.patch.NettyVarHandlePatches setIntBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getIntLE(Ljava/nio/ByteBuffer;I)I -> mcport.rt.patch.NettyVarHandlePatches getIntLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setIntLE(Ljava/nio/ByteBuffer;II)V -> mcport.rt.patch.NettyVarHandlePatches setIntLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getIntBE([BI)I -> mcport.rt.patch.NettyVarHandlePatches getIntBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setIntBE([BII)V -> mcport.rt.patch.NettyVarHandlePatches setIntBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getIntLE([BI)I -> mcport.rt.patch.NettyVarHandlePatches getIntLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setIntLE([BII)V -> mcport.rt.patch.NettyVarHandlePatches setIntLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getLongBE(Ljava/nio/ByteBuffer;I)J -> mcport.rt.patch.NettyVarHandlePatches getLongBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setLongBE(Ljava/nio/ByteBuffer;IJ)V -> mcport.rt.patch.NettyVarHandlePatches setLongBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getLongLE(Ljava/nio/ByteBuffer;I)J -> mcport.rt.patch.NettyVarHandlePatches getLongLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setLongLE(Ljava/nio/ByteBuffer;IJ)V -> mcport.rt.patch.NettyVarHandlePatches setLongLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getLongBE([BI)J -> mcport.rt.patch.NettyVarHandlePatches getLongBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setLongBE([BIJ)V -> mcport.rt.patch.NettyVarHandlePatches setLongBE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess getLongLE([BI)J -> mcport.rt.patch.NettyVarHandlePatches getLongLE
+BODY_STATIC io.netty.buffer.VarHandleByteBufferAccess setLongLE([BIJ)V -> mcport.rt.patch.NettyVarHandlePatches setLongLE
+
+# --- Java Locale methods absent from TeaVM 0.16 --------------------------------------------
+REDIRECT java.util.Locale getExtensionKeys()Ljava/util/Set; -> mcport.rt.patch.LocalePatches getExtensionKeys
+REDIRECT java.util.Locale getISO3Country()Ljava/lang/String; -> mcport.rt.patch.LocalePatches getISO3Country
+
+# --- Java 25 Reader convenience method absent from TeaVM 0.16 ----------------------------
+REDIRECT java.io.Reader readAllAsString()Ljava/lang/String; -> mcport.rt.patch.ReaderPatches readAllAsString
+REDIRECT java.io.Reader transferTo(Ljava/io/Writer;)J -> mcport.rt.patch.ReaderPatches transferTo
+REDIRECT java.io.BufferedReader transferTo(Ljava/io/Writer;)J -> mcport.rt.patch.ReaderPatches transferTo
+
+REDIRECT java.util.zip.Inflater setInput(Ljava/nio/ByteBuffer;)V -> mcport.rt.patch.InflaterPatches setInput
+REDIRECT java.util.zip.Inflater inflate(Ljava/nio/ByteBuffer;)I -> mcport.rt.patch.InflaterPatches inflate
+BODY_OBJECT java.util.zip.GZIPOutputStream flush()V -> mcport.rt.patch.ZlibPatches gzipFlush
+
+BODY_STATIC io.netty.util.internal.PlatformDependent0 equals([BI[BII)Z -> mcport.rt.patch.NettyUnsafePatches equals
+BODY_STATIC io.netty.util.internal.PlatformDependent0 hashCodeAscii([BII)I -> mcport.rt.patch.NettyUnsafePatches hashCodeAscii
+BODY_STATIC io.netty.util.internal.PlatformDependent0 getShort([BI)S -> mcport.rt.patch.NettyUnsafePatches getShort
+BODY_STATIC io.netty.util.internal.PlatformDependent0 putShort([BIS)V -> mcport.rt.patch.NettyUnsafePatches putShort
+BODY_STATIC io.netty.util.internal.PlatformDependent0 getShort(J)S -> mcport.rt.patch.NettyUnsafePatches getShort
+BODY_STATIC io.netty.util.internal.PlatformDependent0 putShort(JS)V -> mcport.rt.patch.NettyUnsafePatches putShort
+
+# --- Netty raw native-memory operations -> the browser's bounds-checked ArrayBuffer heap --------
+BODY_STATIC io.netty.util.internal.PlatformDependent0 copyMemory(JJJ)V -> mcport.rt.patch.NettyBrowserPatches copyMemory
+BODY_STATIC io.netty.util.internal.PlatformDependent0 copyMemoryWithSafePointPolling(JJJ)V -> mcport.rt.patch.NettyBrowserPatches copyMemoryWithSafePointPolling
+BODY_STATIC io.netty.util.internal.PlatformDependent0 allocateDirectNoCleaner(I)Ljava/nio/ByteBuffer; -> mcport.rt.patch.NettyBrowserPatches allocateDirectNoCleaner
+BODY_STATIC io.netty.util.internal.PlatformDependent0 reallocateDirectNoCleaner(Ljava/nio/ByteBuffer;I)Ljava/nio/ByteBuffer; -> mcport.rt.patch.NettyBrowserPatches reallocateDirectNoCleaner
+BODY_STATIC io.netty.util.internal.PlatformDependent0 alignSlice(Ljava/nio/ByteBuffer;I)Ljava/nio/ByteBuffer; -> mcport.rt.patch.NettyBrowserPatches alignSlice
+BODY_STATIC io.netty.util.internal.PlatformDependent0 offsetSlice(Ljava/nio/ByteBuffer;II)Ljava/nio/ByteBuffer; -> mcport.rt.patch.NettyBrowserPatches offsetSlice
+BODY_STATIC io.netty.util.internal.PlatformDependent0 absolutePut(Ljava/nio/ByteBuffer;ILjava/nio/ByteBuffer;II)Ljava/nio/ByteBuffer; -> mcport.rt.patch.NettyBrowserPatches absolutePut
+BODY_STATIC io.netty.util.internal.PlatformDependent0 absolutePut(Ljava/nio/ByteBuffer;I[BII)Ljava/nio/ByteBuffer; -> mcport.rt.patch.NettyBrowserPatches absolutePut
+BODY_STATIC io.netty.util.internal.PlatformDependent0 allocateUninitializedArray(I)[B -> mcport.rt.patch.NettyBrowserPatches allocateUninitializedArray
+
+# Netty validates leak-detector exclusion names with Class.getDeclaredMethods(), which TeaVM
+# does not populate for library classes. Its throw leaves ByteBufAllocator permanently broken,
+# so LocalServerChannel construction fails at the integrated-server memory-channel bind.
+BODY_STATIC io.netty.util.ResourceLeakDetector addExclusions(Ljava/lang/Class;[Ljava/lang/String;)V -> mcport.rt.patch.NettyBrowserPatches addExclusions
+
+# TeaVM's Object.wait() strands a fiber when another fiber completes the monitor. Netty's
+# promise waits use it, and Minecraft blocks the render thread on bind()/connect() of the
+# integrated server's local channel, so poll isDone() with Thread.sleep instead.
+BODY io.netty.util.concurrent.DefaultPromise await()Lio/netty/util/concurrent/Promise; -> mcport.rt.patch.NettyPromisePatches await
+BODY io.netty.util.concurrent.DefaultPromise awaitUninterruptibly()Lio/netty/util/concurrent/Promise; -> mcport.rt.patch.NettyPromisePatches awaitUninterruptibly
+BODY io.netty.util.concurrent.DefaultPromise await(JLjava/util/concurrent/TimeUnit;)Z -> mcport.rt.patch.NettyPromisePatches await
+BODY io.netty.util.concurrent.DefaultPromise awaitUninterruptibly(JLjava/util/concurrent/TimeUnit;)Z -> mcport.rt.patch.NettyPromisePatches awaitUninterruptibly
+BODY io.netty.util.concurrent.DefaultPromise awaitUninterruptibly(J)Z -> mcport.rt.patch.NettyPromisePatches awaitUninterruptibly
+
+# The corresponding methods above are real browser implementations, so advertise them as available.
+BODY_STATIC io.netty.util.internal.PlatformDependent0 hasDirectBufferNoCleanerConstructor()Z -> mcport.rt.patch.NettyBrowserPatches available
+BODY_STATIC io.netty.util.internal.PlatformDependent0 hasAlignSliceMethod()Z -> mcport.rt.patch.NettyBrowserPatches available
+BODY_STATIC io.netty.util.internal.PlatformDependent0 hasOffsetSliceMethod()Z -> mcport.rt.patch.NettyBrowserPatches available
+BODY_STATIC io.netty.util.internal.PlatformDependent0 hasAbsolutePutBufferMethod()Z -> mcport.rt.patch.NettyBrowserPatches available
+BODY_STATIC io.netty.util.internal.PlatformDependent0 hasAbsolutePutArrayMethod()Z -> mcport.rt.patch.NettyBrowserPatches available
+BODY_STATIC io.netty.util.internal.PlatformDependent0 hasAllocateArrayMethod()Z -> mcport.rt.patch.NettyBrowserPatches available
+
+# --- Netty network initialization: browser has no host NetworkInterface enumeration --------
+# Preserve usable loopback address constants without probing host adapters or enumerations.
+BODY_STATIC io.netty.util.NetUtilInitializations networkInterfaces()Ljava/util/Collection; -> io.netty.util.NetUtilInitializationsBrowser networkInterfaces
+BODY_STATIC io.netty.util.NetUtilInitializations createLocalhost4()Ljava/net/Inet4Address; -> io.netty.util.NetUtilInitializationsBrowser createLocalhost4
+BODY_STATIC io.netty.util.NetUtilInitializations createLocalhost6()Ljava/net/Inet6Address; -> io.netty.util.NetUtilInitializationsBrowser createLocalhost6
+BODY_STATIC io.netty.util.NetUtilInitializations determineLoopback(Ljava/util/Collection;Ljava/net/Inet4Address;Ljava/net/Inet6Address;)Lio/netty/util/NetUtilInitializations$NetworkIfaceAndInetAddress; -> io.netty.util.NetUtilInitializationsBrowser determineLoopback
+
+# --- Startup stage tracing (diagnostics only) -----------------------------------------------
+# TRACE rules insert mcport.rt.patch.Trace.mark(id) at method entry. Each call prints
+# "[JAVA_TRACE] port-stage-<id>" in the browser console/window.__mc, so a crash or hang between
+# two vanilla log lines can be attributed to exactly one client stage. They change no game state.
+# The ids are stable: keep the number when editing, append new stages at the end.
+TRACE 100 net.minecraft.client.Minecraft <init>(Lnet/minecraft/client/main/GameConfig;)V
+TRACE 101 com.mojang.blaze3d.systems.RenderSystem getBackendDescription()Ljava/lang/String;
+TRACE 102 com.mojang.blaze3d.systems.RenderSystem initBackendSystem()Lnet/minecraft/util/TimeSource$NanoTimeSource;
+TRACE 103 com.mojang.blaze3d.platform.SdlDebug init()V
+TRACE 104 net.minecraft.util.Util setTimeSource(Lnet/minecraft/util/TimeSource$NanoTimeSource;)V
+TRACE 105 com.mojang.blaze3d.platform.MonitorManager <init>()V
+TRACE 106 com.mojang.blaze3d.platform.Monitor tryCreate(I)Lcom/mojang/blaze3d/platform/Monitor;
+TRACE 107 com.mojang.blaze3d.platform.Monitor queryMonitorName(I)Ljava/lang/String;
+TRACE 108 com.mojang.blaze3d.platform.VideoMode <init>(Lorg/lwjgl/sdl/SDL_DisplayMode;)V
+TRACE 109 net.minecraft.client.PreferredGraphicsApi getBackendsToTry()[Lcom/mojang/renderpearl/api/device/GpuBackend;
+TRACE 110 com.mojang.renderpearl.backend.vulkan.VulkanBackend checkBackendAvailable()Lcom/mojang/renderpearl/api/device/BackendCreationException;
+TRACE 111 net.minecraft.client.Minecraft createTitle()Ljava/lang/String;
+TRACE 112 mcport.gpu.webgpu.WebGpuBackend loadLibrary()V
+TRACE 113 mcport.gpu.webgpu.WebGpuBackend createDevice(Lcom/mojang/renderpearl/api/device/GpuDebugOptions;)Lcom/mojang/renderpearl/api/device/GpuDevice;
+TRACE 114 mcport.gpu.webgpu.WebGpuDevice <init>()V
+TRACE 115 com.mojang.renderpearl.frontend.FrontendGpuDevice <init>(Lcom/mojang/renderpearl/backend/api/GpuDeviceBackend;)V
+TRACE 116 com.mojang.blaze3d.systems.RenderSystem initRenderer(Lcom/mojang/renderpearl/api/device/GpuDevice;)V
+TRACE 117 net.minecraft.client.Minecraft run()V
+TRACE 118 org.lwjgl.system.MemoryStack stackPush()Lorg/lwjgl/system/MemoryStack;
+TRACE 119 net.minecraft.client.gui.screens.TitleScreen <init>()V
+TRACE 120 net.minecraft.client.gui.screens.TitleScreen init()V
+# Reload apply sequence. If the client stops between two of these, the id names the exact
+# listener that never applied (or whose apply never returned) instead of the whole reload.
+TRACE 121 net.minecraft.client.Minecraft onResourceLoadFinished(Lnet/minecraft/client/GameLoadCookie;)V
+TRACE 122 net.minecraft.client.Minecraft onGameLoadFinished(Lnet/minecraft/client/GameLoadCookie;)V
+TRACE 123 net.minecraft.client.gui.Gui buildInitialScreens(Lnet/minecraft/client/GameLoadCookie;)Ljava/lang/Runnable;
+TRACE 124 net.minecraft.client.gui.font.FontManager apply(Lnet/minecraft/client/gui/font/FontManager$Preparation;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 125 net.minecraft.client.resources.GrassColorReloadListener apply([ILnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 126 net.minecraft.client.resources.FoliageColorReloadListener apply([ILnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 127 net.minecraft.client.resources.DryFoliageColorReloadListener apply([ILnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 128 net.minecraft.client.resources.model.ModelManager apply(Lnet/minecraft/client/resources/model/ModelManager$ReloadState;)V
+TRACE 129 net.minecraft.client.resources.model.EquipmentAssetManager apply(Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 130 net.minecraft.client.resources.palette.PalettedTextureManager lambda$reload$0(Ljava/util/Map;)V
+TRACE 131 net.minecraft.client.particle.ParticleResources lambda$reload$4(Ljava/util/concurrent/CompletableFuture;Ljava/util/concurrent/CompletableFuture;Ljava/lang/Void;)V
+TRACE 132 net.minecraft.client.renderer.GameRenderer onResourceManagerReload(Lnet/minecraft/server/packs/resources/ResourceManager;)V
+TRACE 133 net.minecraft.client.renderer.extract.LevelExtractor onResourceManagerReload(Lnet/minecraft/server/packs/resources/ResourceManager;)V
+TRACE 134 net.minecraft.client.renderer.CloudRenderer apply(Ljava/util/Optional;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 135 net.minecraft.client.renderer.GpuWarnlistManager apply(Lnet/minecraft/client/renderer/GpuWarnlistManager$Preparations;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 136 net.minecraft.client.PeriodicNotificationManager apply(Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V
+TRACE 137 net.minecraft.client.gui.Gui registerReloadListeners(Lnet/minecraft/server/packs/resources/ReloadableResourceManager;)V
+TRACE 138 net.minecraft.server.packs.resources.SimpleReloadInstance$1 wait(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;
+# Frame/tick timing. At ~0.13 fps the browser spends seconds between rendered frames; these ids
+# show whether that time is a reload apply task, the ten game ticks, or rendering itself.
+TRACE 139 net.minecraft.client.Minecraft runTick(Z)V
+TRACE 140 net.minecraft.util.thread.BlockableEventLoop runAllTasks()V
+TRACE 141 net.minecraft.client.Minecraft tick()V
+TRACE 142 net.minecraft.client.gui.Gui tick()V
+TRACE 143 net.minecraft.client.gui.screens.LoadingOverlay tick()V
+# Font pipeline. The Minecraft constructor calls createFont/createFontFilterFishy; both are
+# one-line wrappers, so their timestamps prove the constructor got past font creation. The
+# prepare/apply ids then separate "still loading font providers" from "font apply running".
+TRACE 144 net.minecraft.client.gui.font.FontManager createFont()Lnet/minecraft/client/gui/Font;
+TRACE 145 net.minecraft.client.gui.font.FontManager createFontFilterFishy()Lnet/minecraft/client/gui/Font;
+TRACE 146 net.minecraft.client.gui.font.FontManager prepare(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 147 net.minecraft.client.gui.font.FontManager safeLoad(Lnet/minecraft/client/gui/font/FontManager$BuilderId;Lnet/minecraft/client/gui/font/providers/GlyphProviderDefinition$Loader;Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 148 net.minecraft.client.gui.font.FontManager lambda$safeLoad$0(Lnet/minecraft/client/gui/font/providers/GlyphProviderDefinition$Loader;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/client/gui/font/FontManager$BuilderId;)Ljava/util/Optional;
+TRACE 149 net.minecraft.client.gui.font.FontManager finalizeProviderLoading(Ljava/util/List;Lcom/mojang/blaze3d/font/GlyphProvider$Conditional;)V
+TRACE 150 net.minecraft.client.gui.font.FontManager resolveProviders(Ljava/util/List;)Ljava/util/Map;
+TRACE 151 net.minecraft.client.gui.font.FontManager lambda$prepare$8(Ljava/util/List;Ljava/util/Map;Ljava/lang/Void;)Lnet/minecraft/client/gui/font/FontManager$Preparation;
+TRACE 152 net.minecraft.client.gui.font.FontManager lambda$prepare$6(Ljava/util/List;Lcom/mojang/blaze3d/font/GlyphProvider$Conditional;)V
+TRACE 153 net.minecraft.client.gui.font.FontManager lambda$reload$0(Lnet/minecraft/client/gui/font/FontManager$Preparation;)V
+TRACE 154 net.minecraft.client.gui.font.FontManager createFontSet(Lnet/minecraft/resources/Identifier;Ljava/util/List;Ljava/util/Set;)Lnet/minecraft/client/gui/font/FontSet;
+TRACE 155 net.minecraft.client.gui.font.FontSet reload(Ljava/util/List;Ljava/util/Set;)V
+TRACE 156 net.minecraft.client.gui.font.FontSet reload(Ljava/util/Set;)V
+TRACE 157 net.minecraft.client.gui.font.FontSet selectProviders(Ljava/util/List;Ljava/util/Set;)Ljava/util/List;
+TRACE 158 net.minecraft.client.gui.font.FontSet resetTextures()V
+TRACE 159 net.minecraft.client.gui.font.FontManager lambda$apply$1(Lnet/minecraft/resources/Identifier;Lnet/minecraft/client/renderer/texture/TextureAtlas;)V
+# Model/atlas pipeline. The atlas uploads happen in AtlasManager.apply; the next listener is
+# font, then models. These ids show which prepare future is the long pole if apply never starts.
+TRACE 160 net.minecraft.client.resources.model.ModelManager reload(Lnet/minecraft/server/packs/resources/PreparableReloadListener$SharedState;Ljava/util/concurrent/Executor;Lnet/minecraft/server/packs/resources/PreparableReloadListener$PreparationBarrier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 161 net.minecraft.client.resources.model.ModelManager loadBlockModels(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 162 net.minecraft.client.resources.model.BlockStateModelLoader loadBlockStates(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 163 net.minecraft.client.resources.model.ModelManager discoverModelDependencies(Ljava/util/Map;Lnet/minecraft/client/resources/model/BlockStateModelLoader$LoadedModels;Lnet/minecraft/client/resources/model/ClientItemInfoLoader$LoadedClientInfos;)Lnet/minecraft/client/resources/model/ModelManager$ResolvedModels;
+TRACE 164 net.minecraft.client.resources.model.ModelManager buildModelGroups(Lnet/minecraft/client/color/block/BlockColors;Lnet/minecraft/client/resources/model/BlockStateModelLoader$LoadedModels;)Lit/unimi/dsi/fastutil/objects/Object2IntMap;
+TRACE 165 net.minecraft.client.resources.model.ModelManager loadModels(Lnet/minecraft/client/renderer/texture/SpriteLoader$Preparations;Lnet/minecraft/client/renderer/texture/SpriteLoader$Preparations;Lnet/minecraft/client/resources/model/ModelBakery;Lnet/minecraft/client/renderer/block/LoadedBlockModels;Lit/unimi/dsi/fastutil/objects/Object2IntMap;Lnet/minecraft/client/model/geom/EntityModelSet;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 166 net.minecraft.client.resources.model.ModelBakery bakeModels(Lnet/minecraft/client/resources/model/sprite/MaterialBaker;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 167 net.minecraft.client.resources.model.sprite.AtlasManager reload(Lnet/minecraft/server/packs/resources/PreparableReloadListener$SharedState;Ljava/util/concurrent/Executor;Lnet/minecraft/server/packs/resources/PreparableReloadListener$PreparationBarrier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 168 net.minecraft.client.resources.model.sprite.AtlasManager lambda$reload$0(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;Lnet/minecraft/client/resources/model/sprite/AtlasManager$PendingStitch;)V
+TRACE 169 net.minecraft.client.renderer.texture.TextureManager reload(Lnet/minecraft/server/packs/resources/PreparableReloadListener$SharedState;Ljava/util/concurrent/Executor;Lnet/minecraft/server/packs/resources/PreparableReloadListener$PreparationBarrier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;
+TRACE 170 net.minecraft.client.renderer.texture.SpriteLoader loadAndStitch(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/Identifier;ILjava/util/concurrent/Executor;Ljava/util/Set;)Ljava/util/concurrent/CompletableFuture;
+# Local singleplayer handshake: the server memory-channel bind is the first network step, and the
+# client login/config/play transitions run on the event-loop fibers rather than the render thread.
+TRACE 171 net.minecraft.server.network.ServerConnectionListener startMemoryChannel()Ljava/net/SocketAddress;
+TRACE 172 net.minecraft.network.Connection connectToLocalServer(Ljava/net/SocketAddress;)Lnet/minecraft/network/Connection;
+TRACE 173 net.minecraft.network.Connection initiateServerboundPlayConnection(Ljava/lang/String;ILnet/minecraft/network/protocol/login/ClientLoginPacketListener;)V
+TRACE 174 net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl handleLoginFinished(Lnet/minecraft/network/protocol/login/ClientboundLoginFinishedPacket;)V
+TRACE 175 net.minecraft.client.multiplayer.ClientPacketListener handleLogin(Lnet/minecraft/network/protocol/game/ClientboundLoginPacket;)V
+TRACE 176 net.minecraft.client.Minecraft setLevel(Lnet/minecraft/client/multiplayer/ClientLevel;)V
+# BODY replacement targets are static helpers; PortTransformer emits INVOKESTATIC and prepends the instance receiver.
+BODY com.mojang.blaze3d.platform.Window setIcon(Lnet/minecraft/server/packs/PackMetadataResources;Lcom/mojang/blaze3d/platform/IconSet;)V -> mcport.rt.WindowBrowser noopIcon
+
+# --- Browser auto-screenshot: the VFS is read-only, and vanilla treats it as fatal ----------
+# GameRenderer.tryTakeScreenshotIfNeeded writes screenshots/<level>.png once a local world has
+# rendered enough sections. NativeImage.writeToFile throws RuntimeException on the read-only
+# browser VFS, which the IO worker reports as a fatal crash. The screenshot is only the save
+# list's world icon; skip the attempt instead of crashing gameplay.
+BODY net.minecraft.client.renderer.GameRenderer tryTakeScreenshotIfNeeded()V -> mcport.rt.patch.GameRendererPatches tryTakeScreenshotIfNeeded
+
+# --- Browser audio: skip vanilla's reflective sounds.json preparation, mix in WebAudio ----------
+# Keep the prepare/apply rules active in both browser and TeaVM probe builds. The JS host owns
+# the sounds.json registry, so the reflective Gson path (which traps under TeaVM) is bypassed.
+BODY net.minecraft.client.sounds.SoundManager prepare(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)Lnet/minecraft/client/sounds/SoundManager$Preparations; -> net.minecraft.client.sounds.BrowserSoundManagerPatches prepare
+
+# SoundEngine is still the vanilla object, but its OpenAL entry points are replaced. play forwards
+# the real SoundInstance to window.mcAudio; the rest keep the engine bookkeeping coherent so
+# MusicManager can detect the end of a track and stop it.
+BODY net.minecraft.client.sounds.SoundManager apply(Lnet/minecraft/client/sounds/SoundManager$Preparations;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V -> net.minecraft.client.sounds.BrowserSoundManagerPatches apply
+BODY net.minecraft.client.sounds.SoundEngine loadLibrary()V -> net.minecraft.client.sounds.BrowserSoundManagerPatches loadLibrary
+BODY net.minecraft.client.sounds.SoundEngine reload()V -> net.minecraft.client.sounds.BrowserSoundManagerPatches reload
+BODY net.minecraft.client.sounds.SoundEngine play(Lnet/minecraft/client/resources/sounds/SoundInstance;)Lnet/minecraft/client/sounds/SoundEngine$PlayResult; -> net.minecraft.client.sounds.BrowserSoundManagerPatches play
+BODY net.minecraft.client.sounds.SoundManager playDelayed(Lnet/minecraft/client/resources/sounds/SoundInstance;I)V -> net.minecraft.client.sounds.BrowserSoundManagerPatches playDelayed
+BODY net.minecraft.client.sounds.SoundManager isActive(Lnet/minecraft/client/resources/sounds/SoundInstance;)Z -> net.minecraft.client.sounds.BrowserSoundManagerPatches isActive
+BODY net.minecraft.client.sounds.SoundManager stop(Lnet/minecraft/client/resources/sounds/SoundInstance;)V -> net.minecraft.client.sounds.BrowserSoundManagerPatches stopOne
+BODY net.minecraft.client.sounds.SoundManager stop()V -> net.minecraft.client.sounds.BrowserSoundManagerPatches stopEverything
+
+# --- Browser first launch: skip the narrator onboarding screen -------------------------------
+# A fresh browser profile has onboardAccessibility=true, so vanilla inserts
+# AccessibilityOnboardingScreen before TitleScreen. The smoke world starts from TitleScreen, so
+# the client would wait on a narrator prompt forever. Browsers have no narrator.
+BODY net.minecraft.client.gui.Gui addInitialScreens(Ljava/util/List;)Z -> mcport.rt.patch.GuiPatches addInitialScreens
+
+# --- Browser has no Realms session: do not probe the Realms HTTPS API ------------------------
+# TitleScreen eagerly creates RealmsNotificationsScreen, whose RealmsAvailability future runs a
+# RealmsClient request through URL.openConnection(Proxy) -- an overload TeaVM does not implement.
+# The exceptional future is rethrown by getNow() in TitleScreen.tick/extractRenderState and
+# crashes the render thread. Report an unauthenticated Realms client without any network call.
+BODY_STATIC com.mojang.realmsclient.RealmsAvailability check()Ljava/util/concurrent/CompletableFuture; -> mcport.rt.patch.RealmsPatches check
+
+# --- Native entry points that are unreachable in the browser ----------------------------------
+# These classes may still be reached by TeaVM dependency analysis; zeroing their native
+# bodies avoids "Method is not annotated with @Import" severe errors during Wasm GC compilation.
+ZERO_NATIVES org.lwjgl.system.MemoryAccessJNI
+ZERO_NATIVES org.lwjgl.system.MemoryUtil
+ZERO_NATIVES org.lwjgl.system.freebsd.DynamicLinkLoader
+ZERO_NATIVES org.lwjgl.system.linux.DynamicLinkLoader
+ZERO_NATIVES org.lwjgl.system.macosx.DynamicLinkLoader
+ZERO_NATIVES org.lwjgl.system.macosx.CoreFoundation
+ZERO_NATIVES org.lwjgl.system.windows.WinBase
+ZERO_NATIVES org.lwjgl.system.SharedLibraryUtil
+ZERO_NATIVES org.lwjgl.system.libffi.FFIClosure
+ZERO_NATIVES org.lwjgl.system.Upcalls
+ZERO_NATIVES org.lwjgl.system.libc.LibCStdlib
+
+# --- Cooperative scheduling: one browser thread runs every Java thread ---------------------
+# Virtual pollTask() calls (BlockableEventLoop.runAllTasks / managedBlock on the integrated
+# server, chunk-cache and sound loops) yield the JavaScript thread once a browser task has run
+# 8 ms, so a long task backlog cannot freeze the render loop. super.pollTask() and the client
+# loop (Minecraft) are untouched; task order and results are unchanged.
+REDIRECT_VIRTUAL net.minecraft.util.thread.BlockableEventLoop pollTask()Z -> net.minecraft.util.thread.BrowserTaskSlicing pollTask
+# Preemption points inside a server tick (see BrowserTaskSlicing): after each
+# entity tick, each chunk's random ticks and each entity scanned for the
+# natural-spawn state. Optional rules: an unmatched descriptor only drops the point.
+REDIRECT_VIRTUAL net.minecraft.server.level.ServerLevel guardEntityTick(Ljava/util/function/Consumer;Lnet/minecraft/world/entity/Entity;)V -> net.minecraft.util.thread.BrowserTaskSlicing guardEntityTick
+REDIRECT_VIRTUAL net.minecraft.server.level.ServerLevel tickChunk(Lnet/minecraft/world/level/chunk/LevelChunk;I)V -> net.minecraft.util.thread.BrowserTaskSlicing tickChunk
+REDIRECT_VIRTUAL net.minecraft.world.level.NaturalSpawner$ChunkGetter query(JLjava/util/function/Consumer;)V -> net.minecraft.util.thread.BrowserTaskSlicing query
