@@ -128,10 +128,17 @@
       ORDER.split = /[?&]gpuorder=split/.test(location.search);
       if (ORDER.split) console.log('[GPUCHECK] write ordering: split passes around geometry writes');
       TV.verify = CHECK.on && /[?&]gpuverify=1/.test(location.search);
-      BV.on = /[?&]basevertex=offset/.test(location.search);
+      // Metal (every WebGPU adapter on macOS/iOS) read the wrong vertices for
+      // drawIndexed with a large baseVertex: terrain came out stretched and
+      // striped although each draw's buffer bytes and ranges were verified
+      // exact. Folding baseVertex into the vertex buffer offset renders it
+      // correctly (perf-mac round 4, same seed). ?basevertex=driver|offset
+      // forces either path anywhere.
+      const bvForce = (location.search.match(/[?&]basevertex=(driver|offset)/) || [])[1];
+      BV.on = bvForce ? bvForce === 'offset' : isApplePlatform();
       SUB.keep = /[?&]transient=keep/.test(location.search);
       if (TV.verify) console.log('[GPUCHECK] terrain readback verification on');
-      if (BV.on) console.log('[GPUCHECK] baseVertex folded into vertex buffer offsets');
+      console.log('[WebGPU] baseVertex: ' + (BV.on ? 'folded into vertex buffer offsets' : 'passed to the driver'));
       if (SUB.keep) console.log('[GPUCHECK] transient chunks kept across internal submits');
       CHECK.idxBudget = 3000000;
       if (CHECK.on) console.log('[GPUCHECK] enabled; features=' + requiredFeatures.join(','));
@@ -1434,9 +1441,16 @@
     if (!s) return;
     if (CHECK.on && bufId && !G.obj[bufId]) { deadHandle('setVertexBuffer', bufId); return; }
     const buf = bufId ? G.obj[bufId].buf : null;
-    // ?basevertex=offset keeps the offset Java asked for separately from the
-    // one bound (draws may fold baseVertex into the bound offset).
-    if (BV.on) (s.vreq || (s.vreq = []))[slot] = buf ? [buf, offset] : null;
+    if (BV.on) {
+      // Bound by the next draw (bindVertexBuffers), which may add baseVertex * stride.
+      (s.vreq || (s.vreq = []))[slot] = buf ? [buf, offset] : null;
+      if (CHECK.on && buf) {
+        buf.__mw.boundEpoch = CHECK.epoch;
+        const o = G.obj[bufId];
+        if (o.chunk) noteTransientUse(o.chunk, offset, 16, 'vertex');
+      }
+      return;
+    }
     const prev = s.vertex[slot];
     if (prev && prev[0] === buf && prev[1] === offset) { G.stats.vertexSkips++; return; }
     if (!prev && !buf) return;
@@ -1449,51 +1463,61 @@
     }
   };
 
-  // ?basevertex=offset (A/B diagnostic): instead of passing baseVertex to the
-  // driver, bind each per-vertex buffer at offset + baseVertex * stride and draw
-  // with baseVertex 0. Same vertices, different driver path.
+  // baseVertex folding (default on Apple GPUs, see init): Java's requested
+  // vertex buffer bindings live in passState.vreq and each draw binds them,
+  // adding baseVertex * stride to every per-vertex buffer so the driver is
+  // asked for baseVertex 0. Same vertices; at most one rebind per draw.
   const BV = { on: false, folded: 0 };
-  function restoreRequestedVertexBuffers(s) {
-    const req = s.vreq;
-    if (!req) return;
-    for (let i = 0; i < req.length; i++) {
-      const r = req[i], a = s.vertex[i];
-      if (r && (!a || a[0] !== r[0] || a[1] !== r[1])) {
-        G.pass.setVertexBuffer(i, r[0], r[1]);
-        s.vertex[i] = [r[0], r[1]];
-      }
+  function isApplePlatform() {
+    try {
+      const hint = navigator.userAgentData && navigator.userAgentData.platform;
+      if (hint) return /mac|ios/i.test(hint);
+      return /Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || '');
+    } catch (e) {
+      return false;
     }
   }
-  function drawIndexedFolded(s, indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
-    const d = s.pipeline.desc;
-    if (baseVertex !== 0 && s.vreq) {
-      let ok = true;
-      for (const vb of d.vertexBuffers) {
+  function perVertexBuffer(vbs, slot) {
+    for (const vb of vbs) if (vb.slot === slot) return vb.step || !vb.stride ? null : vb;
+    return null;
+  }
+  /** Binds Java's requested vertex buffers for one draw; returns the baseVertex to pass to the driver. */
+  function bindVertexBuffers(s, baseVertex) {
+    const req = s.vreq;
+    if (!req) return baseVertex;
+    const vbs = s.pipeline && s.pipeline.desc ? s.pipeline.desc.vertexBuffers : null;
+    let fold = baseVertex !== 0 && !!vbs;
+    if (fold) {
+      for (const vb of vbs) {
         if (vb.step || !vb.stride) continue;
-        const r = s.vreq[vb.slot];
+        const r = req[vb.slot];
         if (!r) continue;
         const off = r[1] + baseVertex * vb.stride;
-        if (off < 0 || off > r[0].size || off % 4) { ok = false; break; }
-      }
-      if (ok) {
-        for (const vb of d.vertexBuffers) {
-          if (vb.step || !vb.stride) continue;
-          const r = s.vreq[vb.slot];
-          if (!r) continue;
-          const off = r[1] + baseVertex * vb.stride;
-          const a = s.vertex[vb.slot];
-          if (!a || a[0] !== r[0] || a[1] !== off) {
-            G.pass.setVertexBuffer(vb.slot, r[0], off);
-            s.vertex[vb.slot] = [r[0], off];
-          }
-        }
-        BV.folded++;
-        G.pass.drawIndexed(indexCount, instanceCount, firstIndex, 0, firstInstance);
-        return;
+        if (off < 0 || off > r[0].size || off % 4) { fold = false; break; }
       }
     }
-    restoreRequestedVertexBuffers(s);
-    G.pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    for (let i = 0; i < req.length; i++) {
+      const r = req[i];
+      if (!r) continue;
+      let off = r[1];
+      if (fold) {
+        const vb = perVertexBuffer(vbs, i);
+        if (vb) off += baseVertex * vb.stride;
+      }
+      const a = s.vertex[i];
+      if (a && a[0] === r[0] && a[1] === off) { G.stats.vertexSkips++; continue; }
+      G.pass.setVertexBuffer(i, r[0], off);
+      s.vertex[i] = [r[0], off];
+    }
+    if (fold) { BV.folded++; return 0; }
+    return baseVertex;
+  }
+  /** Draw checks read the bindings Java asked for, not the folded ones. */
+  function withRequestedBindings(s, fn) {
+    if (!BV.on || !s.vreq) return fn();
+    const bound = s.vertex;
+    s.vertex = s.vreq;
+    try { return fn(); } finally { s.vertex = bound; }
   }
 
   G.setIndexBuffer = function (bufId, is32) {
@@ -1761,8 +1785,8 @@
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass++; return; }
     s.drawIndexed = false;
-    if (BV.on) restoreRequestedVertexBuffers(s);
     if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
+    if (BV.on) bindVertexBuffers(s, 0);
     if (CHECK.on) {
       const st = pipeStats(s.pipeline);
       st.sub++;
@@ -1791,11 +1815,12 @@
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass++; return; }
     s.drawIndexed = true;
-    if (BV.on) restoreRequestedVertexBuffers(s);
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
-    if (CHECK.on) { pipeStats(s.pipeline).draws++; checkIndexed('direct', firstIndex, indexCount, baseVertex, firstInstance); }
-    if (BV.on) drawIndexedFolded(s, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
-    else G.pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    if (CHECK.on) {
+      pipeStats(s.pipeline).draws++;
+      withRequestedBindings(s, () => checkIndexed('direct', firstIndex, indexCount, baseVertex, firstInstance));
+    }
+    G.pass.drawIndexed(indexCount, instanceCount, firstIndex, BV.on ? bindVertexBuffers(s, baseVertex) : baseVertex, firstInstance);
     G.stats.draws++;
   };
 
@@ -1804,20 +1829,21 @@
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
     s.drawIndexed = true;
-    if (BV.on) restoreRequestedVertexBuffers(s);
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
     const dv = H().dv;
     if (CHECK.on) {
       pipeStats(s.pipeline).draws++;
-      for (let i = 0; i < drawCount; i++) {
-        const p = addr + i * 12;
-        checkIndexed('multi', dv.getInt32(p, true), dv.getInt32(p + 4, true), dv.getInt32(p + 8, true), 0);
-      }
+      withRequestedBindings(s, () => {
+        for (let i = 0; i < drawCount; i++) {
+          const p = addr + i * 12;
+          checkIndexed('multi', dv.getInt32(p, true), dv.getInt32(p + 4, true), dv.getInt32(p + 8, true), 0);
+        }
+      });
     }
     for (let i = 0; i < drawCount; i++) {
       const p = addr + i * 12;
-      if (BV.on) drawIndexedFolded(s, dv.getInt32(p + 4, true), 1, dv.getInt32(p, true), dv.getInt32(p + 8, true), 0);
-      else G.pass.drawIndexed(dv.getInt32(p + 4, true), 1, dv.getInt32(p, true), dv.getInt32(p + 8, true), 0);
+      const baseVertex = dv.getInt32(p + 8, true);
+      G.pass.drawIndexed(dv.getInt32(p + 4, true), 1, dv.getInt32(p, true), BV.on ? bindVertexBuffers(s, baseVertex) : baseVertex, 0);
     }
     G.stats.draws += drawCount;
   };
@@ -1826,7 +1852,7 @@
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
     s.drawIndexed = true;
-    if (BV.on) restoreRequestedVertexBuffers(s);
+    if (BV.on) bindVertexBuffers(s, 0);
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
     if (CHECK.on) {
       pipeStats(s.pipeline).draws++;
@@ -1848,7 +1874,7 @@
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
     s.drawIndexed = false;
-    if (BV.on) restoreRequestedVertexBuffers(s);
+    if (BV.on) bindVertexBuffers(s, 0);
     if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
     if (CHECK.on) { const st = pipeStats(s.pipeline); st.draws++; st.sub += drawCount; st.kinds.arrayIndirect = (st.kinds.arrayIndirect || 0) + drawCount; }
     for (let i = 0; i < drawCount; i++) G.pass.drawIndirect(G.obj[bufId].buf, offset + i * 16);

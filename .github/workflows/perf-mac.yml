@@ -101,45 +101,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Root-cause round for the stretched cutout terrain on Metal. Fixed seed
-          # so both arms render the same world; a random world as a third sample;
-          # the same seed on SwiftShader to see whether the GPU stack matters.
-          #   gpuverify: every terrain draw checked against the upload it should
-          #              read, plus sampled GPU readbacks compared with the uploads.
-          #   basevertex=offset: same draws with baseVertex folded into the
-          #              vertex buffer offset (driver baseVertex path A/B).
-          - name: verify-metal-seed
+          # Fixed seed (a lilac forest: dense cutout vegetation) so branches are
+          # compared on the same terrain.
+          - name: macbook2018-seed
             os: macos-latest
             gpu: "1"
             world: default
             seed: "8675309"
             tier: "1"
-            throttle: "1"
-            extra: "&gpucheck=1&gpuverify=1"
-          - name: bvoffset-metal-seed
+            throttle: "2"
+            extra: ""
+          - name: betterpc-seed
             os: macos-latest
             gpu: "1"
             world: default
             seed: "8675309"
-            tier: "1"
+            tier: "2"
             throttle: "1"
-            extra: "&gpucheck=1&basevertex=offset"
-          - name: verify-metal-random
-            os: macos-latest
-            gpu: "1"
-            world: default
-            seed: ""
-            tier: "1"
-            throttle: "1"
-            extra: "&gpucheck=1&gpuverify=1"
-          - name: verify-swiftshader-seed
-            os: ubuntu-latest
-            gpu: "0"
-            world: default
-            seed: "8675309"
-            tier: "1"
-            throttle: "1"
-            extra: "&gpucheck=1&gpuverify=1"
+            extra: ""
     name: ${{ matrix.name }}
     steps:
       - name: Check out repository
