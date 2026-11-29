@@ -53,7 +53,9 @@
   function put(o) {
     o.serial = ++G.nextSerial;
     countLive(o.kind, 1);
-    if (G.free.length) { const i = G.free.pop(); G.obj[i] = o; return i; }
+    // Draw checks never reuse a handle slot, so a stale Java handle shows up
+    // as a dead-handle use instead of silently addressing a newer object.
+    if (G.free.length && !CHECK.on) { const i = G.free.pop(); G.obj[i] = o; return i; }
     G.obj.push(o);
     return G.obj.length - 1;
   }
@@ -437,6 +439,12 @@
         frame: G.frame });
     }
   }
+  function deadHandle(api, id) {
+    CHECK.dead = (CHECK.dead || 0) + 1;
+    const s = G.passState;
+    checkSample(null, { problem: 'dead-handle', api, id, pipe: (s && s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?',
+      frame: G.frame });
+  }
   function checkReport() {
     const now = performance.now();
     if (now - CHECK.lastReport < 10000) return;
@@ -444,7 +452,8 @@
     const pipes = Array.from(CHECK.pipes.entries()).sort((a, b) => b[1].sub - a[1].sub).slice(0, 14)
       .map(([n, st]) => Object.assign({ pipe: n }, st));
     console.log('[GPUCHECK] ' + JSON.stringify({ frame: G.frame, pipes, hazards: { overlap: CHECK.hazards.overlap,
-      afterBind: CHECK.hazards.afterBind } }));
+      afterBind: CHECK.hazards.afterBind }, deadHandles: CHECK.dead || 0, errors: G.errors.length,
+      lastErrors: G.errors.slice(-3) }));
     if (CHECK.samples.length) console.log('[GPUCHECK-SAMPLES] ' + JSON.stringify(CHECK.samples.splice(0, 8)));
     if (CHECK.hazards.samples.length) console.log('[GPUCHECK-HAZARDS] ' + JSON.stringify(CHECK.hazards.samples.splice(0, 8)));
   }
@@ -1046,6 +1055,7 @@
   G.setVertexBuffer = function (slot, bufId, offset) {
     const s = G.passState;
     if (!s) return;
+    if (CHECK.on && bufId && !G.obj[bufId]) { deadHandle('setVertexBuffer', bufId); return; }
     const buf = bufId ? G.obj[bufId].buf : null;
     const prev = s.vertex[slot];
     if (prev && prev[0] === buf && prev[1] === offset) { G.stats.vertexSkips++; return; }
@@ -1058,6 +1068,7 @@
   G.setIndexBuffer = function (bufId, is32) {
     const s = G.passState;
     if (!s) return;
+    if (CHECK.on && bufId && !G.obj[bufId]) { deadHandle('setIndexBuffer', bufId); return; }
     const format = is32 ? 'uint32' : 'uint16';
     const buf = bufId ? G.obj[bufId].buf : null;
     if (s.index === buf && s.indexFormat === format) { G.stats.indexSkips++; return; }
