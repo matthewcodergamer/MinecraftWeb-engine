@@ -61,6 +61,14 @@ jobs:
           fi
           # Everything that goes into the wasm, its runtime and the asset archive.
           JAVA_PATHS="src patches tools scripts/build.sh scripts/patch_teavm_wasm_runtime.py scripts/pack_resources.py scripts/fetch_minecraft.py scripts/fetch_deps.py"
+          # The build flags (PORT_OPT, heap, TeaVM version) live in the verify
+          # workflow's build steps, so a run built with different flags is a
+          # different build even when the sources match.
+          build_steps() {
+            git show "$1:.github/workflows/verify-client-browser.yml" 2>/dev/null \
+              | sed -n '/- name: Fetch TeaVM toolchain/,/- name: Build Rust WebGPU Body/p'
+          }
+          head_steps=$(build_steps HEAD)
           deadline=$(( $(date +%s) + 85 * 60 ))
           while :; do
             runs=$(gh api "repos/$REPO/actions/workflows/verify-client-browser.yml/runs?per_page=40" \
@@ -71,9 +79,22 @@ jobs:
               [ -n "$id" ] || continue
               git cat-file -e "${sha}^{commit}" 2>/dev/null || continue
               git diff --quiet "$sha" HEAD -- $JAVA_PATHS || continue
+              [ "$(build_steps "$sha")" = "$head_steps" ] || continue
               n=$(gh api "repos/$REPO/actions/runs/$id/artifacts" \
                 --jq '[.artifacts[] | select(.name == "minecraft-web-client" and (.expired | not))] | length')
-              if [ "$n" -gt 0 ]; then chosen=$id; break; fi
+              if [ "$n" -gt 0 ]; then
+                # The upload step runs even after a failed build, so an artifact alone
+                # can be a partial one (no staged resources). Take it only if the
+                # compile and the resource staging both succeeded.
+                ok=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                  --jq '[.jobs[] | select(.name == "client-browser") | .steps[]
+                         | select((.name == "Build the actual Minecraft client entry point"
+                                   or .name == "Stage client page and vanilla resources")
+                                  and .conclusion == "success")] | length')
+                if [ "$ok" -eq 2 ]; then chosen=$id; break; fi
+                echo "Skipping run $id: its build or resource staging did not succeed."
+                continue
+              fi
               if [ "$status" != "completed" ]; then pending=$id; fi
             done <<< "$runs"
             if [ -n "$chosen" ]; then
