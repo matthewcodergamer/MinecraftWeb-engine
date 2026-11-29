@@ -169,7 +169,7 @@ def print_callers(names):
             ref = MEMBER_REF.search(line)
             if ref:
                 for name in CALLERS_OF:
-                    if ("." + name + ":") in ref.group(2):
+                    if re.search(r"(^|[./])" + re.escape(name) + ":", ref.group(2)):
                         entry = f"{cls} :: {method}"
                         if entry not in hits[name]:
                             hits[name].append(entry)
