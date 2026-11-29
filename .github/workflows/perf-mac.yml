@@ -119,6 +119,16 @@ jobs:
             tier: "2"
             throttle: "1"
             extra: ""
+          # Metal correctness: default baseVertex handling (folded on Apple GPUs)
+          # with every terrain draw checked against its upload.
+          - name: metal-check-seed
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: "1"
+            throttle: "1"
+            extra: "&gpucheck=1"
     name: ${{ matrix.name }}
     steps:
       - name: Check out repository
