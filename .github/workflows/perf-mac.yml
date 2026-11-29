@@ -193,6 +193,6 @@ jobs:
           {
             echo "### ${{ matrix.name }}"
             echo '```'
-            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ )|perf-defaults|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -120 || true
+            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ )|perf-defaults|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -120 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

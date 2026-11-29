@@ -863,6 +863,7 @@ def main():
             if not pump_for(6.0):
                 return
             print_frame_stats("CPUSOAK-settle")
+            busy = busy_start()
             started = time.time()
             last_frame, last_at, samples = None, 0.0, []
             while time.time() - started < seconds:
@@ -888,12 +889,37 @@ def main():
             mean = sum(samples) / len(samples) if samples else 0.0
             print("{:7.2f}s CPUSOAK complete: {} samples, mean {:.1f} fps".format(
                 time.time() - t0, len(samples), mean), flush=True)
+            busy_report("CPUSOAKBUSY", busy)
             print_frame_stats("CPUSOAKSTATS")
             try:
                 js_value(pin_js % 0, timeout_sec=30)
             except Exception:
                 pass
             pump_for(4.0)
+
+        def busy_start():
+            try:
+                return perf_metrics(), time.time()
+            except Exception:
+                return None, time.time()
+
+        def busy_report(label, start):
+            """Main-thread occupancy over a measurement window (all tasks in the renderer)."""
+            before, began = start
+            if before is None:
+                return
+            try:
+                after = perf_metrics()
+            except Exception as exc:
+                print("{} unavailable: {}: {}".format(label, type(exc).__name__, exc), flush=True)
+                return
+            seconds = max(0.001, time.time() - began)
+            task = after.get("TaskDuration", 0) - before.get("TaskDuration", 0)
+            script = after.get("ScriptDuration", 0) - before.get("ScriptDuration", 0)
+            line = "{} windowSec={:.1f} busyPct={:.1f} scriptPct={:.1f}".format(
+                label, seconds, 100.0 * max(0.0, task) / seconds, 100.0 * max(0.0, script) / seconds)
+            record(line)
+            print(line, flush=True)
 
         def run_walk():
             """Hold W so the player walks forward and new chunks stream in.
@@ -913,6 +939,7 @@ def main():
                 return
             print("{:7.2f}s WALK start: {:.0f}s holding W".format(time.time() - t0, a.walk_seconds),
                   flush=True)
+            busy = busy_start()
             started = time.time()
             last_frame, last_at, samples = None, 0.0, []
             try:
@@ -944,6 +971,7 @@ def main():
             mean = sum(samples) / len(samples) if samples else 0.0
             print("{:7.2f}s WALK complete: {} samples, mean {:.1f} fps".format(
                 time.time() - t0, len(samples), mean), flush=True)
+            busy_report("WALKBUSY", busy)
             if perf_diag:
                 print_frame_stats("WALKSTATS")
             try:
@@ -983,6 +1011,7 @@ def main():
             except Exception as exc:
                 print("ADAPTER unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
             print("{:7.2f}s SOAK start: {:.0f}s".format(time.time() - t0, a.soak_seconds), flush=True)
+            busy = busy_start()
             end = time.time() + a.soak_seconds
             started_at = time.time()
             last_frame = None
@@ -1080,6 +1109,7 @@ def main():
             measured = sum(samples) / len(samples) if samples else 0.0
             print("{:7.2f}s SOAK complete: {} samples, mean {:.1f} fps".format(
                 time.time() - t0, len(samples), measured), flush=True)
+            busy_report("SOAKBUSY", busy)
             if perf_diag:
                 print_frame_stats("SOAKSTATS")
             if a.soak_screenshot:
