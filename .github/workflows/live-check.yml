@@ -1,0 +1,95 @@
+name: Check the live site in a real browser
+
+# Opens the deployed Hugging Face Space (not a local build) in Chrome on a real
+# GPU (Apple M1, Metal) and proves the real Java client boots from the live
+# files, creates a world, renders it, and holds a frame rate. Run it after every
+# deploy: it is the check that the website players open actually works.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Live game page to open
+        required: false
+        default: "https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?v=26.3-20261129a"
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Main thread slowed 2x: roughly a 2018 13" MacBook Pro's i5.
+          - name: live-macbook2018
+            tier: "1"
+            throttle: "2"
+          - name: live-fast-pc
+            tier: "2"
+            throttle: "1"
+    name: ${{ matrix.name }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Live files are served
+        run: |
+          set -uo pipefail
+          SPACE=https://matthewcodergamer-minecraft-browser.static.hf.space
+          for f in game.html play.html bridge.js gpu/webgpu.js native/shaders.js native/sdl.js \
+                   vendor/glslang.js vendor/glslang.wasm vendor/twgsl.js vendor/twgsl.wasm \
+                   minecraft-java-edition-v26.3.wasm-runtime.js; do
+            curl -sS -o /dev/null -w "%{http_code} %{size_download}B %{content_type} $f\n" "$SPACE/$f"
+          done
+          curl -sS -o /dev/null -r 0-1023 -w "%{http_code} range wasm model repo (final %{url_effective})\n" -L \
+            "https://huggingface.co/matthewcodergamer/minecraft-web-client/resolve/main/minecraft-java-edition-v26.3.wasm"
+          curl -sS "$SPACE/play.html" | grep -o "MC_BUILD = '[^']*'" || true
+
+      - name: Play on the live site (${{ matrix.name }})
+        env:
+          MW_PERF_DIAG: "1"
+          URL: ${{ github.event.inputs.url || 'https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?v=26.3-20261129a' }}
+          TIER: ${{ matrix.tier }}
+          THROTTLE: ${{ matrix.throttle }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          case "$URL" in *\?*) SEP='&' ;; *) SEP='?' ;; esac
+          # No wasm=1 here: that forces a same-origin module, and the live
+          # client streams it from the model repository like a real visit.
+          FULL="${URL}${SEP}diag=1&adaptive=0&tier=${TIER}&seed=8675309&name=Live8675309&type=normal&mode=survival"
+          python3 scripts/cdp.py "$FULL" \
+            --gpu \
+            --emulate-focus \
+            --cpu-throttle "$THROTTLE" \
+            --window-size 1440,900 \
+            --timeout 2400 \
+            --soak-seconds 60 \
+            --walk-seconds 30 \
+            --soak-screenshot build/soak.png \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "wait=window.__mc && document.body.classList.contains('java-ui')" \
+            --actions-timeout 1500 \
+            --screenshot build/world.png \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --assert-js "window.__mc && window.__mc.javaStage === 'world-level-and-player-ready'" \
+            2>&1 | tee build/cdp.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.name }}"
+            echo '```'
+            grep -E "Failed to start|failed to load|stage\":\"failed|SOAK complete|CPUSOAK complete|SOAKSTATS|CPUSOAKSTATS|condition (met|NOT)|assert " build/cdp.log | grep -v MWIMG | head -60 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
