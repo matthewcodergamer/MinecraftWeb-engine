@@ -222,6 +222,8 @@ jobs:
             --soak-screenshot build/soak.png \
             --cpu-profile build/profile.json \
             --load-profile build/load-profile.json \
+            --boot-profile build/boot-profile.json \
+            --boot-heap-sample build/boot-heap.json \
             --cpu-profile-seconds 20 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --actions "${ACTIONS}" \
