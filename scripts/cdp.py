@@ -287,6 +287,40 @@ def summarize_cpu_profile(profile, top=35):
         print_profile_tree(nodes, by_id, parent, inclusive_us)
 
 
+def summarize_inclusive_by_name(profile, top=60):
+    """Inclusive time per function name, each name counted once per sample.
+
+    Deep call chains (world generation, spawn search) sit far below any fixed
+    tree depth; this ranks every function by the share of samples it is on
+    the stack for, so the owner of a slow phase shows up by name.
+    """
+    nodes = profile.get("nodes") or []
+    by_id = {int(n.get("id")): n for n in nodes}
+    parent = {}
+    for node in nodes:
+        for child in node.get("children") or []:
+            parent[int(child)] = int(node.get("id"))
+    samples = profile.get("samples") or []
+    deltas = profile.get("timeDeltas") or []
+    totals, grand = {}, 0
+    for index, node_id in enumerate(samples):
+        delta = max(0, int(deltas[index]) if index < len(deltas) else 1000)
+        grand += delta
+        names, node_id, seen = set(), int(node_id), set()
+        while node_id in by_id and node_id not in seen:
+            seen.add(node_id)
+            names.add(_profile_label(by_id[node_id]))
+            node_id = parent.get(node_id, 0)
+        for name in names:
+            totals[name] = totals.get(name, 0) + delta
+    if not grand:
+        return
+    print("PROFILE-NAME inclusive by function ({:.1f}s sampled):".format(grand / 1e6), flush=True)
+    for name, micros in sorted(totals.items(), key=lambda item: item[1], reverse=True)[:top]:
+        print("PROFILE-NAME {:5.1f}% {:8.0f}ms  {}".format(100.0 * micros / grand, micros / 1000.0, name),
+              flush=True)
+
+
 def print_profile_tree(nodes, by_id, parent, inclusive_us,
                        anchors=(("org.teavm.runtime.Fiber::start_0", 6),
                                 ("net.minecraft.client.Minecraft::runTick", 9),
@@ -378,6 +412,18 @@ def main():
                     help="after the soak, sample the renderer's main thread and write a Chrome CPU profile JSON here")
     ap.add_argument("--cpu-profile-seconds", type=float, default=20.0,
                     help="duration of the CPU profile in seconds (default 20)")
+    ap.add_argument("--load-profile",
+                    help="CPU-profile world loading: start when --load-profile-start-js turns true, stop at "
+                         "--load-profile-stop-js (or the max), and write a Chrome CPU profile JSON here")
+    ap.add_argument("--load-profile-start-js",
+                    default="window.__mc && /world-create-request-accepted|fresh-world-create-enter|"
+                            "world-preset-dimensions-enter/.test(String(window.__mc.javaStage || ''))")
+    ap.add_argument("--load-profile-stop-js",
+                    default="window.__mc && /world-start-call-return|world-level-and-player-ready/"
+                            ".test(String(window.__mc.javaStage || ''))")
+    ap.add_argument("--load-profile-max-seconds", type=float, default=300.0)
+    ap.add_argument("--load-profile-interval", type=int, default=2000,
+                    help="sampling interval for --load-profile in microseconds (default 2000)")
     ap.add_argument("--cpu-profile-interval", type=int, default=1000,
                     help="CPU profile sampling interval in microseconds (default 1000)")
     ap.add_argument("--window-size", default="1280,720",
@@ -1369,10 +1415,69 @@ def main():
             actions_done = True
             return True
 
+        load_prof = {"state": "idle", "t": 0.0, "polled": 0.0}
+
+        def poll_load_profile(final=False):
+            """Sample world loading (spawn search, spawn chunks) without touching the soak."""
+            if not a.load_profile or load_prof["state"] == "done":
+                return
+            if not final and time.time() - load_prof["polled"] < 1.0:
+                return
+            load_prof["polled"] = time.time()
+            if load_prof["state"] == "idle":
+                if final:
+                    return
+                try:
+                    if not js_value("!!(" + a.load_profile_start_js + ")", timeout_sec=5):
+                        return
+                    ws.call("Profiler.enable", pump=pump)
+                    ws.call("Profiler.setSamplingInterval",
+                            {"interval": max(100, int(a.load_profile_interval))}, pump=pump)
+                    ws.call("Profiler.start", pump=pump, timeout_sec=30)
+                except TimeoutError:
+                    return
+                except (EOFError, OSError) as exc:
+                    print("LOADPROFILE unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
+                    load_prof["state"] = "done"
+                    return
+                load_prof["state"] = "running"
+                load_prof["t"] = time.time()
+                print("{:7.2f}s LOADPROFILE start".format(time.time() - t0), flush=True)
+                return
+            stop = final or time.time() - load_prof["t"] > a.load_profile_max_seconds
+            if not stop:
+                try:
+                    stop = bool(js_value("!!(" + a.load_profile_stop_js + ")", timeout_sec=5))
+                except TimeoutError:
+                    stop = False
+            if not stop:
+                return
+            load_prof["state"] = "done"
+            try:
+                response = ws.call("Profiler.stop", pump=pump, timeout_sec=120)
+                profile = response.get("result", {}).get("profile")
+                if not profile:
+                    print("LOADPROFILE: Profiler.stop returned no profile", flush=True)
+                    return
+                directory = os.path.dirname(a.load_profile)
+                if directory:
+                    os.makedirs(directory, exist_ok=True)
+                with open(a.load_profile, "w", encoding="utf-8") as handle:
+                    json.dump(profile, handle)
+                print("{:7.2f}s LOADPROFILE stop after {:.1f}s -> {}".format(
+                    time.time() - t0, time.time() - load_prof["t"], a.load_profile), flush=True)
+                print("LOADPROFILE summary follows (PROFILE lines until the next marker)", flush=True)
+                summarize_cpu_profile(profile)
+                summarize_inclusive_by_name(profile, top=90)
+                print("LOADPROFILE summary end", flush=True)
+            except (TimeoutError, EOFError, OSError) as exc:
+                print("LOADPROFILE stop failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+
         deadline = time.time() + a.timeout
         last_state = 0.0
         last_action = 0.0
         while time.time() < deadline:
+            poll_load_profile()
             try:
                 msg = ws.recv(0.5)
             except (EOFError, OSError) as exc:
@@ -1436,6 +1541,7 @@ def main():
                 pass
         if actions_failed:
             ok = False
+        poll_load_profile(final=True)
         print(f"{time.time() - t0:7.2f}s condition {'met' if ok else 'NOT met (timeout)'}", flush=True)
         # Capture the visible page as soon as the wait condition is met: this is the
         # only direct evidence that the real client (not just its logs) rendered.
