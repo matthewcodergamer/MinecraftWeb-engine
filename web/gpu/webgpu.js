@@ -401,6 +401,12 @@
   function checkIndexed(kind, firstIndex, count, baseVertex, firstInstance) {
     const s = G.passState;
     const st = pipeStats(s.pipeline);
+    if (!st.first) {
+      // Which buffers this pipeline draws from (labels come from Java), once.
+      st.first = { kind, fmt: s.indexFormat, index: s.index && s.index.__mw ? [s.index.__mw.label, s.index.__mw.size] : null,
+        vertex: s.vertex.map((v) => (v ? [v[0].__mw ? v[0].__mw.label : '', v[0].__mw ? v[0].__mw.size : v[0].size, v[1]] : null)),
+        firstIndex, count, baseVertex, firstInstance };
+    }
     st.sub++;
     st.kinds[kind] = (st.kinds[kind] || 0) + 1;
     if (kind === 'indirect' && firstInstance !== 0 && !G.features.has('indirect-first-instance')) st.noop++;
