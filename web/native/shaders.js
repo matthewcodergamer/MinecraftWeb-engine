@@ -20,20 +20,39 @@
     return S.handles.length - 1;
   }
 
-  function loadScript(src) {
+  function loadScriptOnce(src) {
     return new Promise((res, rej) => {
       const s = document.createElement('script');
       s.src = src;
       s.onload = res;
-      s.onerror = () => rej(new Error('failed to load ' + src));
+      s.onerror = () => { s.remove(); rej(new Error('failed to load ' + src)); };
       document.head.appendChild(s);
     });
+  }
+
+  /** One dropped request (a CDN hiccup, e.g. while the Space is being redeployed) must not end the boot:
+   *  retry with backoff before giving up. The final error keeps the original message. */
+  async function withRetry(label, attemptFn) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await attemptFn(attempt);
+      } catch (e) {
+        if (attempt >= 3) throw e;
+        console.warn('[shaders] ' + label + ' failed (' + (e && e.message || e) + '); retry ' + (attempt + 1) + '/3');
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1) * (attempt + 1)));
+      }
+    }
+  }
+
+  function loadScript(src) {
+    return withRetry(src, (attempt) =>
+      loadScriptOnce(attempt ? src + (src.indexOf('?') >= 0 ? '&' : '?') + 'retry=' + attempt : src));
   }
 
   /** Both Emscripten loaders declare a global `Module`, so they are initialised one after the other. */
   S.init = async function (base) {
     await loadScript(base + 'vendor/twgsl.js');
-    S.twgsl = await globalThis.twgsl(base + 'vendor/twgsl.wasm');
+    S.twgsl = await withRetry('vendor/twgsl.wasm', () => globalThis.twgsl(base + 'vendor/twgsl.wasm'));
     // glslang's Emscripten runtime binds console.log/warn when it starts; route them through a capture hook
     // so compile errors end up in shaderc_result_get_error_message instead of only on the console.
     for (const k of ['log', 'warn', 'error']) {
@@ -41,7 +60,7 @@
       console[k] = (...a) => { if (S.capture) S.capture.push(a.join(' ')); else orig(...a); };
     }
     await loadScript(base + 'vendor/glslang.js');
-    S.glslang = await globalThis.glslang(base + 'vendor/glslang.wasm');
+    S.glslang = await withRetry('vendor/glslang.wasm', () => globalThis.glslang(base + 'vendor/glslang.wasm'));
   };
 
   // =================================================================== SPIR-V parsing

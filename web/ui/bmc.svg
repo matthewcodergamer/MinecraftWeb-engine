@@ -1,8 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Buy me a coffee">
-  <!-- Older Buy Me a Coffee mark: white illustrated cup and steam. The
-       surrounding brown tile is painted by the badge container. -->
-  <path fill="#ffffff" d="M12 21h30v19c0 8.6-5.2 14-14 14h-2c-8.8 0-14-5.4-14-14V21z"/>
-  <path fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" d="M42 27h4.5a8.5 8.5 0 0 1 0 17H42"/>
-  <path fill="#ffffff" d="M9 52h38v5H9z"/>
-  <path fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" opacity=".92" d="M21 12c0-3 3-4 3-7M32 12c0-3 3-4 3-7M43 12c0-3 3-4 3-7"/>
+  <!-- A white mug with rising steam. The brown tile behind it is painted by
+       the badge container; the rim line is cut out so the tile shows through. -->
+  <defs>
+    <mask id="bmc-rim" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#fff"/>
+      <rect x="10" y="28.8" width="34" height="2.2" fill="#000"/>
+    </mask>
+  </defs>
+  <path mask="url(#bmc-rim)" fill="#fff"
+        d="M12 26.5A2.5 2.5 0 0 1 14.5 24h25a2.5 2.5 0 0 1 2.5 2.5V47a7 7 0 0 1-7 7H19a7 7 0 0 1-7-7z"/>
+  <path fill="none" stroke="#fff" stroke-width="4.8" stroke-linecap="round" d="M42 31.5h3.6a6.9 6.9 0 0 1 0 13.8H42"/>
+  <g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round">
+    <path opacity=".8" d="M20 19.5c-2.8-2.5-2.8-4.8 0-7.2s2.8-4.8 0-7.2"/>
+    <path d="M27 19.5c-2.8-2.5-2.8-4.8 0-7.2s2.8-4.8 0-7.2"/>
+    <path opacity=".8" d="M34 19.5c-2.8-2.5-2.8-4.8 0-7.2s2.8-4.8 0-7.2"/>
+  </g>
 </svg>
