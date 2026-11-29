@@ -398,9 +398,10 @@ public final class ChunkBridge {
                 // the render loop) shares one browser thread, so the chunk count
                 // is the main cost: rd 8 is 289 chunks to generate and mesh, rd 4
                 // is 81. A 2-core laptop with an Intel GPU (the 2018 MacBook Pro
-                // class) starts at the phone distance instead of trying 8 and
-                // stepping down while the world keeps rebuilding.
-                rd = tier <= TIER_WEAK ? 4 : (tier == TIER_MID ? 6 : 8);
+                // class) starts at the distance the old adaptive loop ended at
+                // anyway, without the four full rebuilds on the way down. Every
+                // other desktop keeps the previous default of 8.
+                rd = weak ? 4 : 8;
             }
             rd = Math.max(2, Math.min(32, rd));
             // Fast graphics by default: fancy leaves, smooth lighting and
@@ -431,11 +432,9 @@ public final class ChunkBridge {
             try {
                 String requested = requestedClouds();
                 if (!requested.isEmpty()) {
-                    minecraft.options.cloudStatus().set(cloudStatus(requested, weak));
+                    minecraft.options.cloudStatus().set(cloudStatus(requested, mobile));
                 } else if (!cloudsDefaultApplied()) {
-                    // Fancy (volumetric) clouds are a full extra mesh pass; weak
-                    // GPUs get the flat vanilla FAST clouds by default.
-                    minecraft.options.cloudStatus().set(weak
+                    minecraft.options.cloudStatus().set(mobile
                             ? net.minecraft.client.CloudStatus.FAST
                             : net.minecraft.client.CloudStatus.FANCY);
                     markCloudsDefaultApplied();
@@ -446,10 +445,10 @@ public final class ChunkBridge {
             // Vanilla's simulation-distance option only accepts 5..32 and
             // rejects anything else (OptionInstance.set falls back to the
             // option's default), so the old mobile value of 4 never applied.
-            // 5 is the smallest legal value; on desktop the old default was 8,
-            // i.e. 289 chunks of random ticks, mobs and fluids on the page
-            // thread. The integrated server only ticks loaded chunks anyway.
-            int sim = Math.max(SIMULATION_MIN, Math.min(rd, tier >= TIER_STRONG ? 8 : SIMULATION_MIN));
+            // At render distance 4 the legal minimum of 5 already covers every
+            // loaded chunk, so weak devices and phones lose nothing visible.
+            // Other desktops keep the previous min(rd, 8).
+            int sim = weak ? SIMULATION_MIN : Math.max(SIMULATION_MIN, Math.min(rd, 8));
             minecraft.options.simulationDistance().set(sim);
             BrowserRuntime.report("perf-defaults", "rd=" + rd + " sim=" + sim + " mobile=" + mobile
                     + " tier=" + tier);
@@ -488,24 +487,22 @@ public final class ChunkBridge {
         return mobile ? CloudStatus.FAST : CloudStatus.FANCY;
     }
 
-    /**
-     * True once the tiered cloud default has been applied to this browser
-     * profile. v2: weak desktops now default to FAST; v1 had set FANCY on every
-     * desktop, so the key changed to apply the new default exactly once.
-     */
-    @JSBody(script = "try { return localStorage.getItem('mc_clouds_default_v2') === '1'; }"
+    /** True once the new cloud default has been applied to this browser profile. */
+    @JSBody(script = "try { return localStorage.getItem('mc_clouds_default_v1') === '1'; }"
             + " catch (e) { return false; }")
     private static native boolean cloudsDefaultApplied();
 
-    @JSBody(script = "try { localStorage.setItem('mc_clouds_default_v2', '1'); } catch (e) {}")
+    @JSBody(script = "try { localStorage.setItem('mc_clouds_default_v1', '1'); } catch (e) {}")
     private static native void markCloudsDefaultApplied();
 
     private static final int TIER_MOBILE = 0;
     private static final int TIER_WEAK = 1;
-    private static final int TIER_MID = 2;
-    private static final int TIER_STRONG = 3;
     /** Smallest value vanilla's simulationDistance option accepts. */
     private static final int SIMULATION_MIN = 5;
+    /** Render distance a non-weak desktop may drop to, once, if it cannot hold 28 FPS. */
+    private static final int ONE_SHOT_RD_FLOOR = 6;
+    /** Set after the single automatic render-distance drop for this session. */
+    private static boolean distanceAdapted;
 
     /**
      * Coarse desktop class from what the browser exposes. Weak: at most four
@@ -555,15 +552,16 @@ public final class ChunkBridge {
     private static native boolean adaptiveQuality();
 
     /**
-     * Adapts the canvas resolution while a world is open.
+     * Adapts quality while a world is open.
      *
-     * <p>It no longer touches render distance. Every change of that option makes
+     * <p>Render distance changes at most once. Every change of that option makes
      * vanilla's LevelRenderer drop its whole ViewArea and recompile every chunk
      * section ({@code allChanged()}), so the old 8 -> 7 -> 6 -> 5 -> 4 walk on
      * a slow laptop emptied the visible world four times in its first minute,
      * and each rebuild's compile load kept the frame rate low enough to trigger
-     * the next step. The starting distance now comes from the device tier in
-     * {@link #applyPerformanceDefaults} and stays put.</p>
+     * the next step. Weak devices now start at 4 (see
+     * {@link #applyPerformanceDefaults}); any other desktop that still stays
+     * under 28 FPS drops once, straight to 6.</p>
      *
      * <p>Resolution is only lowered when the GPU is the bottleneck (queue
      * latency close to the frame interval) and never during the first 20 s in a
@@ -593,7 +591,18 @@ public final class ChunkBridge {
         double bias = currentScaleBias();
         if (fps < 28) {
             highFpsStreak = 0;
-            if (bias > 0.6 && gpuBound(fps)) {
+            if (rd > ONE_SHOT_RD_FLOOR && !distanceAdapted) {
+                // A desktop that was not classed as weak but still cannot hold
+                // 28 FPS gets one drop straight to 6. That costs one rebuild,
+                // instead of the old one-chunk steps that rebuilt every 15 s.
+                if (++lowFpsStreak >= 3) {
+                    lowFpsStreak = 0;
+                    distanceAdapted = true;
+                    minecraft.options.renderDistance().set(ONE_SHOT_RD_FLOOR);
+                    BrowserRuntime.report("adaptive-rd",
+                            "fps=" + Math.round(fps) + " rd=" + ONE_SHOT_RD_FLOOR + " (one-time)");
+                }
+            } else if (bias > 0.6 && gpuBound(fps)) {
                 // Fill rate is the remaining cost, so step the backing store
                 // down by 10% every five seconds; CSS keeps the canvas
                 // full-screen and the browser upscales it. This is the lever

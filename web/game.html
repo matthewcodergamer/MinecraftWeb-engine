@@ -3326,7 +3326,7 @@
             // silently ignored and the client generated at its 12-chunk
             // desktop default, which is far too heavy for a browser tab.
             // Desktop no longer forces 8: the Java side picks the distance from
-            // the device tier (4 on a 2-core / Intel-GPU laptop, 6 mid, 8 fast),
+            // the device tier (4 on a 2-core / Intel-GPU laptop, 8 elsewhere),
             // and a forced 8 here overrode that on exactly the weak machines.
             if (params.has('rd')) brainQuery += '&rd=' + encodeURIComponent(params.get('rd'));
             else if (window.MCInput && MCInput.isTouch) brainQuery += '&rd=4';
