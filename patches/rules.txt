@@ -78,6 +78,7 @@ BODY_STATIC com.mojang.blaze3d.platform.DebugMemoryUntracker <clinit>()V -> mcpo
 # is constant inside a 4x4x4 biome cell, so cache it for about a second. Every other attribute
 # and reader falls through to the original three-argument method unchanged.
 BODY net.minecraft.world.attribute.EnvironmentAttributeReader getValue(Lnet/minecraft/world/attribute/EnvironmentAttribute;Lnet/minecraft/core/BlockPos;)Ljava/lang/Object; -> mcport.rt.patch.EnvironmentAttributePatches getValue
+BODY net.minecraft.world.attribute.EnvironmentAttributeMap$Entry applyModifier(Ljava/lang/Object;)Ljava/lang/Object; -> mcport.rt.patch.EnvironmentAttributePatches entryApplyModifier
 
 # --- Libraries: take the same fallback paths they use on JVMs without sun.misc.Unsafe ---------
 # Guava catches the failure (Exception|Error) and falls back to AtomicReferenceFieldUpdaterAtomicHelper.

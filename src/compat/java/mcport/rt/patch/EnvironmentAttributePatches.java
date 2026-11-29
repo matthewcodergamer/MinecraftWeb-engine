@@ -1,10 +1,14 @@
 package mcport.rt.patch;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.util.IdentityHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.attribute.EnvironmentAttribute;
+import net.minecraft.world.attribute.EnvironmentAttributeMap;
 import net.minecraft.world.attribute.EnvironmentAttributeReader;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.attribute.modifier.AttributeModifier;
+import net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -87,5 +91,60 @@ public final class EnvironmentAttributePatches {
             cache.put(key, value);
         }
         return value;
+    }
+
+    /** Overlay results per overlay argument: up to four (base, result) pairs each. */
+    private static final IdentityHashMap<Object, Object[]> OVERLAYS = new IdentityHashMap<>();
+    private static final int OVERLAY_SLOTS = 4;
+    private static final int MAX_OVERLAYS = 4096;
+
+    /**
+     * Replacement body for {@code EnvironmentAttributeMap.Entry.applyModifier(Value)}, whose
+     * vanilla body is {@code return this.modifier.apply(value, this.argument);}.
+     *
+     * <p>The integrated server asks for {@code NATURAL_MOB_SPAWNS} for every mob on every tick
+     * ({@code NaturalSpawner.createState}) and for every spawn attempt ({@code mobsAt}). Each
+     * biome layer applies {@link MobSpawnSettingsModifier.Overlay}, which merges two immutable
+     * {@code MobSpawnSettings} into a freshly built one: set/map containment checks, a builder
+     * and new weighted lists per call. On the throttled 2018-MacBook profile that merge was
+     * about 7% of all main-thread time.</p>
+     *
+     * <p>The merge is a pure function of its two immutable inputs, so the same (base, overlay)
+     * pair always yields an equal result; returning the result computed for that exact pair
+     * (by identity) is behaviour-preserving. Every other modifier is called exactly as before.
+     * The table is bounded and keyed by identity, so a datapack reload simply starts new entries.</p>
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static Object entryApplyModifier(EnvironmentAttributeMap.Entry entry, Object value) {
+        AttributeModifier modifier = entry.modifier();
+        Object argument = entry.argument();
+        if (!(modifier instanceof MobSpawnSettingsModifier.Overlay)) {
+            return modifier.apply(value, argument);
+        }
+        Object[] slots = OVERLAYS.get(argument);
+        if (slots != null) {
+            for (int i = 0; i < OVERLAY_SLOTS * 2; i += 2) {
+                if (slots[i] == value && slots[i] != null) {
+                    return slots[i + 1];
+                }
+            }
+        }
+        Object result = modifier.apply(value, argument);
+        if (value == null) {
+            return result;
+        }
+        if (slots == null) {
+            if (OVERLAYS.size() >= MAX_OVERLAYS) {
+                OVERLAYS.clear();
+            }
+            slots = new Object[OVERLAY_SLOTS * 2 + 1];
+            OVERLAYS.put(argument, slots);
+        }
+        // Round-robin replacement; the last element counts insertions.
+        int next = slots[OVERLAY_SLOTS * 2] == null ? 0 : (Integer) slots[OVERLAY_SLOTS * 2];
+        slots[next * 2] = value;
+        slots[next * 2 + 1] = result;
+        slots[OVERLAY_SLOTS * 2] = (next + 1) % OVERLAY_SLOTS;
+        return result;
     }
 }
