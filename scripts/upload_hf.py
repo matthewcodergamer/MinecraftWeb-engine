@@ -17,7 +17,7 @@ import sys
 import time
 import urllib.request
 
-from huggingface_hub import HfApi
+from huggingface_hub import CommitOperationAdd, HfApi
 
 ARCHIVE_MAGIC = b"MCRS"
 
@@ -290,23 +290,26 @@ def main() -> int:
         ("ui/bmc.svg", "ui/bmc.svg"),
         ("game.html", "index.html"),
     ]
-    uploaded = 0
+    # One commit for the whole shell: with a commit per file, a visitor loading
+    # mid-deploy could get the new play.html with the old gpu/webgpu.js, and the
+    # CDN would then keep that old script cached under the new ?v= build URL.
+    operations = []
     for source, destination in shell:
         source_path = os.path.join(web, source)
         if not os.path.exists(source_path):
             print(f"skipping missing shell file {source_path}")
             continue
         target = f"{path_in_repo}/{destination}" if path_in_repo else destination
-        print(f"uploading {source} -> {repo}:{target}")
-        api.upload_file(
-            path_or_fileobj=source_path,
-            path_in_repo=target,
+        print(f"staging {source} -> {repo}:{target}")
+        operations.append(CommitOperationAdd(path_in_repo=target, path_or_fileobj=source_path))
+    if operations:
+        api.create_commit(
             repo_id=repo,
             repo_type=repo_type,
-            commit_message=f"site: {destination}",
+            operations=operations,
+            commit_message=f"site: deploy browser shell ({len(operations)} files)",
         )
-        uploaded += 1
-    print(f"uploaded {uploaded} browser shell files to {repo}")
+    print(f"uploaded {len(operations)} browser shell files to {repo} in one commit")
 
     # Prove the public default URL, not just the uploaded bytes, shows the real
     # Java TitleScreen. Skip this when publishing to a subfolder, because the

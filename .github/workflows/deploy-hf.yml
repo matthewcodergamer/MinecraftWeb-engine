@@ -4,8 +4,9 @@ name: Deploy verified client to Hugging Face
 # workflow. The HF write token stays in repository secrets and is never printed,
 # checked in, or passed through this workflow's inputs.
 on:
-  # Manual only. The repository HF_TOKEN secret was stale on 2026-11-25 and
-  # must be rotated to a token with write access before dispatching this.
+  # Manual only: dispatch with the run id of a passing "Verify real Minecraft
+  # client in browser" run. Needs the HF_TOKEN secret (a write token for the
+  # Space and the wasm model repository); it was rotated on 2026-11-29.
   workflow_dispatch:
     inputs:
       run_id:
