@@ -24,9 +24,17 @@ SIGNATURE_CLASSES = [
     "net.minecraft.client.renderer.DynamicGpuData",
     "net.minecraft.client.renderer.DynamicGpuData$IndexedDraw",
     "com.mojang.blaze3d.systems.RenderSystem$AutoStorageIndexBuffer",
+    "net.minecraft.world.attribute.EnvironmentAttribute",
+    "net.minecraft.world.attribute.EnvironmentAttributeMap",
+    "net.minecraft.world.attribute.EnvironmentAttributeSystem$ValueSampler",
+    "net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier",
+    "net.minecraft.world.level.biome.MobSpawnSettings",
+    "net.minecraft.world.level.PotentialCalculator",
 ]
 SIGNATURE_PATTERNS = [
     r"^com/mojang/blaze3d/vertex/(StagingBuffer|UberGpuBuffer|TlsfAllocator)\$[A-Za-z0-9]+\.class$",
+    r"^net/minecraft/world/attribute/modifier/MobSpawnSettingsModifier\$[A-Za-z0-9]+\.class$",
+    r"^net/minecraft/world/attribute/EnvironmentAttributeMap\$[A-Za-z0-9]+\.class$",
 ]
 CALL_GRAPHS = [
     ("com.mojang.blaze3d.vertex.StagingBuffer", r".*"),
@@ -47,8 +55,27 @@ CALL_GRAPHS = [
     ("net.minecraft.world.attribute.EnvironmentAttributeReader", r".*"),
     ("net.minecraft.world.level.biome.BiomeManager", r".*"),
     ("net.minecraft.server.level.ServerChunkCache", r"(?i)tick"),
-    ("net.minecraft.world.level.NaturalSpawner", r"(?i)createState|spawnForChunk|mobsAt|getRoughBiome"),
+    ("net.minecraft.world.level.NaturalSpawner", r".*"),
+    ("net.minecraft.world.attribute.EnvironmentAttributeMap", r".*"),
+    ("net.minecraft.world.attribute.EnvironmentAttributeMap$Entry", r".*"),
+    ("net.minecraft.world.attribute.EnvironmentAttributeSystem$ValueSampler", r".*"),
+    ("net.minecraft.world.attribute.EnvironmentAttribute", r"(?i)isPositional|isFullResolution|isSpatially|defaultValue"),
+    ("net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier", r".*"),
+    ("net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier$Overlay", r".*"),
+    ("net.minecraft.world.level.biome.MobSpawnSettings", r"(?i)getMobSpawnCost|getMobs|<init>"),
+    ("net.minecraft.world.level.PotentialCalculator", r".*"),
+    ("net.minecraft.world.level.chunk.ChunkGenerator", r"(?i)getMobsAt"),
+    ("net.minecraft.server.level.ServerLevel", r"(?i)^tick$|tickChunk|tickCustomSpawners|guardEntityTick|lambda\$tick"),
+    ("net.minecraft.world.level.LocalMobCapCalculator", r".*"),
 ]
+
+# Members whose callers are listed (classes under these package prefixes are scanned).
+CALLERS_OF = [
+    "uploadTerrainBuffersToGpu",
+    "prepareChunkRenders",
+    "createFence",
+]
+CALLER_SCAN = ("net/minecraft/client/", "com/mojang/blaze3d/")
 
 MEMBER_REF = re.compile(r"//\s*(Method|InterfaceMethod|Field)\s+(\S+)")
 OPS = ("invokevirtual", "invokeinterface", "invokestatic", "invokespecial", "invokedynamic",
@@ -119,6 +146,37 @@ def main():
         print_signatures(cls)
     for cls, rx in CALL_GRAPHS:
         print_call_graph(cls, rx)
+    print_callers(names)
+
+
+def print_callers(names):
+    """Which methods (in a few packages) reference each member of CALLERS_OF."""
+    targets = [n for n in names if n.endswith(".class") and n.startswith(CALLER_SCAN)]
+    hits = {m: [] for m in CALLERS_OF}
+    for i in range(0, len(targets), 200):
+        batch = [n[:-6].replace("/", ".") for n in targets[i:i + 200]]
+        out = javap(["-c", "-p"] + batch)
+        cls, method = None, None
+        for line in out.splitlines():
+            if line.startswith(("public ", "class ", "final ", "abstract ", "interface ", "enum ")) or re.match(r"^\S.*(class|interface|enum) ", line):
+                m = re.search(r"(?:class|interface|enum)\s+(\S+)", line)
+                cls = m.group(1) if m else cls
+                continue
+            header = re.match(r"^\s{2}(?!\s)(.*\(.*\).*);$", line)
+            if header:
+                method = header.group(1)
+                continue
+            ref = MEMBER_REF.search(line)
+            if ref:
+                for name in CALLERS_OF:
+                    if ("." + name + ":") in ref.group(2):
+                        entry = f"{cls} :: {method}"
+                        if entry not in hits[name]:
+                            hits[name].append(entry)
+    for name, callers in hits.items():
+        print(f"## callers of {name}")
+        for c in callers[:40]:
+            print("   " + c)
 
 
 if __name__ == "__main__":
