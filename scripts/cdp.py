@@ -284,6 +284,63 @@ def summarize_cpu_profile(profile, top=35):
             print("PROFILE {:5.1f}% {:8.0f}ms  {}".format(
                 100.0 * micros / max(1, sum(inclusive_us.get(int(r.get("id")), 0) for r in roots)),
                 micros / 1000.0, label), flush=True)
+        print_profile_tree(nodes, by_id, parent, inclusive_us)
+
+
+def print_profile_tree(nodes, by_id, parent, inclusive_us,
+                       anchors=(("org.teavm.runtime.Fiber::start_0", 6),
+                                ("net.minecraft.client.Minecraft::runTick", 9),
+                                ("net.minecraft.server.MinecraftServer::tickChildren", 9)),
+                       min_pct=0.4):
+    """Top-down tree under the game's main phases, merged by function name.
+
+    The flat inclusive list says a phase is hot; the tree says which of its
+    callees owns the time (client tick vs. rendering vs. server entities).
+    """
+    children = {}
+    for node in nodes:
+        children[int(node.get("id"))] = [int(c) for c in (node.get("children") or [])]
+    total = sum(inclusive_us.get(int(n.get("id")), 0) for n in nodes if int(n.get("id")) not in parent)
+    if not total:
+        return
+
+    def label(node_id):
+        return _profile_label(by_id[node_id]).split(" (")[0]
+
+    def walk(ids, depth, prefix, max_depth):
+        merged = {}
+        for node_id in ids:
+            for child in children.get(node_id, ()):
+                merged.setdefault(label(child), []).append(child)
+        ranked = sorted(merged.items(), key=lambda kv: sum(inclusive_us.get(c, 0) for c in kv[1]), reverse=True)
+        for name, group in ranked:
+            micros = sum(inclusive_us.get(c, 0) for c in group)
+            pct = 100.0 * micros / total
+            if pct < min_pct:
+                break
+            print("PROFILE-TREE {:5.1f}% {}{}".format(pct, prefix, name), flush=True)
+            if depth < max_depth:
+                walk(group, depth + 1, prefix + "  ", max_depth)
+
+    for anchor, max_depth in anchors:
+        tops = []
+        for node in nodes:
+            node_id = int(node.get("id"))
+            if label(node_id) != anchor:
+                continue
+            up, nested = parent.get(node_id), False
+            while up is not None:
+                if label(up) == anchor:
+                    nested = True
+                    break
+                up = parent.get(up)
+            if not nested:
+                tops.append(node_id)
+        if not tops:
+            continue
+        micros = sum(inclusive_us.get(t, 0) for t in tops)
+        print("PROFILE-TREE {:5.1f}% {}".format(100.0 * micros / total, anchor), flush=True)
+        walk(tops, 1, "  ", max_depth)
 
 
 def main():

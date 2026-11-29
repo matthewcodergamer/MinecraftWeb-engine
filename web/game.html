@@ -3333,6 +3333,7 @@
             if (params.has('tier')) brainQuery += '&tier=' + encodeURIComponent(params.get('tier'));
             if (params.has('scale')) brainQuery += '&scale=' + encodeURIComponent(params.get('scale'));
             if (params.has('pacing')) brainQuery += '&pacing=' + encodeURIComponent(params.get('pacing'));
+            if (params.get('gpucheck') === '1') brainQuery += '&gpucheck=1';
             if (params.has('gfx')) brainQuery += '&gfx=' + encodeURIComponent(params.get('gfx'));
             if (params.has('clouds')) brainQuery += '&clouds=' + encodeURIComponent(params.get('clouds'));
             if (params.get('adaptive') === '0') brainQuery += '&adaptive=0';

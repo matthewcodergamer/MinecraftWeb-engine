@@ -94,28 +94,42 @@ jobs:
 
   mac:
     needs: pick-build
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macbook2018-default
+            os: macos-latest
+            gpu: "1"
             world: default
             tier: "1"
             throttle: "2"
+            extra: ""
           - name: betterpc-default
+            os: macos-latest
+            gpu: "1"
             world: default
             tier: "2"
             throttle: "1"
-          - name: macbook2018-flat
-            world: flat
+            extra: ""
+          # Diagnostics: validate every draw's index/vertex ranges and buffer
+          # write ordering on the real GPU, and on SwiftShader for comparison.
+          - name: gpucheck-metal
+            os: macos-latest
+            gpu: "1"
+            world: default
             tier: "1"
-            throttle: "2"
-          - name: betterpc-flat
-            world: flat
-            tier: "2"
             throttle: "1"
+            extra: "&gpucheck=1"
+          - name: gpucheck-swiftshader
+            os: ubuntu-latest
+            gpu: "0"
+            world: default
+            tier: "1"
+            throttle: "1"
+            extra: "&gpucheck=1"
     name: ${{ matrix.name }}
     steps:
       - name: Check out repository
@@ -144,10 +158,13 @@ jobs:
 
       - name: Machine
         run: |
-          sysctl -n machdep.cpu.brand_string || true
-          sysctl -n hw.ncpu || true
-          echo "RAM bytes: $(sysctl -n hw.memsize || true)"
-          system_profiler SPDisplaysDataType 2>/dev/null | head -30 || true
+          if [ "$(uname)" = "Darwin" ]; then
+            sysctl -n machdep.cpu.brand_string || true
+            sysctl -n hw.ncpu || true
+            echo "RAM bytes: $(sysctl -n hw.memsize || true)"
+          else
+            nproc; free -m | head -2
+          fi
 
       - name: Measure ${{ matrix.name }}
         env:
@@ -155,6 +172,8 @@ jobs:
           WORLD: ${{ matrix.world }}
           TIER: ${{ matrix.tier }}
           THROTTLE: ${{ matrix.throttle }}
+          EXTRA: ${{ matrix.extra }}
+          USE_GPU: ${{ matrix.gpu }}
         run: |
           set -euo pipefail
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
@@ -171,8 +190,11 @@ jobs:
           else
             CREATE="click=Singleplayer@TitleScreen;click=Create New World@CreateWorldScreen"
           fi
-          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0&tier=${TIER}" \
-            --gpu \
+          GPU_FLAG=""
+          if [ "$USE_GPU" = "1" ]; then GPU_FLAG="--gpu"; fi
+          if [ "$(uname)" != "Darwin" ]; then export CHROME=/usr/bin/google-chrome; fi
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0&tier=${TIER}${EXTRA}" \
+            $GPU_FLAG \
             --emulate-focus \
             --cpu-throttle "$THROTTLE" \
             --window-size 1440,900 \
@@ -197,6 +219,6 @@ jobs:
           {
             echo "### ${{ matrix.name }}"
             echo '```'
-            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ )|perf-defaults|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -120 || true
+            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ )|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -400 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -120,6 +120,10 @@
         },
       }), 20000, 'WebGPU device request');
       G.features = new Set(requiredFeatures);
+      // Draw checks are diagnostics for QA runs (?gpucheck=1); never on by default.
+      CHECK.on = /[?&]gpucheck=1/.test(location.search) || !!globalThis.__mcGpuCheck;
+      CHECK.idxBudget = 3000000;
+      if (CHECK.on) console.log('[GPUCHECK] enabled; features=' + requiredFeatures.join(','));
       G.queue = G.device.queue;
       G.fanIndexBuffers.clear();
       G.device.lost.then((info) => {
@@ -236,7 +240,9 @@
     const alignment = (usage & B_UNIFORM) ? 16 : 4;
     const padded = Math.max(alignment, Math.ceil(size / alignment) * alignment);
     const buf = G.device.createBuffer({ size: padded, usage: u, label: label || undefined });
-    return put({ kind: 'buffer', buf, size, usage, shadow: 0 });
+    const b = { kind: 'buffer', buf, size, usage, shadow: 0, label: label || '' };
+    buf.__mw = b;
+    return put(b);
   };
 
   // GPU objects closed mid-frame may still be referenced by recorded, unsubmitted commands: destroy after submit.
@@ -305,12 +311,151 @@
     }
   }
 
+  // ------------------------------------------------------------------ draw checks (?gpucheck=1, diagnostics only)
+  // Mirrors what the GPU actually receives for index and indirect buffers and
+  // validates every draw's index/vertex ranges against the bound buffers. It
+  // also flags write-ordering hazards between immediate queue writes and copies
+  // still recorded in the unsubmitted encoder. Nothing here runs in production.
+  const CHECK = { on: false, pipes: new Map(), samples: [], hazards: { overlap: 0, afterBind: 0, samples: [] },
+    lastReport: 0, frames: 0, idxBudget: 0, wgsl: new Set(), epoch: 1 };
+  G.check = CHECK;
+  function mirrorOf(b) {
+    if (!(b.usage & (B_INDEX | B_INDIRECT))) return null;
+    if (!b.mirror) b.mirror = new Uint8Array(Math.ceil(b.size / 4) * 4 + 4);
+    return b.mirror;
+  }
+  function checkPending(b, start, end, how) {
+    // An immediate queue write lands before every copy recorded in the open
+    // encoder, so if one of those copies targets the same bytes it will later
+    // overwrite the newer data with older data.
+    const list = b.pending;
+    if (list && list.epoch === CHECK.epoch) {
+      for (let i = 0; i < list.length; i += 2) {
+        if (start < list[i + 1] && list[i] < end) {
+          CHECK.hazards.overlap++;
+          if (CHECK.hazards.samples.length < 8) {
+            CHECK.hazards.samples.push({ kind: 'immediate-write-under-pending-copy', how, label: b.label, usage: b.usage,
+              size: b.size, write: [start, end], pending: [list[i], list[i + 1]], frame: G.frame });
+          }
+          break;
+        }
+      }
+    }
+    if (b.boundEpoch === CHECK.epoch && (b.usage & (B_INDEX | B_VERTEX))) {
+      CHECK.hazards.afterBind++;
+      if (CHECK.hazards.samples.length < 8) {
+        CHECK.hazards.samples.push({ kind: 'immediate-write-after-bind', how, label: b.label, usage: b.usage,
+          size: b.size, write: [start, end], frame: G.frame });
+      }
+    }
+  }
+  function notePending(b, start, end) {
+    let list = b.pending;
+    if (!list || list.epoch !== CHECK.epoch) { list = b.pending = []; list.epoch = CHECK.epoch; }
+    if (list.length < 512) list.push(start, end);
+  }
+  function pipeStats(p) {
+    const name = (p && p.desc && p.desc.name) || '?';
+    let st = CHECK.pipes.get(name);
+    if (!st) {
+      st = { draws: 0, sub: 0, invalid: 0, ibOob: 0, vOob: 0, noop: 0, unchecked: 0, skipped: 0, kinds: {} };
+      CHECK.pipes.set(name, st);
+      logPipelineOnce(p, name);
+    }
+    return st;
+  }
+  function logPipelineOnce(p, name) {
+    if (CHECK.wgsl.has(name) || !p || !p.desc) return;
+    CHECK.wgsl.add(name);
+    if (!/terrain|solid|cutout|translucent|tripwire|section|block|multidraw/i.test(name)) return;
+    const d = p.desc;
+    const code = (p.modules && p.modules.vertex && p.modules.vertex.code) || '';
+    // Interface only (bindings, inputs, builtins): enough to see how a draw
+    // finds its section transform, without dumping shader bodies.
+    const iface = code.split('\n').filter((l) => /@location|@binding|@builtin|^\s*struct\s/.test(l))
+      .map((l) => l.trim()).slice(0, 40);
+    console.log('[GPUCHECK-PIPE] ' + name + ' ' + JSON.stringify({ vertexBuffers: d.vertexBuffers, attribs: d.attribs,
+      uniforms: d.uniforms.map((u) => u.name + ':' + u.type), topology: d.topology, iface }));
+  }
+  function vertexCapacity(s) {
+    const d = s.pipeline && s.pipeline.desc;
+    if (!d) return Infinity;
+    let cap = Infinity;
+    for (const vb of d.vertexBuffers) {
+      if (vb.step || !vb.stride) continue;
+      const bound = s.vertex[vb.slot];
+      if (!bound) return -1;
+      const size = bound[0].__mw ? bound[0].__mw.size : bound[0].size;
+      cap = Math.min(cap, Math.floor((size - bound[1]) / vb.stride));
+    }
+    return cap;
+  }
+  function checkSample(st, sample) {
+    if (CHECK.samples.length < 16) CHECK.samples.push(sample);
+  }
+  function checkIndexed(kind, firstIndex, count, baseVertex, firstInstance) {
+    const s = G.passState;
+    const st = pipeStats(s.pipeline);
+    st.sub++;
+    st.kinds[kind] = (st.kinds[kind] || 0) + 1;
+    if (kind === 'indirect' && firstInstance !== 0 && !G.features.has('indirect-first-instance')) st.noop++;
+    const ib = s.index && s.index.__mw;
+    if (!ib || count <= 0) return;
+    const bpi = s.indexFormat === 'uint32' ? 4 : 2;
+    const ibCount = Math.floor(ib.size / bpi);
+    const name = (s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?';
+    if (firstIndex < 0 || firstIndex + count > ibCount) {
+      st.ibOob++;
+      checkSample(st, { problem: 'index-range', pipe: name, kind, fmt: s.indexFormat, firstIndex, count, baseVertex,
+        ibSize: ib.size, ibLabel: ib.label, frame: G.frame });
+      return;
+    }
+    if (!ib.mirror || ib.mirrorBad) { st.unchecked++; return; }
+    if (CHECK.idxBudget < count) { st.skipped++; return; }
+    CHECK.idxBudget -= count;
+    const view = bpi === 4 ? new Uint32Array(ib.mirror.buffer, firstIndex * 4, count)
+      : new Uint16Array(ib.mirror.buffer, firstIndex * 2, count);
+    const restart = bpi === 4 ? 0xFFFFFFFF : 0xFFFF;
+    let mn = Infinity, mx = -1;
+    for (let i = 0; i < count; i++) {
+      const v = view[i];
+      if (v === restart) continue;
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+    if (mx < 0) return;
+    const cap = vertexCapacity(s);
+    if (baseVertex + mn < 0 || baseVertex + mx >= cap) {
+      st.vOob++;
+      const d = s.pipeline.desc;
+      const head = Array.from(view.subarray(0, Math.min(12, count)));
+      checkSample(st, { problem: 'vertex-range', pipe: name, kind, fmt: s.indexFormat, firstIndex, count, baseVertex,
+        minIndex: mn, maxIndex: mx, capacity: cap, head, ibSize: ib.size, ibLabel: ib.label,
+        vertex: d.vertexBuffers.map((vb) => { const v = s.vertex[vb.slot];
+          return v ? { slot: vb.slot, stride: vb.stride, size: v[0].__mw ? v[0].__mw.size : v[0].size, offset: v[1],
+            label: v[0].__mw ? v[0].__mw.label : '' } : { slot: vb.slot, missing: true }; }),
+        frame: G.frame });
+    }
+  }
+  function checkReport() {
+    const now = performance.now();
+    if (now - CHECK.lastReport < 10000) return;
+    CHECK.lastReport = now;
+    const pipes = Array.from(CHECK.pipes.entries()).sort((a, b) => b[1].sub - a[1].sub).slice(0, 14)
+      .map(([n, st]) => Object.assign({ pipe: n }, st));
+    console.log('[GPUCHECK] ' + JSON.stringify({ frame: G.frame, pipes, hazards: { overlap: CHECK.hazards.overlap,
+      afterBind: CHECK.hazards.afterBind } }));
+    if (CHECK.samples.length) console.log('[GPUCHECK-SAMPLES] ' + JSON.stringify(CHECK.samples.splice(0, 8)));
+    if (CHECK.hazards.samples.length) console.log('[GPUCHECK-HAZARDS] ' + JSON.stringify(CHECK.hazards.samples.splice(0, 8)));
+  }
+
   /** Buffer write ordered with recorded commands: data goes through a transient chunk + copyBufferToBuffer. */
   G.writeBufferStaged = function (dst, dstOffset, srcAddr, size) {
     if (size <= 0) return;
     G.stats.bufferWrites++;
     G.stats.bufferWriteBytes += size;
     const b = G.obj[dst];
+    if (CHECK.on) return writeBufferStagedChecked(b, dstOffset, srcAddr, size);
     if (G.passState) {
       // Mapped ring buffers (dynamic uniforms, cloud meshes) are flushed from
       // writeData() while a render pass is open. queue.writeBuffer is not an
@@ -350,9 +495,62 @@
     encoder().copyBufferToBuffer(chunk.buf, off, b.buf, dstOffset, Math.min(n, limit));
   };
 
+  /** writeBufferStaged with draw-check bookkeeping; the GPU commands are identical. */
+  function writeBufferStagedChecked(b, dstOffset, srcAddr, size) {
+    const u8 = H().u8;
+    const mirror = mirrorOf(b);
+    if (G.passState) {
+      if (!b.shadow) b.shadow = H().calloc(Math.max(4, b.size));
+      if (!(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) {
+        u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
+      }
+      const start = dstOffset & ~3, pre = dstOffset - start;
+      const n = Math.min(Math.ceil((pre + size) / 4) * 4, Math.max(4, b.buf.size - start));
+      checkPending(b, start, start + n, 'in-pass');
+      if (mirror) mirror.set(u8.subarray(b.shadow + start, b.shadow + start + Math.min(n, mirror.length - start)), start);
+      G.queue.writeBuffer(b.buf, start, u8, b.shadow + start, n);
+      return;
+    }
+    if (dstOffset % 4) {
+      G.submit();
+      const start = dstOffset & ~3, pre = dstOffset - start;
+      const n = Math.ceil((pre + size) / 4) * 4;
+      const tmp = new Uint8Array(n);
+      if (b.shadow) tmp.set(u8.subarray(b.shadow + start, b.shadow + start + n));
+      tmp.set(u8.subarray(srcAddr, srcAddr + size), pre);
+      if (mirror) mirror.set(tmp.subarray(0, Math.min(n, mirror.length - start)), start);
+      G.queue.writeBuffer(b.buf, start, tmp);
+      return;
+    }
+    const n = Math.ceil(size / 4) * 4;
+    const off = G.transientAlloc(n, 4);
+    const chunk = G.lastTransient;
+    u8.copyWithin(chunk.shadow + off, srcAddr, srcAddr + size);
+    if (n > size) u8.fill(0, chunk.shadow + off + size, chunk.shadow + off + n);
+    if (b.shadow && b.shadow !== srcAddr + 0 && !(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) {
+      u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
+    }
+    endPass();
+    const limit = b.buf.size - dstOffset;
+    const len = Math.min(n, limit);
+    if (mirror) mirror.set(u8.subarray(chunk.shadow + off, chunk.shadow + off + Math.min(len, mirror.length - dstOffset)), dstOffset);
+    notePending(b, dstOffset, dstOffset + len);
+    encoder().copyBufferToBuffer(chunk.buf, off, b.buf, dstOffset, len);
+  }
+
   G.copyBuffer = function (src, srcOff, dst, dstOff, size) {
     endPass();
-    encoder().copyBufferToBuffer(G.obj[src].buf, srcOff, G.obj[dst].buf, dstOff, Math.ceil(size / 4) * 4);
+    const len = Math.ceil(size / 4) * 4;
+    if (CHECK.on) {
+      const s = G.obj[src], d = G.obj[dst];
+      const dm = mirrorOf(d);
+      if (dm) {
+        if (s.mirror && !s.mirrorBad) dm.set(s.mirror.subarray(srcOff, Math.min(srcOff + len, s.mirror.length)), dstOff);
+        else d.mirrorBad = true;
+      }
+      notePending(d, dstOff, dstOff + len);
+    }
+    encoder().copyBufferToBuffer(G.obj[src].buf, srcOff, G.obj[dst].buf, dstOff, len);
   };
 
   // ------------------------------------------------------------------ textures
@@ -854,6 +1052,7 @@
     if (!prev && !buf) return;
     s.vertex[slot] = buf ? [buf, offset] : null;
     if (buf) G.pass.setVertexBuffer(slot, buf, offset);
+    if (CHECK.on && buf) buf.__mw.boundEpoch = CHECK.epoch;
   };
 
   G.setIndexBuffer = function (bufId, is32) {
@@ -865,6 +1064,7 @@
     s.indexFormat = format;
     s.index = buf;
     if (buf) G.pass.setIndexBuffer(buf, format);
+    if (CHECK.on && buf) buf.__mw.boundEpoch = CHECK.epoch;
   };
 
   G.setScissor = function (enabled, x, y, w, h) {
@@ -1105,7 +1305,18 @@
     const s = G.passState;
     if (!s) return;
     s.drawIndexed = false;
-    if (!bindAndValidate()) return;
+    if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
+    if (CHECK.on) {
+      const st = pipeStats(s.pipeline);
+      st.sub++;
+      st.kinds.array = (st.kinds.array || 0) + 1;
+      const cap = vertexCapacity(s);
+      if (firstVertex < 0 || firstVertex + vertexCount > cap) {
+        st.vOob++;
+        checkSample(st, { problem: 'array-range', pipe: s.pipeline.desc.name, firstVertex, vertexCount, capacity: cap,
+          frame: G.frame });
+      }
+    }
     const p = s.pipeline;
     if (p && p.desc && p.desc.topology === 'TRIANGLE_FAN' && vertexCount >= 3) {
       // Expand the fan into triangles. The base vertex is passed as baseVertex
@@ -1123,7 +1334,8 @@
     const s = G.passState;
     if (!s) return;
     s.drawIndexed = true;
-    if (!s.index || !bindAndValidate()) return;
+    if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
+    if (CHECK.on) { pipeStats(s.pipeline).draws++; checkIndexed('direct', firstIndex, indexCount, baseVertex, firstInstance); }
     G.pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
     G.stats.draws++;
   };
@@ -1133,8 +1345,15 @@
     const s = G.passState;
     if (!s) return;
     s.drawIndexed = true;
-    if (!s.index || !bindAndValidate()) return;
+    if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
     const dv = H().dv;
+    if (CHECK.on) {
+      pipeStats(s.pipeline).draws++;
+      for (let i = 0; i < drawCount; i++) {
+        const p = addr + i * 12;
+        checkIndexed('multi', dv.getInt32(p, true), dv.getInt32(p + 4, true), dv.getInt32(p + 8, true), 0);
+      }
+    }
     for (let i = 0; i < drawCount; i++) {
       const p = addr + i * 12;
       G.pass.drawIndexed(dv.getInt32(p + 4, true), 1, dv.getInt32(p, true), dv.getInt32(p + 8, true), 0);
@@ -1146,7 +1365,19 @@
     const s = G.passState;
     if (!s) return;
     s.drawIndexed = true;
-    if (!s.index || !bindAndValidate()) return;
+    if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
+    if (CHECK.on) {
+      pipeStats(s.pipeline).draws++;
+      const ind = G.obj[bufId];
+      const m = ind.mirror && !ind.mirrorBad ? new DataView(ind.mirror.buffer) : null;
+      for (let i = 0; i < drawCount; i++) {
+        const o = offset + i * 20;
+        if (!m || o + 20 > ind.mirror.length) { pipeStats(s.pipeline).unchecked++; continue; }
+        // [indexCount, instanceCount, firstIndex, baseVertex, firstInstance]
+        checkIndexed('indirect', m.getUint32(o + 8, true), m.getUint32(o, true), m.getInt32(o + 12, true),
+          m.getUint32(o + 16, true));
+      }
+    }
     for (let i = 0; i < drawCount; i++) G.pass.drawIndexedIndirect(G.obj[bufId].buf, offset + i * 20);
     G.stats.draws += drawCount;
   };
@@ -1155,7 +1386,8 @@
     const s = G.passState;
     if (!s) return;
     s.drawIndexed = false;
-    if (!bindAndValidate()) return;
+    if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
+    if (CHECK.on) { const st = pipeStats(s.pipeline); st.draws++; st.sub += drawCount; st.kinds.arrayIndirect = (st.kinds.arrayIndirect || 0) + drawCount; }
     for (let i = 0; i < drawCount; i++) G.pass.drawIndirect(G.obj[bufId].buf, offset + i * 16);
     G.stats.draws += drawCount;
   };
@@ -1168,6 +1400,7 @@
       G.encoder = null;
       G.stats.submits++;
     }
+    CHECK.epoch++;
     clearUniformUsed = 0;
     if (G.deferred.length) {
       const list = G.deferred;
@@ -1378,5 +1611,9 @@
       });
     }
     if ((G.frame & 511) === 0) trimCaches();
+    if (CHECK.on) {
+      CHECK.idxBudget = 3000000;
+      checkReport();
+    }
   };
 })();
