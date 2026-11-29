@@ -160,7 +160,11 @@ jobs:
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
           SERVER_PID=$!
           trap "kill $SERVER_PID" EXIT
-          sleep 2
+          for i in $(seq 1 30); do
+            curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break
+            sleep 1
+          done
+          curl -fsSI "http://127.0.0.1:8766/minecraft-java-edition-v26.3.wasm" | head -5
           TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 5000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$WORLD" = "flat" ]; then
             CREATE="click=Singleplayer@TitleScreen;click=World@CreateWorldScreen;cycle=World Type|Superflat;click=Create New World@CreateWorldScreen"
