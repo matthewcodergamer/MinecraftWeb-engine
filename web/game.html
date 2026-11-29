@@ -3333,7 +3333,10 @@
             if (params.has('tier')) brainQuery += '&tier=' + encodeURIComponent(params.get('tier'));
             if (params.has('scale')) brainQuery += '&scale=' + encodeURIComponent(params.get('scale'));
             if (params.has('pacing')) brainQuery += '&pacing=' + encodeURIComponent(params.get('pacing'));
+            // GPU diagnostics for QA runs (draw checks, handle reuse, write ordering).
             if (params.get('gpucheck') === '1') brainQuery += '&gpucheck=1';
+            if (params.get('noreuse') === '1') brainQuery += '&noreuse=1';
+            if (params.get('gpuorder') === 'split') brainQuery += '&gpuorder=split';
             if (params.has('gfx')) brainQuery += '&gfx=' + encodeURIComponent(params.get('gfx'));
             if (params.has('clouds')) brainQuery += '&clouds=' + encodeURIComponent(params.get('clouds'));
             if (params.get('adaptive') === '0') brainQuery += '&adaptive=0';

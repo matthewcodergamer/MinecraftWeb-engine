@@ -123,6 +123,20 @@ jobs:
             tier: "1"
             throttle: "1"
             extra: "&gpucheck=1"
+          - name: gpucheck-metal-noreuse
+            os: macos-latest
+            gpu: "1"
+            world: default
+            tier: "1"
+            throttle: "1"
+            extra: "&gpucheck=1&noreuse=1"
+          - name: gpucheck-metal-split
+            os: macos-latest
+            gpu: "1"
+            world: default
+            tier: "1"
+            throttle: "1"
+            extra: "&gpucheck=1&gpuorder=split"
           - name: gpucheck-swiftshader
             os: ubuntu-latest
             gpu: "0"

@@ -53,9 +53,9 @@
   function put(o) {
     o.serial = ++G.nextSerial;
     countLive(o.kind, 1);
-    // Draw checks never reuse a handle slot, so a stale Java handle shows up
-    // as a dead-handle use instead of silently addressing a newer object.
-    if (G.free.length && !CHECK.on) { const i = G.free.pop(); G.obj[i] = o; return i; }
+    // With ?noreuse=1 a freed handle slot is never handed out again, so a stale
+    // Java handle shows up as a dead-handle use instead of addressing a newer object.
+    if (G.free.length && !CHECK.noReuse) { const i = G.free.pop(); G.obj[i] = o; return i; }
     G.obj.push(o);
     return G.obj.length - 1;
   }
@@ -124,6 +124,9 @@
       G.features = new Set(requiredFeatures);
       // Draw checks are diagnostics for QA runs (?gpucheck=1); never on by default.
       CHECK.on = /[?&]gpucheck=1/.test(location.search) || !!globalThis.__mcGpuCheck;
+      CHECK.noReuse = /[?&]noreuse=1/.test(location.search);
+      ORDER.split = /[?&]gpuorder=split/.test(location.search);
+      if (ORDER.split) console.log('[GPUCHECK] write ordering: split passes around geometry writes');
       CHECK.idxBudget = 3000000;
       if (CHECK.on) console.log('[GPUCHECK] enabled; features=' + requiredFeatures.join(','));
       G.queue = G.device.queue;
@@ -452,7 +455,8 @@
     const pipes = Array.from(CHECK.pipes.entries()).sort((a, b) => b[1].sub - a[1].sub).slice(0, 14)
       .map(([n, st]) => Object.assign({ pipe: n }, st));
     console.log('[GPUCHECK] ' + JSON.stringify({ frame: G.frame, pipes, hazards: { overlap: CHECK.hazards.overlap,
-      afterBind: CHECK.hazards.afterBind }, deadHandles: CHECK.dead || 0, errors: G.errors.length,
+      afterBind: CHECK.hazards.afterBind }, deadHandles: CHECK.dead || 0, noReuse: !!CHECK.noReuse,
+      passSplits: ORDER.splits, errors: G.errors.length,
       lastErrors: G.errors.slice(-3) }));
     if (CHECK.samples.length) console.log('[GPUCHECK-SAMPLES] ' + JSON.stringify(CHECK.samples.splice(0, 8)));
     if (CHECK.hazards.samples.length) console.log('[GPUCHECK-HAZARDS] ' + JSON.stringify(CHECK.hazards.samples.splice(0, 8)));
@@ -464,63 +468,45 @@
     G.stats.bufferWrites++;
     G.stats.bufferWriteBytes += size;
     const b = G.obj[dst];
-    if (CHECK.on) return writeBufferStagedChecked(b, dstOffset, srcAddr, size);
     if (G.passState) {
+      if (ORDER.split && (b.usage & (B_VERTEX | B_INDEX | B_INDIRECT))) {
+        // Geometry written while a pass is open: an immediate queue write would
+        // land before every command already recorded in this encoder, so both
+        // the draws recorded before it (which must see the old data) and the
+        // copies recorded before it (which must not overwrite it) would be
+        // wrong. Close the pass, record the copy in order, and reopen it.
+        splitPass(() => writeOrdered(b, dstOffset, srcAddr, size));
+        return;
+      }
       // Mapped ring buffers (dynamic uniforms, cloud meshes) are flushed from
       // writeData() while a render pass is open. queue.writeBuffer is not an
       // encoder command, so writing directly keeps the pass and its recorded
       // draws alive; ending the pass here used to null passState and crash the
       // next setPipeline.
-      if (!b.shadow) b.shadow = H().calloc(Math.max(4, b.size));
-      if (!(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) {
-        H().u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
-      }
-      const start = dstOffset & ~3, pre = dstOffset - start;
-      const n = Math.min(Math.ceil((pre + size) / 4) * 4, Math.max(4, b.buf.size - start));
-      G.queue.writeBuffer(b.buf, start, H().u8, b.shadow + start, n);
-      return;
-    }
-    if (dstOffset % 4) {
-      // unaligned destination: flush everything recorded so far and write directly through the queue
-      G.submit();
-      const start = dstOffset & ~3, pre = dstOffset - start;
-      const n = Math.ceil((pre + size) / 4) * 4;
-      const tmp = new Uint8Array(n);
-      if (b.shadow) tmp.set(H().u8.subarray(b.shadow + start, b.shadow + start + n));
-      tmp.set(H().u8.subarray(srcAddr, srcAddr + size), pre);
-      G.queue.writeBuffer(b.buf, start, tmp);
-      return;
-    }
-    const n = Math.ceil(size / 4) * 4;
-    const off = G.transientAlloc(n, 4);
-    const chunk = G.lastTransient;
-    H().u8.copyWithin(chunk.shadow + off, srcAddr, srcAddr + size);
-    if (n > size) H().u8.fill(0, chunk.shadow + off + size, chunk.shadow + off + n);
-    if (b.shadow && b.shadow !== srcAddr + 0 && !(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) {
-      H().u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
-    }
-    endPass();
-    const limit = b.buf.size - dstOffset;
-    encoder().copyBufferToBuffer(chunk.buf, off, b.buf, dstOffset, Math.min(n, limit));
-  };
-
-  /** writeBufferStaged with draw-check bookkeeping; the GPU commands are identical. */
-  function writeBufferStagedChecked(b, dstOffset, srcAddr, size) {
-    const u8 = H().u8;
-    const mirror = mirrorOf(b);
-    if (G.passState) {
+      const u8 = H().u8;
       if (!b.shadow) b.shadow = H().calloc(Math.max(4, b.size));
       if (!(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) {
         u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
       }
       const start = dstOffset & ~3, pre = dstOffset - start;
       const n = Math.min(Math.ceil((pre + size) / 4) * 4, Math.max(4, b.buf.size - start));
-      checkPending(b, start, start + n, 'in-pass');
-      if (mirror) mirror.set(u8.subarray(b.shadow + start, b.shadow + start + Math.min(n, mirror.length - start)), start);
+      if (CHECK.on) {
+        checkPending(b, start, start + n, 'in-pass');
+        const mirror = mirrorOf(b);
+        if (mirror) mirror.set(u8.subarray(b.shadow + start, b.shadow + start + Math.min(n, mirror.length - start)), start);
+      }
       G.queue.writeBuffer(b.buf, start, u8, b.shadow + start, n);
       return;
     }
+    writeOrdered(b, dstOffset, srcAddr, size);
+  };
+
+  /** The write as an encoder command (or a submit + queue write when unaligned); no pass may be open. */
+  function writeOrdered(b, dstOffset, srcAddr, size) {
+    const u8 = H().u8;
+    const mirror = CHECK.on ? mirrorOf(b) : null;
     if (dstOffset % 4) {
+      // unaligned destination: flush everything recorded so far and write directly through the queue
       G.submit();
       const start = dstOffset & ~3, pre = dstOffset - start;
       const n = Math.ceil((pre + size) / 4) * 4;
@@ -540,11 +526,54 @@
       u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
     }
     endPass();
-    const limit = b.buf.size - dstOffset;
-    const len = Math.min(n, limit);
-    if (mirror) mirror.set(u8.subarray(chunk.shadow + off, chunk.shadow + off + Math.min(len, mirror.length - dstOffset)), dstOffset);
-    notePending(b, dstOffset, dstOffset + len);
+    const len = Math.min(n, b.buf.size - dstOffset);
+    if (CHECK.on) {
+      if (mirror) mirror.set(u8.subarray(chunk.shadow + off, chunk.shadow + off + Math.min(len, mirror.length - dstOffset)), dstOffset);
+      notePending(b, dstOffset, dstOffset + len);
+    }
     encoder().copyBufferToBuffer(chunk.buf, off, b.buf, dstOffset, len);
+  }
+
+  // Write-ordering mode. 'split' (?gpuorder=split) closes and reopens the open
+  // render pass around geometry writes so they keep GL's command order.
+  const ORDER = { split: false, splits: 0 };
+  G.order = ORDER;
+
+  /**
+   * Close the open render pass, run recordCopy (an encoder-ordered write), then
+   * reopen the pass on the same attachments with load ops and the same bound
+   * state. Draws recorded before the write see the old data, draws after it the
+   * new data, exactly as in the GL command stream Java issued.
+   */
+  function splitPass(recordCopy) {
+    const s = G.passState;
+    const d = s.desc;
+    G.pass.end();
+    G.pass = null;
+    G.passState = null;
+    recordCopy();
+    const colorAttachments = d.colors.map((c) => (c ? { view: attachmentView(G.obj[c[0]], c[1]), loadOp: 'load', storeOp: 'store' } : null));
+    let depthStencilAttachment;
+    if (d.depth) {
+      const v = G.obj[d.depth[0]];
+      depthStencilAttachment = { view: attachmentView(v, 0), depthLoadOp: 'load', depthStoreOp: 'store' };
+      if (hasStencil(v.tex.format)) Object.assign(depthStencilAttachment, { stencilLoadOp: 'load', stencilStoreOp: 'store' });
+    }
+    G.pass = encoder().beginRenderPass({ colorAttachments, depthStencilAttachment });
+    G.pass.setViewport(0, 0, s.width, s.height, 0, 1);
+    if (s.scissor) G.pass.setScissorRect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3]);
+    if (s.variant) G.pass.setPipeline(s.variant.pipeline);
+    for (let i = 0; i < s.vertex.length; i++) {
+      const v = s.vertex[i];
+      if (v) G.pass.setVertexBuffer(i, v[0], v[1]);
+    }
+    if (s.index) G.pass.setIndexBuffer(s.index, s.indexFormat);
+    // Bind groups are per pass: force the next draw to set them again.
+    s.lastPlan = null;
+    s.lastOffsets = null;
+    G.passState = s;
+    G.stats.passes++;
+    ORDER.splits++;
   }
 
   G.copyBuffer = function (src, srcOff, dst, dstOff, size) {
@@ -1024,7 +1053,7 @@
     const mip = first ? G.obj[first[0]].baseMip : 0;
     const tw = Math.max(1, tex.w >> mip), th = Math.max(1, tex.h >> mip);
     G.passState = { width: tw, height: th, pipeline: null, variant: null, vertex: [], index: null, indexFormat: 'uint32',
-      area: d.area, depthFormat, lastPlan: null, lastOffsets: null, scissor: null };
+      area: d.area, depthFormat, lastPlan: null, lastOffsets: null, scissor: null, desc: d };
     G.pass.setViewport(0, 0, tw, th, 0, 1);
     const [x, y, w, h] = clampRect(d.area, tw, th);
     G.pass.setScissorRect(x, y, w, h);
