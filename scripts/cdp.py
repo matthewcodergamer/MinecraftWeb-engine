@@ -323,6 +323,17 @@ def main():
                     help="duration of the CPU profile in seconds (default 20)")
     ap.add_argument("--cpu-profile-interval", type=int, default=1000,
                     help="CPU profile sampling interval in microseconds (default 1000)")
+    ap.add_argument("--window-size", default="1280,720",
+                    help="browser window size in CSS pixels, e.g. 1440,900 (default 1280,720)")
+    ap.add_argument("--cpu-throttle", type=float, default=0.0,
+                    help="Chrome DevTools CPU slowdown factor for the page (e.g. 2 emulates a CPU "
+                         "half as fast; 0 or 1 disables)")
+    ap.add_argument("--emulate-focus", action="store_true",
+                    help="keep the page focused (Emulation.setFocusEmulationEnabled) so Java's "
+                         "pause-on-lost-focus never opens the pause menu during measurements")
+    ap.add_argument("--walk-seconds", type=float, default=0.0,
+                    help="after the soak, hold W (walk forward) for N seconds and sample FPS; "
+                         "this streams new chunks in, the worst case for stutter")
     a = ap.parse_args()
     # Extra performance evidence for perf/* branches (or MW_PERF_DIAG=1): screenshots
     # are echoed into the job log as base64 (artifact downloads are not always
@@ -353,7 +364,8 @@ def main():
         args.append("--headless=new")
     args += [f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
              "--no-proxy-server",
-             "--no-first-run", "--window-size=1280,720", "--enable-unsafe-webgpu", "about:blank"]
+             "--no-first-run", "--window-size=" + a.window_size.replace("x", ","),
+             "--enable-unsafe-webgpu", "about:blank"]
     # Chrome refuses to start as root with its sandbox enabled. GitHub's runner
     # is non-root, so this only affects local/container verification.
     if hasattr(os, "geteuid") and os.geteuid() == 0:
@@ -523,6 +535,13 @@ def main():
                 "deviceScaleFactor": a.dpr,
                 "mobile": True,
             }, pump=pump)
+        if a.emulate_focus:
+            ws.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, pump=pump)
+        if a.cpu_throttle and a.cpu_throttle > 1.0:
+            # Applies to the renderer main thread, which runs the whole game (the
+            # same-origin Java iframe shares it); the GPU process is unaffected.
+            ws.call("Emulation.setCPUThrottlingRate", {"rate": float(a.cpu_throttle)}, pump=pump)
+            print("CPU throttle: {}x slower main thread".format(a.cpu_throttle), flush=True)
         ws.call("Page.navigate", {"url": a.url}, pump=pump)
         fail_js = """(() => {
             const top = window.__mc || {};
@@ -876,6 +895,62 @@ def main():
                 pass
             pump_for(4.0)
 
+        def run_walk():
+            """Hold W so the player walks forward and new chunks stream in.
+
+            Standing still only measures a settled world. Walking makes the
+            integrated server generate and light new chunks and the client mesh
+            them while it renders, which is where stutter and missing blocks show.
+            """
+            if a.walk_seconds <= 0:
+                return
+            key = {"key": "w", "code": "KeyW", "windowsVirtualKeyCode": 87, "nativeVirtualKeyCode": 87}
+            try:
+                ws.call("Input.dispatchKeyEvent", dict(key, type="keyDown", text="w"),
+                        pump=pump, timeout_sec=20)
+            except Exception as exc:
+                print("WALK skipped: {}: {}".format(type(exc).__name__, exc), flush=True)
+                return
+            print("{:7.2f}s WALK start: {:.0f}s holding W".format(time.time() - t0, a.walk_seconds),
+                  flush=True)
+            started = time.time()
+            last_frame, last_at, samples = None, 0.0, []
+            try:
+                while time.time() - started < a.walk_seconds:
+                    if not pump_for(a.fps_window):
+                        return
+                    try:
+                        data = json.loads(js_value(soak_js, timeout_sec=30) or "{}")
+                    except Exception as exc:
+                        print("WALK sample failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                        continue
+                    now = time.time()
+                    frame = int(data.get("frame") or 0)
+                    if last_frame is not None and now > last_at:
+                        fps = (frame - last_frame) / (now - last_at)
+                        samples.append(fps)
+                        snap = data.get("snap") or {}
+                        line = "WALK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} heapMB={}".format(
+                            now - started, fps, float(data.get("workAvg") or 0),
+                            float(snap.get("gpuAvg") or 0), snap.get("heapMB", -1))
+                        record(line)
+                        print(line, flush=True)
+                    last_frame, last_at = frame, now
+            finally:
+                try:
+                    ws.call("Input.dispatchKeyEvent", dict(key, type="keyUp"), pump=pump, timeout_sec=20)
+                except Exception:
+                    pass
+            mean = sum(samples) / len(samples) if samples else 0.0
+            print("{:7.2f}s WALK complete: {} samples, mean {:.1f} fps".format(
+                time.time() - t0, len(samples), mean), flush=True)
+            if perf_diag:
+                print_frame_stats("WALKSTATS")
+            try:
+                capture("build/walk_end.png")
+            except Exception as exc:
+                print("walk screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+
         def run_soak():
             """Keep the page running and sample the presented-frame rate.
 
@@ -893,6 +968,20 @@ def main():
                     print("SOAKSTATS hook: " + str(js_value(frame_stats_install_js, timeout_sec=30)), flush=True)
                 except Exception as exc:
                     print("SOAKSTATS hook failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+            try:
+                info = js_value("""(() => {
+                    const f = document.getElementById('mc-brain');
+                    const w = (f && f.contentWindow) || window;
+                    const G = w.__mcWebGPU || w.__mcGPU;
+                    const c = w.__mcSDL && w.__mcSDL.canvas;
+                    return JSON.stringify({adapter: (G && G.adapterName) || '', fallback: !!(G && G.isFallback),
+                        canvas: c ? (c.width + 'x' + c.height) : '', css: w.innerWidth + 'x' + w.innerHeight,
+                        dpr: w.devicePixelRatio, cores: navigator.hardwareConcurrency,
+                        memGB: navigator.deviceMemory || 0, ua: navigator.userAgent});
+                })()""", timeout_sec=30)
+                print("ADAPTER " + str(info), flush=True)
+            except Exception as exc:
+                print("ADAPTER unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
             print("{:7.2f}s SOAK start: {:.0f}s".format(time.time() - t0, a.soak_seconds), flush=True)
             end = time.time() + a.soak_seconds
             started_at = time.time()
@@ -998,6 +1087,8 @@ def main():
                     capture(a.soak_screenshot)
                 except Exception as exc:
                     print("soak screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+            if "smoke-world=1" not in a.url:
+                run_walk()
             if perf_diag and "smoke-world=1" not in a.url:
                 run_cpu_bound_soak()
             if a.min_fps > 0 and measured < a.min_fps:
