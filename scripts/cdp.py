@@ -542,7 +542,9 @@ def main():
             # same-origin Java iframe shares it); the GPU process is unaffected.
             ws.call("Emulation.setCPUThrottlingRate", {"rate": float(a.cpu_throttle)}, pump=pump)
             print("CPU throttle: {}x slower main thread".format(a.cpu_throttle), flush=True)
-        ws.call("Page.navigate", {"url": a.url}, pump=pump)
+        # The first navigation spawns a renderer for the page's site; on a cold
+        # macOS VM that alone can take longer than the default 10 s command limit.
+        ws.call("Page.navigate", {"url": a.url}, pump=pump, timeout_sec=120)
         fail_js = """(() => {
             const top = window.__mc || {};
             const bridge = (window.mcBridge && window.mcBridge.state) || {};
