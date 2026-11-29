@@ -101,8 +101,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Fixed seed (a lilac forest: dense cutout vegetation) so branches are
-          # compared on the same terrain.
+          # Lazy fences on top of the integration branch, same seed as the
+          # integration and baseline runs.
           - name: macbook2018-seed
             os: macos-latest
             gpu: "1"
@@ -111,16 +111,6 @@ jobs:
             tier: "1"
             throttle: "2"
             extra: ""
-          - name: betterpc-seed
-            os: macos-latest
-            gpu: "1"
-            world: default
-            seed: "8675309"
-            tier: "2"
-            throttle: "1"
-            extra: ""
-          # Metal correctness: default baseVertex handling (folded on Apple GPUs)
-          # with every terrain draw checked against its upload.
           - name: metal-check-seed
             os: macos-latest
             gpu: "1"

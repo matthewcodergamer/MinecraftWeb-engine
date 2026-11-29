@@ -335,8 +335,8 @@
    * about. With ?transient=keep those leave the chunks allocated, so slices Java
    * obtained earlier in the same submit period are not handed out again.
    */
-  function flushTransient(hidden) {
-    const keep = hidden && SUB.keep;
+  function flushTransient(hidden, forceKeep) {
+    const keep = hidden && (SUB.keep || !!forceKeep);
     for (const c of G.transient) {
       const from = keep ? 0 : c.dirtyFrom;
       if (c.used > from) {
@@ -1886,23 +1886,33 @@
    * 'unaligned' for the backend's own internal submits.
    */
   G.submit = function (cause) {
-    const hidden = cause === 'fence' || cause === 'unaligned';
+    const hidden = cause === 'fence' || cause === 'unaligned' || cause === 'fence-wait';
     if (CHECK.on) {
-      const k = cause || 'java';
-      SUB.causes[k] = (SUB.causes[k] || 0) + 1;
       if (hidden && G.passState) {
         // Java still has this render pass open: every draw it records next is dropped.
         SUB.passKilled++;
         if (SUB.killSamples.length < 8) {
           const s = G.passState;
-          SUB.killSamples.push({ cause: k, frame: G.frame, pipe: (s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?',
+          SUB.killSamples.push({ cause, frame: G.frame, pipe: (s.pipeline && s.pipeline.desc && s.pipeline.desc.name) || '?',
             stack: String(new Error().stack || '').split('\n').slice(2, 9).map((l) => l.trim()).join(' | ') });
         }
       }
-      verifyTransientBinds();
     }
     endPass();
-    flushTransient(hidden);
+    submitRecorded(cause);
+  };
+
+  /** Submits everything recorded so far; the caller has already ended any render pass. */
+  function submitRecorded(cause) {
+    const hidden = cause === 'fence' || cause === 'unaligned' || cause === 'fence-wait';
+    if (CHECK.on) {
+      const k = cause || 'java';
+      SUB.causes[k] = (SUB.causes[k] || 0) + 1;
+      verifyTransientBinds();
+    }
+    // An internal submit Java did not ask for must not recycle transient
+    // memory Java may still reference (fence-wait always keeps it).
+    flushTransient(hidden, cause === 'fence-wait');
     if (G.encoder) {
       G.queue.submit([G.encoder.finish()]);
       G.encoder = null;
@@ -1911,6 +1921,7 @@
     CHECK.epoch++;
     SUB.serial++;
     clearUniformUsed = 0;
+    armPendingFences();
     if (G.deferred.length) {
       const list = G.deferred;
       G.deferred = [];
@@ -1921,33 +1932,35 @@
       G.afterSubmit = [];
       for (const f of list) f();
     }
-  };
+  }
 
-  // fences: resolved when all work submitted so far has completed
-  G.createFence = function () {
-    G.submit('fence');
-    const f = { done: false };
-    if (G.lost || !G.device || !G.queue) {
-      // A lost device never resolves onSubmittedWorkDone. Complete the fence
-      // immediately so Java's render thread can observe the failure instead of
-      // blocking forever.
-      f.failed = true;
-      f.error = G.lost ? String(G.lost.message || 'WebGPU device lost') : 'WebGPU device unavailable';
-      f.done = true;
-      return put(f);
-    }
+  // Fences are armed lazily. createFence() used to submit the encoder so that
+  // onSubmittedWorkDone() covered the work recorded so far; with Mojang's ring
+  // buffers rotating every frame that cost about 11 extra submits per frame
+  // (perf-mac round 4). A fence now waits for the next submit, whatever
+  // triggers it, and signals once everything submitted up to then has
+  // completed: all work recorded before the fence, possibly a little more,
+  // never less. A wait on a fence that is still unarmed submits at once
+  // (an open render pass is split, not ended), so a blocking wait cannot stall.
+  G.pendingFences = [];
+  function armPendingFences() {
+    if (!G.pendingFences.length) return;
+    const list = G.pendingFences;
+    G.pendingFences = [];
+    for (const f of list) f.armed = true;
     let settled = false;
     const finish = (error) => {
       if (settled) return;
       settled = true;
-      f.done = true;
-      if (error) {
-        // A rejected completion promise must not strand Java's Render thread.
-        // This can happen after device loss or invalid GPU command submission.
-        f.failed = true;
-        f.error = String(error && error.message || error);
-        console.error('WebGPU fence completion failed: ' + f.error);
+      for (const f of list) {
+        f.done = true;
+        if (error) {
+          // A rejected completion promise must not strand Java's Render thread.
+          f.failed = true;
+          f.error = String(error && error.message || error);
+        }
       }
+      if (error) console.error('WebGPU fence completion failed: ' + String(error && error.message || error));
     };
     // Last-resort guard for a wedged GPU process. Normal frames settle in a
     // few milliseconds; a fence that takes 30 s means the device is gone.
@@ -1959,12 +1972,39 @@
       clearTimeout(timer);
       finish(error);
     });
+  }
+  /** Submits now so pending fences get armed; an open render pass is split and continues. */
+  function armFencesNow() {
+    if (G.passState) splitPass(() => submitRecorded('fence-wait'));
+    else G.submit('fence-wait');
+  }
+  G.createFence = function () {
+    const f = { done: false, armed: false, polls: 0 };
+    if (G.lost || !G.device || !G.queue) {
+      // A lost device never resolves onSubmittedWorkDone. Complete the fence
+      // immediately so Java's render thread can observe the failure instead of
+      // blocking forever.
+      f.failed = true;
+      f.error = G.lost ? String(G.lost.message || 'WebGPU device lost') : 'WebGPU device unavailable';
+      f.done = true;
+      return put(f);
+    }
+    G.pendingFences.push(f);
     return put(f);
   };
-  G.fenceDone = (id) => !G.obj[id] || G.obj[id].done;
+  G.fenceDone = function (id) {
+    const f = G.obj[id];
+    if (!f || f.done) return true;
+    // One poll of an unarmed fence just answers "not yet" (RenderSystem's
+    // non-blocking check). A second poll before the next submit means Java is
+    // waiting on it, so submit now instead of at the end of the frame.
+    if (!f.armed && ++f.polls >= 2) armFencesNow();
+    return false;
+  };
   G.fencePromise = function (id) {
     const f = G.obj[id];
     if (!f || f.done || G.lost) return Promise.resolve();
+    if (!f.armed) armFencesNow();
     return G.queue.onSubmittedWorkDone();
   };
   G.destroyFence = (id) => release(id);
