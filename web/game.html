@@ -3337,6 +3337,15 @@
             if (params.get('gpucheck') === '1') brainQuery += '&gpucheck=1';
             if (params.get('noreuse') === '1') brainQuery += '&noreuse=1';
             if (params.get('gpuorder') === 'split') brainQuery += '&gpuorder=split';
+            if (params.get('gpuverify') === '1') brainQuery += '&gpuverify=1';
+            if (params.get('basevertex') === 'offset') brainQuery += '&basevertex=offset';
+            if (params.get('transient') === 'keep') brainQuery += '&transient=keep';
+            // QA: start a world with a fixed seed straight from the title screen
+            // (play.html turns these into __mcWorldRequested), so A/B runs render
+            // the same terrain.
+            for (const key of ['seed', 'name', 'type', 'mode', 'difficulty']) {
+              if (params.has(key)) brainQuery += '&' + key + '=' + encodeURIComponent(params.get(key));
+            }
             if (params.has('gfx')) brainQuery += '&gfx=' + encodeURIComponent(params.get('gfx'));
             if (params.has('clouds')) brainQuery += '&clouds=' + encodeURIComponent(params.get('clouds'));
             if (params.get('adaptive') === '0') brainQuery += '&adaptive=0';
