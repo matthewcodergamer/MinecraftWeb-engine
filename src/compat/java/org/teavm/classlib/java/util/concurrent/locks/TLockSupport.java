@@ -3,6 +3,7 @@ package org.teavm.classlib.java.util.concurrent.locks;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.WeakHashMap;
+import org.teavm.classlib.java.lang.TThread;
 
 /**
  * java.util.concurrent.locks.LockSupport: per-thread permits.
@@ -10,11 +11,18 @@ import java.util.WeakHashMap;
  * <p>Parking polls the permit set through {@code Thread.sleep}. The monitor
  * wait used previously can suspend a Wasm-GC fiber permanently, and it did so
  * during world load; Thread.sleep resumes through the working async timer path.
+ *
+ * <p>{@link #unpark} ends the parked thread's poll sleep at once, so a hand-off
+ * (a worker posting a result to the server thread's mailbox, which unparks it)
+ * costs no idle time instead of up to one backoff step (8 ms, clamped to at
+ * least 4 ms by the browser's nested-timer rule).
  */
 public final class TLockSupport {
     private static final Object MONITOR = new Object();
     private static final Set<Thread> PERMITS = new HashSet<>();
     private static final WeakHashMap<Thread, Object> BLOCKERS = new WeakHashMap<>();
+    /** Threads inside their poll sleep in {@link #parkMillis}. */
+    private static final Set<Thread> PARKED = new HashSet<>();
 
     private TLockSupport() {
     }
@@ -23,8 +31,13 @@ public final class TLockSupport {
         if (thread == null) {
             return;
         }
+        boolean parked;
         synchronized (MONITOR) {
             PERMITS.add(thread);
+            parked = PARKED.contains(thread);
+        }
+        if (parked) {
+            ((TThread) (Object) thread).wakeFromPoll();
         }
     }
 
@@ -63,11 +76,18 @@ public final class TLockSupport {
                     }
                     delay = Math.min(delay, left);
                 }
+                synchronized (MONITOR) {
+                    PARKED.add(me);
+                }
                 try {
                     Thread.sleep(delay);
                 } catch (InterruptedException e) {
                     me.interrupt();
                     return;
+                } finally {
+                    synchronized (MONITOR) {
+                        PARKED.remove(me);
+                    }
                 }
             }
         } finally {

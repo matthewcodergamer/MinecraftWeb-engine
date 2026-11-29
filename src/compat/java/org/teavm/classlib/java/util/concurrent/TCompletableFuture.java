@@ -17,6 +17,7 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.teavm.classlib.java.lang.TThread;
 
 /**
  * java.util.concurrent.CompletableFuture for TeaVM green threads, following JDK semantics:
@@ -40,6 +41,12 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
     private Object result;
     private List<Runnable> listeners;
     private boolean stuckLogged;
+    /**
+     * Threads asleep in join()/get() polling this future. Completion wakes
+     * them at once instead of at their next poll (up to 8 ms later, and never
+     * under the browser's 4 ms nested-timer clamp).
+     */
+    private List<Thread> waiters;
 
     public TCompletableFuture() {
     }
@@ -60,6 +67,7 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
 
     private boolean completeWith(Object r) {
         List<Runnable> toRun;
+        List<Thread> toWake;
         synchronized (this) {
             if (result != null) {
                 return false;
@@ -67,7 +75,14 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
             result = r;
             toRun = listeners;
             listeners = null;
+            toWake = waiters;
+            waiters = null;
             notifyAll();
+        }
+        if (toWake != null) {
+            for (Thread t : toWake) {
+                ((TThread) (Object) t).wakeFromPoll();
+            }
         }
         if (toRun != null) {
             for (Runnable l : toRun) {
@@ -108,6 +123,29 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
 
     private synchronized Object snapshot() {
         return result;
+    }
+
+    /** One poll sleep of join()/get(), registered so that completion can end it early. */
+    private void sleepForResult(long millis) throws InterruptedException {
+        Thread me = Thread.currentThread();
+        synchronized (this) {
+            if (result != null) {
+                return;
+            }
+            if (waiters == null) {
+                waiters = new ArrayList<>(2);
+            }
+            waiters.add(me);
+        }
+        try {
+            Thread.sleep(millis);
+        } finally {
+            synchronized (this) {
+                if (waiters != null) {
+                    waiters.remove(me);
+                }
+            }
+        }
     }
 
     boolean completeValueInternal(Object v) {
@@ -284,7 +322,7 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
                 continue;
             }
             try {
-                Thread.sleep(pollDelay(emptyPolls++));
+                sleepForResult(pollDelay(emptyPolls++));
             } catch (InterruptedException e) {
                 interrupted = true;
             }
@@ -315,7 +353,7 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
                 throw new TimeoutException();
             }
             try {
-                Thread.sleep(Math.min(left, pollDelay(emptyPolls++)));
+                sleepForResult(Math.min(left, pollDelay(emptyPolls++)));
             } catch (InterruptedException e) {
                 interrupted = true;
             }
@@ -350,7 +388,7 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
                 // Object.wait() currently strands a Wasm-GC fiber when another
                 // fiber completes this future. Thread.sleep uses the working
                 // async timer/resume path and does not hold this future's monitor.
-                Thread.sleep(pollDelay(emptyPolls++));
+                sleepForResult(pollDelay(emptyPolls++));
             } catch (InterruptedException e) {
                 interrupted = true;
             }
