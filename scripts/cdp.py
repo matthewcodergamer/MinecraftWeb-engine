@@ -321,6 +321,46 @@ def summarize_inclusive_by_name(profile, top=60):
               flush=True)
 
 
+def summarize_heap_sample(profile, top=45):
+    """Live bytes per allocating function from a sampling heap profile.
+
+    Self = bytes allocated directly in that function and still alive when the
+    sample stopped; inclusive = bytes allocated anywhere below it (each name
+    counted once per path), which names the Java phase that owns the memory.
+    """
+    selfs, incl, total = {}, {}, 0
+
+    def walk(node, names):
+        nonlocal total
+        frame = node.get("callFrame") or {}
+        name = frame.get("functionName") or "(anonymous)"
+        url = (frame.get("url") or "").rsplit("/", 1)[-1]
+        label = name + (" ({})".format(url) if url and not url[0].isdigit() else "")
+        size = int(node.get("selfSize") or 0)
+        total += size
+        selfs[label] = selfs.get(label, 0) + size
+        path = names | {label}
+        for n in path:
+            incl[n] = incl.get(n, 0) + size
+        for child in node.get("children") or []:
+            walk(child, path)
+
+    head = profile.get("head")
+    if not head:
+        print("HEAP: empty sample", flush=True)
+        return
+    import sys
+    sys.setrecursionlimit(max(10000, sys.getrecursionlimit()))
+    walk(head, frozenset())
+    print("HEAP live sampled {:.1f} MB".format(total / 1048576.0), flush=True)
+    for label, size in sorted(selfs.items(), key=lambda item: item[1], reverse=True)[:top]:
+        print("HEAP self {:7.1f} MB {:5.1f}%  {}".format(size / 1048576.0, 100.0 * size / max(1, total), label),
+              flush=True)
+    for label, size in sorted(incl.items(), key=lambda item: item[1], reverse=True)[:top * 2]:
+        print("HEAP incl {:7.1f} MB {:5.1f}%  {}".format(size / 1048576.0, 100.0 * size / max(1, total), label),
+              flush=True)
+
+
 def print_profile_tree(nodes, by_id, parent, inclusive_us,
                        anchors=(("org.teavm.runtime.Fiber::start_0", 6),
                                 ("net.minecraft.client.Minecraft::runTick", 9),
@@ -422,6 +462,13 @@ def main():
                     default="window.__mc && /world-start-call-return|world-level-and-player-ready/"
                             ".test(String(window.__mc.javaStage || ''))")
     ap.add_argument("--load-profile-max-seconds", type=float, default=300.0)
+    ap.add_argument("--boot-profile",
+                    help="CPU-profile the boot from page start until --boot-profile-stop-js (Chrome CPU profile JSON)")
+    ap.add_argument("--boot-profile-stop-js",
+                    default="document.body && document.body.classList.contains('java-ui')")
+    ap.add_argument("--boot-heap-sample",
+                    help="sample heap allocations over the same boot window and write the sampling profile here; "
+                         "prints the live bytes per allocating function (HEAP lines)")
     ap.add_argument("--load-profile-interval", type=int, default=2000,
                     help="sampling interval for --load-profile in microseconds (default 2000)")
     ap.add_argument("--cpu-profile-interval", type=int, default=1000,
@@ -1415,63 +1462,101 @@ def main():
             actions_done = True
             return True
 
-        load_prof = {"state": "idle", "t": 0.0, "polled": 0.0}
+        def write_json(path, data):
+            directory = os.path.dirname(path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+
+        class ProfileWindow:
+            """A CPU profile and/or heap sample between two page conditions (one poll a second)."""
+
+            def __init__(self, name, cpu_path, heap_path, start_js, stop_js, max_seconds, interval):
+                self.name, self.cpu_path, self.heap_path = name, cpu_path, heap_path
+                self.start_js, self.stop_js = start_js, stop_js
+                self.max_seconds, self.interval = max_seconds, interval
+                self.state, self.t, self.polled = "idle", 0.0, 0.0
+
+            def poll(self, final=False):
+                if self.state == "done" or (not self.cpu_path and not self.heap_path):
+                    return
+                if not final and time.time() - self.polled < 1.0:
+                    return
+                self.polled = time.time()
+                if self.state == "idle":
+                    if final:
+                        return
+                    try:
+                        if self.start_js and not js_value("!!(" + self.start_js + ")", timeout_sec=5):
+                            return
+                        if self.cpu_path:
+                            ws.call("Profiler.enable", pump=pump)
+                            ws.call("Profiler.setSamplingInterval",
+                                    {"interval": max(100, int(self.interval))}, pump=pump)
+                            ws.call("Profiler.start", pump=pump, timeout_sec=30)
+                        if self.heap_path:
+                            ws.call("HeapProfiler.enable", pump=pump)
+                            ws.call("HeapProfiler.startSampling", {"samplingInterval": 65536},
+                                    pump=pump, timeout_sec=30)
+                    except TimeoutError:
+                        return
+                    except (EOFError, OSError) as exc:
+                        print("{} unavailable: {}: {}".format(self.name, type(exc).__name__, exc), flush=True)
+                        self.state = "done"
+                        return
+                    self.state, self.t = "running", time.time()
+                    print("{:7.2f}s {} start".format(time.time() - t0, self.name), flush=True)
+                    return
+                stop = final or time.time() - self.t > self.max_seconds
+                if not stop:
+                    try:
+                        stop = bool(js_value("!!(" + self.stop_js + ")", timeout_sec=5))
+                    except TimeoutError:
+                        stop = False
+                if not stop:
+                    return
+                self.state = "done"
+                took = time.time() - self.t
+                if self.cpu_path:
+                    try:
+                        profile = ws.call("Profiler.stop", pump=pump, timeout_sec=120).get(
+                            "result", {}).get("profile")
+                        if profile:
+                            write_json(self.cpu_path, profile)
+                            print("{:7.2f}s {} stop after {:.1f}s -> {}".format(
+                                time.time() - t0, self.name, took, self.cpu_path), flush=True)
+                            print("{} summary follows (PROFILE lines until the next marker)".format(self.name),
+                                  flush=True)
+                            summarize_cpu_profile(profile)
+                            summarize_inclusive_by_name(profile, top=90)
+                            print("{} summary end".format(self.name), flush=True)
+                        else:
+                            print("{}: Profiler.stop returned no profile".format(self.name), flush=True)
+                    except (TimeoutError, EOFError, OSError) as exc:
+                        print("{} stop failed: {}: {}".format(self.name, type(exc).__name__, exc), flush=True)
+                if self.heap_path:
+                    try:
+                        heap = ws.call("HeapProfiler.stopSampling", pump=pump, timeout_sec=120).get(
+                            "result", {}).get("profile")
+                        if heap:
+                            write_json(self.heap_path, heap)
+                            print("{} heap sample -> {}".format(self.name, self.heap_path), flush=True)
+                            summarize_heap_sample(heap)
+                    except (TimeoutError, EOFError, OSError) as exc:
+                        print("{} heap stop failed: {}: {}".format(self.name, type(exc).__name__, exc),
+                              flush=True)
+
+        profile_windows = [
+            ProfileWindow("BOOTPROFILE", a.boot_profile, a.boot_heap_sample, "",
+                          a.boot_profile_stop_js, 600.0, a.load_profile_interval),
+            ProfileWindow("LOADPROFILE", a.load_profile, None, a.load_profile_start_js,
+                          a.load_profile_stop_js, a.load_profile_max_seconds, a.load_profile_interval),
+        ]
 
         def poll_load_profile(final=False):
-            """Sample world loading (spawn search, spawn chunks) without touching the soak."""
-            if not a.load_profile or load_prof["state"] == "done":
-                return
-            if not final and time.time() - load_prof["polled"] < 1.0:
-                return
-            load_prof["polled"] = time.time()
-            if load_prof["state"] == "idle":
-                if final:
-                    return
-                try:
-                    if not js_value("!!(" + a.load_profile_start_js + ")", timeout_sec=5):
-                        return
-                    ws.call("Profiler.enable", pump=pump)
-                    ws.call("Profiler.setSamplingInterval",
-                            {"interval": max(100, int(a.load_profile_interval))}, pump=pump)
-                    ws.call("Profiler.start", pump=pump, timeout_sec=30)
-                except TimeoutError:
-                    return
-                except (EOFError, OSError) as exc:
-                    print("LOADPROFILE unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
-                    load_prof["state"] = "done"
-                    return
-                load_prof["state"] = "running"
-                load_prof["t"] = time.time()
-                print("{:7.2f}s LOADPROFILE start".format(time.time() - t0), flush=True)
-                return
-            stop = final or time.time() - load_prof["t"] > a.load_profile_max_seconds
-            if not stop:
-                try:
-                    stop = bool(js_value("!!(" + a.load_profile_stop_js + ")", timeout_sec=5))
-                except TimeoutError:
-                    stop = False
-            if not stop:
-                return
-            load_prof["state"] = "done"
-            try:
-                response = ws.call("Profiler.stop", pump=pump, timeout_sec=120)
-                profile = response.get("result", {}).get("profile")
-                if not profile:
-                    print("LOADPROFILE: Profiler.stop returned no profile", flush=True)
-                    return
-                directory = os.path.dirname(a.load_profile)
-                if directory:
-                    os.makedirs(directory, exist_ok=True)
-                with open(a.load_profile, "w", encoding="utf-8") as handle:
-                    json.dump(profile, handle)
-                print("{:7.2f}s LOADPROFILE stop after {:.1f}s -> {}".format(
-                    time.time() - t0, time.time() - load_prof["t"], a.load_profile), flush=True)
-                print("LOADPROFILE summary follows (PROFILE lines until the next marker)", flush=True)
-                summarize_cpu_profile(profile)
-                summarize_inclusive_by_name(profile, top=90)
-                print("LOADPROFILE summary end", flush=True)
-            except (TimeoutError, EOFError, OSError) as exc:
-                print("LOADPROFILE stop failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+            for window in profile_windows:
+                window.poll(final)
 
         deadline = time.time() + a.timeout
         last_state = 0.0
