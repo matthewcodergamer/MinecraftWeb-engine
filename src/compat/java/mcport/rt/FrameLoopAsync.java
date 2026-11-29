@@ -50,6 +50,13 @@ public final class FrameLoopAsync {
      * (unlock above 15 ms, relock below 12 ms) keeps the mode from flapping.
      * {@code ?pacing=vsync} restores the old always-RAF behaviour for A/B runs.
      * The RAF stall fallback timer is now cleared once the frame resumes.</p>
+     *
+     * <p>An unlocked frame that starts straight away still has to share the
+     * thread: the integrated server and the chunk workers run in time slices
+     * between frames. When any of them is waiting to run, the next frame starts
+     * after a gap of half the last frame's work (2-20 ms), so a busy server
+     * keeps about a third of the thread instead of one slice per frame; when
+     * nothing is waiting the frame starts immediately.</p>
      */
     @JSBody(params = {"vsync", "resume"}, script = ""
             + "var done = false, timer = 0; var finish = function(source) { if (done) return; done = true;"
@@ -68,6 +75,10 @@ public final class FrameLoopAsync {
             + " try { requestAnimationFrame(function() { finish('raf'); }); }"
             + " catch (e) { console.warn('[FRAME_LOOP] RAF unavailable', e); }"
             + " timer = setTimeout(function() { finish('raf-fallback'); }, 250); return; }"
+            + "var imm = globalThis.__mcImmediate;"
+            + "if (vsync && imm && imm.size && imm.size() > 0) {"
+            + " timer = setTimeout(function() { timer = 0; finish('unlocked-shared'); },"
+            + " Math.min(20, Math.max(2, work * 0.5))); return; }"
             + "var ch = window.__mcFrameChannel || (window.__mcFrameChannel = new MessageChannel());"
             + "ch.port1.onmessage = function() { finish(vsync ? 'unlocked' : 'message-channel'); };"
             + " ch.port2.postMessage(0);")

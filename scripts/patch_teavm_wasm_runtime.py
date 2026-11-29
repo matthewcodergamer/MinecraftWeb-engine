@@ -59,7 +59,7 @@ IMMEDIATE_PRELUDE = (
     "var seq=0,pending=new Map(),ch=new MessageChannel();"
     "ch.port1.onmessage=function(ev){var f=pending.get(ev.data);if(f){pending.delete(ev.data);f()}};"
     "globalThis.__mcImmediate={post:function(f){var id=-(++seq);pending.set(id,f);ch.port2.postMessage(id);return id},"
-    "cancel:function(id){pending.delete(id)}}})();"
+    "cancel:function(id){pending.delete(id)},size:function(){return pending.size}}})();"
 )
 OFFER_ORIGINAL = (
     "offer(e,t,n){const r=Math.max(0,n-Date.now());return setTimeout(()=>{t(e)},r)},"
