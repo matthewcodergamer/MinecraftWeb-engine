@@ -880,9 +880,10 @@ def main():
                     fps = (frame - last_frame) / (now - last_at)
                     samples.append(fps)
                     snap = data.get("snap") or {}
-                    line = "CPUSOAK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} heapMB={}".format(
+                    ph = data.get("phases") or {}
+                    line = "CPUSOAK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} fenceMs={:.2f} heapMB={}".format(
                         now - started, fps, float(data.get("workAvg") or 0),
-                        float(snap.get("gpuAvg") or 0), snap.get("heapMB", -1))
+                        float(snap.get("gpuAvg") or 0), float(ph.get("fenceMs") or 0), snap.get("heapMB", -1))
                     record(line)
                     print(line, flush=True)
                 last_frame, last_at = frame, now
@@ -957,9 +958,10 @@ def main():
                         fps = (frame - last_frame) / (now - last_at)
                         samples.append(fps)
                         snap = data.get("snap") or {}
-                        line = "WALK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} heapMB={}".format(
+                        ph = data.get("phases") or {}
+                        line = "WALK {:6.1f}s fps={:.1f} workMs={:.1f} gpuMs={:.1f} fenceMs={:.2f} heapMB={}".format(
                             now - started, fps, float(data.get("workAvg") or 0),
-                            float(snap.get("gpuAvg") or 0), snap.get("heapMB", -1))
+                            float(snap.get("gpuAvg") or 0), float(ph.get("fenceMs") or 0), snap.get("heapMB", -1))
                         record(line)
                         print(line, flush=True)
                     last_frame, last_at = frame, now
@@ -1089,7 +1091,7 @@ def main():
                 counters = ("SOAKGPU {:6.1f}s bufMB={:.1f} texMB={:.1f} upMB={:.1f} "
                             "planMiss={} bindSkip={} pipeSkip={} vtxSkip={} idxSkip={} scissorSkip={} "
                             "passHit={} passMiss={} pipeMs={:.1f} shaderMs={:.1f} "
-                            "submitMs={:.2f} hooksMs={:.2f} readbackMs={:.2f}").format(
+                            "submitMs={:.2f} hooksMs={:.2f} readbackMs={:.2f} fenceMs={:.2f} fenceWaits={:.2f}").format(
                                 now - started_at,
                                 float(snap.get("bufferWriteMB") or 0),
                                 float(snap.get("textureWriteMB") or 0),
@@ -1100,7 +1102,8 @@ def main():
                                 snap.get("beginPassHits", -1), snap.get("beginPassMisses", -1),
                                 float(snap.get("pipelineMs") or 0), float(snap.get("shaderMs") or 0),
                                 float(phases.get("submitMs") or 0), float(phases.get("hooksMs") or 0),
-                                float(phases.get("readbackMs") or 0))
+                                float(phases.get("readbackMs") or 0), float(phases.get("fenceMs") or 0),
+                                float(phases.get("fenceWaits") or 0))
                 record(counters)
                 print(counters, flush=True)
                 if snap.get("lost"):

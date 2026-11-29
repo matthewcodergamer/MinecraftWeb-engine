@@ -16,6 +16,8 @@ public final class FrameProfiler {
     private static long submitNs;
     private static long hooksNs;
     private static long readbackNs;
+    private static long fenceNs;
+    private static int fenceWaits;
     private static int frames;
     private static long lastReportNs = System.nanoTime();
 
@@ -34,6 +36,12 @@ public final class FrameProfiler {
         readbackNs += ns;
     }
 
+    /** Time the render thread spent blocked on a GPU fence (not a non-blocking poll). */
+    public static void fenceWait(long ns) {
+        fenceNs += ns;
+        fenceWaits++;
+    }
+
     /** Called once per presented frame, after readbacks have run. */
     public static void endFrame() {
         frames++;
@@ -43,18 +51,23 @@ public final class FrameProfiler {
         }
         double count = Math.max(1, frames);
         report(submitNs / 1.0e6 / count, hooksNs / 1.0e6 / count,
-                readbackNs / 1.0e6 / count, frames);
+                readbackNs / 1.0e6 / count, fenceNs / 1.0e6 / count, fenceWaits / count, frames);
         submitNs = 0L;
         hooksNs = 0L;
         readbackNs = 0L;
+        fenceNs = 0L;
+        fenceWaits = 0;
         frames = 0;
         lastReportNs = now;
     }
 
-    @JSBody(params = {"submitMs", "hooksMs", "readbackMs", "frames"}, script = ""
+    @JSBody(params = {"submitMs", "hooksMs", "readbackMs", "fenceMs", "fenceWaits", "frames"}, script = ""
             + "var f = window.__mcFrames || (window.__mcFrames = {});"
             + "f.phases = { submitMs: Math.round(submitMs * 100) / 100,"
             + " hooksMs: Math.round(hooksMs * 100) / 100,"
-            + " readbackMs: Math.round(readbackMs * 100) / 100, frames: frames };")
-    private static native void report(double submitMs, double hooksMs, double readbackMs, int frames);
+            + " readbackMs: Math.round(readbackMs * 100) / 100,"
+            + " fenceMs: Math.round(fenceMs * 100) / 100,"
+            + " fenceWaits: Math.round(fenceWaits * 100) / 100, frames: frames };")
+    private static native void report(double submitMs, double hooksMs, double readbackMs,
+            double fenceMs, double fenceWaits, int frames);
 }
