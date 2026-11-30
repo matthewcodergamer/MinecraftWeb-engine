@@ -3330,6 +3330,7 @@
             }
             if (params.has('gfx')) brainQuery += '&gfx=' + encodeURIComponent(params.get('gfx'));
             if (params.has('clouds')) brainQuery += '&clouds=' + encodeURIComponent(params.get('clouds'));
+            if (params.has('tutorial')) brainQuery += '&tutorial=' + encodeURIComponent(params.get('tutorial'));
             if (params.get('adaptive') === '0') brainQuery += '&adaptive=0';
             frame.src = brainQuery;
             watchJavaTitleScreen(frame);

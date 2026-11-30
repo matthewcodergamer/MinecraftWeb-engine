@@ -2,11 +2,12 @@ name: Promo screenshots (real GPU)
 
 # Real screenshots of the browser build for promotion: each job boots the
 # client on an M1 runner (Metal), creates a fixed-seed world with commands
-# on, flies a spectator camera through morning / noon / sunset / dusk /
-# night / sunrise / aerial views with the HUD hidden, and saves each frame.
-# Every seed runs twice: vanilla look and browser shaders. A menus job grabs
-# the title screen and world screens. Images are echoed into the job log
-# (MWIMG lines) and uploaded as the promo-shots-* artifacts.
+# on, flies a spectator camera through sunrise / morning / noon / golden hour /
+# sunset / dusk / night / aerial views, a village, a landmark biome, the
+# Nether and the End, then shoots a few views in creative with the HUD and a
+# filled hotbar. Every view is shot twice in the same spot: vanilla look, then
+# browser shaders. A menus job grabs the title screen and world screens.
+# Images are echoed into the job log (MWIMG lines) and uploaded as artifacts.
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +21,19 @@ on:
       seeds:
         description: Space-separated world seeds
         required: false
-        default: "34970160616342911 8675309 1234567890 404 42 7777 31415926 2151901553968352745 3788863154090864390 -1717315868 1"
+        default: "34970160616342911 2048000174977238449 4833034338 314159268636552365 8888892703877335828 -2731590204247878605 -6885509182056127924 6889192652397090698 4531747349467873992 8667245532688270355"
+      debug:
+        description: "Also shoot the shader's shadow and ambient-occlusion masks (1 for tuning)"
+        required: false
+        default: "0"
+      views:
+        description: "all, or quick (sky views at spawn, one HUD view, underwater and the End: for shader checks)"
+        required: false
+        default: "all"
+      runner:
+        description: "macos-latest (real GPU), or ubuntu-latest (SwiftShader at 1280x720) when Mac runners are busy"
+        required: false
+        default: "macos-latest"
 
 permissions:
   contents: read
@@ -43,18 +56,22 @@ jobs:
           biomes = ["cherry_grove", "ice_spikes", "badlands", "bamboo_jungle", "mangrove_swamp",
                     "mushroom_fields", "jagged_peaks", "pale_garden", "desert", "flower_forest"]
           nether = ["soul_sand_valley", "basalt_deltas"]
+          # Landmarks with known coordinates (x,z) shown in the seed showcases.
+          # 4531747349467873992: cherry grove over a valley village (CurseForge seed list).
+          features = {"4833034338": "-997,238", "4531747349467873992": "25,575"}
           include = []
           for i, seed in enumerate(seeds):
               include.append({"seed": seed, "biome": biomes[i % len(biomes)],
-                              "nether": nether[i % len(nether)], "end": "1" if i < 4 else "0"})
-          include.append({"seed": "menus", "biome": "", "nether": "", "end": "0"})
+                              "nether": nether[i % len(nether)], "end": "1" if i < 4 else "0",
+                              "feature": features.get(seed, "")})
+          include.append({"seed": "menus", "biome": "", "nether": "", "end": "0", "feature": ""})
           print("matrix=" + json.dumps({"include": include}))
           PY
 
   shoot:
     needs: plan
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       max-parallel: 5
@@ -83,18 +100,6 @@ jobs:
           curl -fL --retry 5 --retry-delay 3 \
             https://matthewcodergamer-minecraft-browser.static.hf.space/minecraft-java-edition-v26.3-assets.bin \
             -o build/web/minecraft-java-edition-v26.3-assets.bin
-          # Builds before the WasmGCReferenceQueueDependency fix crash in Guava's weak-value
-          # map drain (ResourceKey interning) once typed commands are garbage collected. For
-          # these short sessions, stop reporting collected weak references to their queues.
-          python3 - <<'PY'
-          import glob, re
-          for path in glob.glob("build/web/*runtime*.js"):
-              s = open(path).read()
-              t, n = re.subn(r"if\((\w+)!==null\)\{(\w+)\.register\((\w+),\{ref:(\w+),queue:\1\}\)\}", "", s)
-              print(path, "weak reference queue registrations disabled:", n)
-              if n:
-                  open(path, "w").write(t)
-          PY
       - name: Shoot
         env:
           MW_PERF_DIAG: "1"
@@ -102,10 +107,19 @@ jobs:
           BIOME: ${{ matrix.biome }}
           NETHER: ${{ matrix.nether }}
           END: ${{ matrix.end }}
+          FEATURE: ${{ matrix.feature }}
+          DEBUG: ${{ github.event.inputs.debug }}
           F3: ${{ github.event.inputs.f3 }}
+          VIEWS: ${{ github.event.inputs.views }}
+          RUNNER_KIND: ${{ github.event.inputs.runner || 'macos-latest' }}
         run: |
           set -euo pipefail
           mkdir -p build/shots
+          GPU_FLAG="--gpu"; WIN="1920,1080"; VIEWPORT="1920x1080"
+          if [ "${RUNNER_KIND}" = "ubuntu-latest" ]; then
+            GPU_FLAG=""; WIN="1280,720"; VIEWPORT="1280x720"
+            export CHROME="$(command -v google-chrome || command -v google-chrome-stable)"
+          fi
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
           trap "kill $!" EXIT
           for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
@@ -113,8 +127,8 @@ jobs:
           # pair NAME: the same view twice, vanilla look then browser shaders
           pair() { printf ';fx=0;wait=2;shot=%s-%s-vanilla;fx=1;wait=5;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
           F3_SHOT=""
-          if [ "${F3:-0}" = "1" ]; then F3_SHOT=";key=F3;wait=2;fx=0;wait=2;shot=${TAG}-f3-vanilla;fx=1;wait=5;shot=${TAG}-f3-shaders;key=F3"; fi
-          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&scale=1&shaders=0"
+          if [ "${F3:-0}" = "1" ]; then F3_SHOT=";key=F3;wait=3;fx=0;wait=3;shot=${TAG}-f3-vanilla;fx=1;wait=6;shot=${TAG}-f3-shaders;key=F3"; fi
+          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=off&tutorial=0&scale=1&shaders=0"
           TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
@@ -124,38 +138,71 @@ jobs:
           else
             URL="${BASE}&seed=${SEED}&name=Promo${SEED}&type=normal&mode=creative&commands=1"
             ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
-            SHOTS="wait=10;shot=${TAG}-spawn-hud${F3_SHOT}"
+            SHOTS="wait=10"
             SHOTS="${SHOTS};wait=4;cmd=/gamemode spectator;cmd=/weather clear 999999;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
             SHOTS="${SHOTS};cmd=/time set 600;cmd=/tp @s ~ ~ ~ 262 6;wait=5$(pair sunrise-glow)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-sunrise-glow-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
             SHOTS="${SHOTS};cmd=/time set 1600;cmd=/tp @s ~ ~ ~ 95 12;wait=4$(pair morning-light)"
             SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 16;wait=4$(pair noon)"
             SHOTS="${SHOTS};cmd=/time set 3500;cmd=/tp @s ~ ~22 ~ 315 30;wait=10$(pair aerial)"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 135 26;wait=6$(pair aerial-b)"
             SHOTS="${SHOTS};cmd=/time set 11700;cmd=/tp @s ~ ~-22 ~ 88 8;wait=6$(pair golden-hour)"
             SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 175 10;wait=4$(pair golden-side)"
+            if [ "${DEBUG:-0}" = "1" ]; then
+              SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 1);wait=4;shot=${TAG}-golden-side-debug-shadow;js=(w.__mcWebGPU.wfx.debug = 2);wait=4;shot=${TAG}-golden-side-debug-ao;js=(w.__mcWebGPU.wfx.debug = 0)"
+            fi
             SHOTS="${SHOTS};cmd=/time set 12350;cmd=/tp @s ~ ~ ~ 92 5;wait=4$(pair sunset)"
             SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 272 8;wait=4$(pair sunset-pink-sky)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-sunset-pink-sky-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
             SHOTS="${SHOTS};cmd=/time set 13100;cmd=/tp @s ~ ~ ~ 95 4;wait=4$(pair dusk)"
             SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 180 -20;wait=4$(pair night-sky)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-night-sky-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
+            # In creative with the HUD: hotbar, hand and crosshair, standing on the ground at spawn.
+            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/give @s minecraft:diamond_sword;cmd=/give @s minecraft:diamond_pickaxe"
+            SHOTS="${SHOTS};cmd=/give @s minecraft:torch 64;cmd=/give @s minecraft:cherry_log 64;cmd=/give @s minecraft:lantern 16;cmd=/give @s minecraft:golden_apple 8"
+            SHOTS="${SHOTS};cmd=/time set 5000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15$(pair hud-day)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-hud-day-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
+            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour)"
+            SHOTS="${SHOTS};key=F1;cmd=/gamemode spectator"
+            # Under water over a coral reef at midday.
+            SHOTS="${SHOTS};cmd=/time set 6000;goto=biome:minecraft:warm_ocean@back=12,dy=-5,yaw=30,fy=-14;wait=30$(pair underwater)"
+            if [ "${VIEWS:-all}" != "quick" ]; then
             SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=46,dy=24,yaw=40,fy=3;wait=35$(pair village)"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ ~50 ~;wait=4$(pair village-b)"
             SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ ~-50 ~;wait=4$(pair village-sunset)"
+            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/time set 6000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ ~50 4;wait=15$(pair hud-village);key=F1;cmd=/gamemode spectator"
+            if [ -n "${FEATURE}" ]; then
+              SHOTS="${SHOTS};cmd=/time set 4500;at=${FEATURE}@back=30,dy=22,yaw=30,fy=6;wait=35$(pair landmark)"
+              SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(pair landmark-sunset)"
+            fi
+            SHOTS="${SHOTS};cmd=/time set 11800;goto=biome:minecraft:river@back=34,dy=12,yaw=95,fy=1;wait=30$(pair river-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 5500;cmd=/tp @s ~ ~ ~ ~180 ~;wait=4$(pair river-day)"
             SHOTS="${SHOTS};cmd=/time set 4000;goto=biome:minecraft:${BIOME}@back=30,dy=26,yaw=30,fy=6;wait=35$(pair ${BIOME})"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ ~120 ~;wait=5$(pair ${BIOME}-b)"
             SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(pair ${BIOME}-sunset)"
+            fi
+            if [ "${VIEWS:-all}" != "quick" ]; then
             SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run tp @s 0 80 0 45 10;wait=30$(pair nether)"
             SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@abs=1,back=10,dy=4,yaw=60,pitch=8;wait=30$(pair nether-crimson)"
-            SHOTS="${SHOTS};goto=biome:minecraft:warped_forest@abs=1,back=10,dy=4,yaw=200,pitch=8;wait=30$(pair nether-warped)"
             SHOTS="${SHOTS};goto=biome:minecraft:${NETHER}@abs=1,back=12,dy=6,yaw=120,pitch=12;wait=30$(pair nether-${NETHER})"
+            fi
             if [ "${END:-0}" = "1" ]; then
-              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 70 96 70 135 16;wait=30$(pair end-pillars)"
-              SHOTS="${SHOTS};cmd=/tp @s -60 110 40 240 20;wait=10$(pair end-island)"
-              SHOTS="${SHOTS};cmd=/tp @s 30 66 -30 300 -18;wait=8$(pair end-sky)"
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 62 88 62 135 6;wait=90$(pair end-pillars)"
+              SHOTS="${SHOTS};cmd=/tp @s 0 72 -78 0 -22;wait=10$(pair end-sky)"
+            fi
+            if [ "${VIEWS:-all}" != "quick" ]; then
+            # F3 last: the debug screen's memory line can still trip a formatter bug in this build,
+            # which stops the client; nothing after it would be usable.
+            SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 140 0;cmd=/gamemode creative;key=F1;cmd=/time set 6000"
+            SHOTS="${SHOTS};cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15;key=F3;wait=4$(pair hud-f3)"
+            if [ -n "${F3_SHOT}" ]; then
+              # F3 last, back at spawn in creative with the HUD at golden hour and at noon.
+              SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 200 0;wait=20;cmd=/gamemode creative;key=F1"
+              SHOTS="${SHOTS};cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 92 4;cmd=/time set 11900;wait=20${F3_SHOT}"
+              SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 200 8;wait=15$(echo "${F3_SHOT}" | sed "s/-f3-/-f3-noon-/g");key=F1"
+            fi
             fi
             SHOTS="${SHOTS};js=JSON.stringify({wfx: (function(x){ return x && {ran: x.ranFrame, tried: x.triedFrame, world: x.worldFrame, cam: x.camFrame, sun: x.sunFrame, failed: x.failed, layouts: [...x.layouts.keys()]}; })((w.__mcWebGPU || {}).wfx)})"
           fi
           python3 scripts/cdp.py "${URL}" \
-            --gpu --emulate-focus --cpu-throttle 1 --window-size 1920,1080 --viewport 1920x1080 --dpr 1 --timeout 2400 \
+            ${GPU_FLAG} --emulate-focus --cpu-throttle 1 --window-size "${WIN}" --viewport "${VIEWPORT}" --dpr 1 --timeout 2400 \
             --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --actions "${ACTIONS}" --actions-timeout 1500 \

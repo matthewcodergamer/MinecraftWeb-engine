@@ -492,3 +492,9 @@ BODY_STATIC net.minecraft.util.datafix.DataFixers optimize(Ljava/util/Set;)Ljava
 # MB value DebugEntryMemory prints with %03d. Report the real JS heap (Wasm GC objects live there).
 REDIRECT java.lang.Runtime totalMemory()J -> mcport.rt.jdk.JdkExt runtimeTotalMemory
 REDIRECT java.lang.Runtime freeMemory()J -> mcport.rt.jdk.JdkExt runtimeFreeMemory
+
+# --- The End: the dragon fight creates its phases through reflection -------------------------
+# EnderDragonPhase.createInstance calls Class.getConstructor(EnderDragon.class); there is no
+# reflective constructor metadata in the browser build, so entering the End crashed the world.
+# Construct the same phase classes directly.
+BODY net.minecraft.world.entity.boss.enderdragon.phases.EnderDragonPhase createInstance(Lnet/minecraft/world/entity/boss/enderdragon/EnderDragon;)Lnet/minecraft/world/entity/boss/enderdragon/phases/DragonPhaseInstance; -> mcport.rt.patch.DragonPhasePatches createInstance

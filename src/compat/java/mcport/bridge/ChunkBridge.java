@@ -446,6 +446,13 @@ public final class ChunkBridge {
                 }
             } catch (Throwable ignored) {
             }
+            // ?tutorial=0 skips the new-player tutorial toasts (screenshots, demos).
+            try {
+                if ("0".equals(requestedTutorial())) {
+                    minecraft.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);
+                }
+            } catch (Throwable ignored) {
+            }
             minecraft.options.renderDistance().set(rd);
             // Vanilla's simulation-distance option only accepts 5..32 and
             // rejects anything else (OptionInstance.set falls back to the
@@ -474,6 +481,10 @@ public final class ChunkBridge {
     @JSBody(script = "try { return String(new URLSearchParams(location.search).get('gfx') || '').toLowerCase(); }"
             + " catch (e) { return ''; }")
     private static native String requestedGraphics();
+
+    @JSBody(script = "try { return String(new URLSearchParams(location.search).get('tutorial') || ''); }"
+            + " catch (e) { return ''; }")
+    private static native String requestedTutorial();
 
     @JSBody(script = "try { return String(new URLSearchParams(location.search).get('clouds') || '').toLowerCase(); }"
             + " catch (e) { return ''; }")
