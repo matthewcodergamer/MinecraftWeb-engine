@@ -2535,8 +2535,9 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
   if (debug == 1) { return vec4<f32>(vec3<f32>(shadowOut), 1.0); }
   if (debug == 2) { return vec4<f32>(vec3<f32>(aoOut), 1.0); }
   if (debug == 3) {
+    // r: depth cleared (1.0), g: view distance / 1024 blocks, b: (1 - depth) * 2000
     let farD = select(0.0, 1.0, d >= 1.0);
-    return vec4<f32>(farD, select(0.0, 1.0, quad), clamp(length(p0) / max(rd, 1.0), 0.0, 1.0) * (1.0 - farD), 1.0);
+    return vec4<f32>(farD, clamp(length(viewPos(uv, d)) / 1024.0, 0.0, 1.0), clamp((1.0 - d) * 2000.0, 0.0, 1.0), 1.0);
   }
 
   // Tone: soft highlight shoulder, a touch of contrast and saturation, light vignette.
@@ -2825,7 +2826,8 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       const sunUp = iv[1] * sx + iv[5] * sy + iv[9] * sz;
       console.log('[WFX] ' + JSON.stringify({ frame: f, dim, sun: sunOk, sunUp: +sunUp.toFixed(3),
         rain: +U[57].toFixed(2), fog: WFX.fog.map((v) => +v.toFixed(2)), rd: Math.round(WFX.renderDist),
-        camY: Math.round(WFX.camY), size: [w, h], format: ct.format }));
+        camY: Math.round(WFX.camY), size: [w, h], format: ct.format,
+        proj: [WFX.proj[10], WFX.proj[11], WFX.proj[14], WFX.proj[15]].map((v) => +v.toFixed(5)), fogStart: +(+U[73]).toFixed(1) }));
     }
     return true;
   }
