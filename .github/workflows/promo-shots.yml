@@ -30,6 +30,10 @@ on:
         description: "all, or quick (sky views at spawn, one HUD view, underwater and the End: for shader checks)"
         required: false
         default: "all"
+      runner:
+        description: "macos-latest (real GPU), or ubuntu-latest (SwiftShader at 1280x720) when Mac runners are busy"
+        required: false
+        default: "macos-latest"
 
 permissions:
   contents: read
@@ -66,7 +70,7 @@ jobs:
 
   shoot:
     needs: plan
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
     timeout-minutes: 110
     strategy:
       fail-fast: false
@@ -107,9 +111,15 @@ jobs:
           DEBUG: ${{ github.event.inputs.debug }}
           F3: ${{ github.event.inputs.f3 }}
           VIEWS: ${{ github.event.inputs.views }}
+          RUNNER_KIND: ${{ github.event.inputs.runner || 'macos-latest' }}
         run: |
           set -euo pipefail
           mkdir -p build/shots
+          GPU_FLAG="--gpu"; WIN="1920,1080"; VIEWPORT="1920x1080"
+          if [ "${RUNNER_KIND}" = "ubuntu-latest" ]; then
+            GPU_FLAG=""; WIN="1280,720"; VIEWPORT="1280x720"
+            export CHROME="$(command -v google-chrome || command -v google-chrome-stable)"
+          fi
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
           trap "kill $!" EXIT
           for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
@@ -192,7 +202,7 @@ jobs:
             SHOTS="${SHOTS};js=JSON.stringify({wfx: (function(x){ return x && {ran: x.ranFrame, tried: x.triedFrame, world: x.worldFrame, cam: x.camFrame, sun: x.sunFrame, failed: x.failed, layouts: [...x.layouts.keys()]}; })((w.__mcWebGPU || {}).wfx)})"
           fi
           python3 scripts/cdp.py "${URL}" \
-            --gpu --emulate-focus --cpu-throttle 1 --window-size 1920,1080 --viewport 1920x1080 --dpr 1 --timeout 2400 \
+            ${GPU_FLAG} --emulate-focus --cpu-throttle 1 --window-size "${WIN}" --viewport "${VIEWPORT}" --dpr 1 --timeout 2400 \
             --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --actions "${ACTIONS}" --actions-timeout 1500 \

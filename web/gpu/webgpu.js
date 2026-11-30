@@ -2084,6 +2084,8 @@ const END_SKY_COLOR: vec3<f32> = vec3<f32>(0.15675, 0.1155, 0.2475);  // vec3(0.
 const LAVA_LIGHT_COLOR: vec3<f32> = vec3<f32>(0.15, 0.06, 0.01);
 const END_LIGHT_COLOR: vec3<f32> = vec3<f32>(0.68, 0.51, 1.07);
 const END_ORANGE_COL: vec3<f32> = vec3<f32>(1.0, 0.3, 0.0);
+// blocklightCol vec3(0.1775, 0.104, 0.077) * XLIGHT 1.0, at unit luminance
+const BLOCKLIGHT_TINT: vec3<f32> = vec3<f32>(1.5084, 0.8838, 0.6543);
 
 struct VO { @builtin(position) pos: vec4<f32> };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
@@ -3153,7 +3155,17 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
       let outdoorNight = smoothstep(0.002, 0.02, lb) * (1.0 - blockLit);
       var amt = mix(outdoorNight, outdoorDay, A.sunVisibility2);
       if (dim == 2) { amt = smoothstep(0.01, 0.08, lb); }
+      // Underground with no open sky in view: cave and block light only.
+      let indoor = select(0.0, 1.0 - A.eyeBrightnessM, dim == 0 && u.cam.y < OCEAN_ALTITUDE - 8.0);
+      amt *= 1.0 - indoor;
       col = mix(col, lit, amt);
+    }
+    // blocklight_colors.glsl: block light (torches, lanterns) toward blocklightCol.
+    if (dim == 0) {
+      let lb2 = luma(col);
+      let indoor2 = select(0.0, 1.0 - A.eyeBrightnessM, u.cam.y < OCEAN_ALTITUDE - 8.0);
+      let blockMask = max(smoothstep(0.06, 0.25, lb2) * (1.0 - A.sunVisibility2), smoothstep(0.03, 0.2, lb2) * indoor2);
+      col *= mix(vec3<f32>(1.0), BLOCKLIGHT_TINT, 0.35 * blockMask);
     }
 
     // Water: reflect the scene (or the sky) on flat translucent surfaces.
