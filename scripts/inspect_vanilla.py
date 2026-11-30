@@ -16,66 +16,32 @@ JAR = sys.argv[1]
 
 # Classes whose member lists (signatures only) are printed.
 SIGNATURE_CLASSES = [
-    "com.mojang.renderpearl.api.device.DeviceFeatures",
-    "com.mojang.renderpearl.api.buffers.TransientMemory",
-    "com.mojang.blaze3d.vertex.StagingBuffer",
-    "com.mojang.blaze3d.vertex.UberGpuBuffer",
-    "com.mojang.blaze3d.vertex.TlsfAllocator",
-    "net.minecraft.client.renderer.DynamicGpuData",
-    "net.minecraft.client.renderer.DynamicGpuData$IndexedDraw",
-    "com.mojang.blaze3d.systems.RenderSystem$AutoStorageIndexBuffer",
-    "net.minecraft.world.attribute.EnvironmentAttribute",
-    "net.minecraft.world.attribute.EnvironmentAttributeMap",
-    "net.minecraft.world.attribute.EnvironmentAttributeSystem$ValueSampler",
-    "net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier",
-    "net.minecraft.world.level.biome.MobSpawnSettings",
-    "net.minecraft.world.level.PotentialCalculator",
+    "net.minecraft.util.datafix.DataFixers",
+    "net.minecraft.world.level.chunk.ChunkGeneratorStructureState",
+    "net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement",
+    "net.minecraft.world.level.levelgen.structure.placement.StructurePlacement",
+    "net.minecraft.world.level.biome.BiomeSource",
 ]
 SIGNATURE_PATTERNS = [
-    r"^com/mojang/blaze3d/vertex/(StagingBuffer|UberGpuBuffer|TlsfAllocator)\$[A-Za-z0-9]+\.class$",
-    r"^net/minecraft/world/attribute/modifier/MobSpawnSettingsModifier\$[A-Za-z0-9]+\.class$",
-    r"^net/minecraft/world/attribute/EnvironmentAttributeMap\$[A-Za-z0-9]+\.class$",
+    r"^net/minecraft/world/level/chunk/ChunkGeneratorStructureState\$[A-Za-z0-9]+\.class$",
 ]
 CALL_GRAPHS = [
-    ("com.mojang.blaze3d.vertex.StagingBuffer", r".*"),
-    ("com.mojang.blaze3d.vertex.StagingBuffer$Uploader", r".*"),
-    ("com.mojang.blaze3d.vertex.UberGpuBuffer", r".*"),
-    ("net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", r"(?i)addSectionBuffersToUberBuffer|UploadCallback|releaseSectionMesh|setSectionMesh|checkSectionMesh|lambda"),
-    ("net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection$CompileTask", r"doTask"),
-    ("net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection$ResortTransparencyTask", r"doTask"),
-    ("net.minecraft.client.renderer.chunk.SectionRenderDispatcher", r"(?i)runTask|getRenderSectionSlice|lambda"),
-    ("net.minecraft.client.renderer.LevelRenderer", r"(?i)isChunkRenderingUsingMultiDrawIndirect|renderLevel|lambda\$addMainPass|addMainPass|<init>|endFrame|uploadTerrain"),
-    ("net.minecraft.client.renderer.chunk.ChunkSectionsToRender", r"(?i)renderGroup|renderLayers"),
-    ("net.minecraft.client.renderer.chunk.ChunkSectionsToRender$DrawSeparate", r"render"),
-    ("net.minecraft.client.renderer.chunk.ChunkSectionsToRender$DrawIndirect", r"render"),
-    ("net.minecraft.client.renderer.DynamicGpuData", r"(?i)writeChunk|writeTerrain|endFrame|reset"),
-    ("com.mojang.blaze3d.systems.RenderSystem$AutoStorageIndexBuffer", r".*"),
-    ("com.mojang.renderpearl.frontend.FrontendRenderPass", r"drawMultipleIndexed"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeSystem", r".*"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeReader", r".*"),
-    ("net.minecraft.world.level.biome.BiomeManager", r".*"),
-    ("net.minecraft.server.level.ServerChunkCache", r"(?i)tick"),
-    ("net.minecraft.world.level.NaturalSpawner", r".*"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeMap", r".*"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeMap$Entry", r".*"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeSystem$ValueSampler", r".*"),
-    ("net.minecraft.world.attribute.EnvironmentAttribute", r"(?i)isPositional|isFullResolution|isSpatially|defaultValue"),
-    ("net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier", r".*"),
-    ("net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier$Overlay", r".*"),
-    ("net.minecraft.world.level.biome.MobSpawnSettings", r"(?i)getMobSpawnCost|getMobs|<init>"),
-    ("net.minecraft.world.level.PotentialCalculator", r".*"),
-    ("net.minecraft.world.level.chunk.ChunkGenerator", r"(?i)getMobsAt"),
-    ("net.minecraft.server.level.ServerLevel", r"(?i)^tick$|tickChunk|tickCustomSpawners|guardEntityTick|lambda\$tick"),
-    ("net.minecraft.world.level.LocalMobCapCalculator", r".*"),
+    ("net.minecraft.util.datafix.DataFixers", r"(?i)optimize|getDataFixer|createFixerUpper|<clinit>"),
+    ("net.minecraft.client.main.Main", r"^main$|lambda"),
+    ("net.minecraft.world.level.chunk.ChunkGeneratorStructureState", r".*"),
+    ("net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement", r".*"),
+    ("net.minecraft.world.level.levelgen.structure.placement.StructurePlacement", r"(?i)isStructureChunk|isPlacementChunk|applyAdditionalChunkRestrictions|applyInteractionsWithOtherStructures"),
+    ("net.minecraft.world.level.biome.BiomeSource", r"(?i)findBiomeHorizontal|findClosestBiome3d"),
 ]
 
 # Members whose callers are listed (classes under these package prefixes are scanned).
 CALLERS_OF = [
-    "uploadTerrainBuffersToGpu",
-    "prepareChunkRenders",
-    "createFence",
+    "optimize",
+    "ensureStructuresGenerated",
+    "getRingPositionsFor",
+    "generateRingPositions",
 ]
-CALLER_SCAN = ("net/minecraft/client/", "com/mojang/blaze3d/")
+CALLER_SCAN = ("net/minecraft/",)
 
 MEMBER_REF = re.compile(r"//\s*(Method|InterfaceMethod|Field)\s+(\S+)")
 OPS = ("invokevirtual", "invokeinterface", "invokestatic", "invokespecial", "invokedynamic",
