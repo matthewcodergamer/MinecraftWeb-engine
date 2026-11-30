@@ -1827,6 +1827,24 @@ def main():
                         run_command(value)
                     elif kind == "goto" and value:
                         go_to(value)
+                    elif kind == "at" and value:
+                        # at=X,Z@back=40,dy=24,yaw=45,fy=4: camera relative to the surface at X,Z (no /locate)
+                        where, _, opts = value.partition("@")
+                        xs, _, zs = where.partition(",")
+                        o = {}
+                        for part in opts.split(","):
+                            k, _, v = part.partition("=")
+                            if k.strip():
+                                o[k.strip()] = v.strip()
+                        x, z = int(float(xs)), int(float(zs))
+                        yaw = float(o.get("yaw", 45))
+                        back = float(o.get("back", 40))
+                        dx = back * math.sin(math.radians(yaw))
+                        dz = -back * math.cos(math.radians(yaw))
+                        run_command("/tp @s {} 220 {}".format(x, z))
+                        pump_for(float(o.get("preload", 8)))
+                        run_command("/execute positioned {} 0 {} positioned over world_surface run tp @s ~{:.1f} ~{:.1f} ~{:.1f}"
+                                    " facing ~ ~{:.1f} ~".format(x, z, dx, float(o.get("dy", 24)), dz, float(o.get("fy", 4))))
                     elif kind == "fx" and value:
                         r = in_game("(function(g){ if (!g || !g.setShaders) return 'no gpu'; g.setShaders(%s);"
                                     " return 'shaders ' + g.shaders; })(w.__mcWebGPU)" % ("true" if value == "1" else "false"))

@@ -2021,11 +2021,13 @@ struct U {
   params: vec4<f32>,  // x: dimension (0 overworld, 1 nether, 2 end, 3 underwater), y: rain, z: render distance, w: seconds
   screen: vec4<f32>,  // x, y: size, z: camera world Y (or -1e9), w: quality (0 low, 1 high)
   tune: vec4<f32>,    // x: shadow depth, y: sun strength, z: god rays, w: ambient occlusion
+  extra: vec4<f32>,   // x: opaque depth valid, y: debug view, z: water reflections, w: haze
 };
 @group(0) @binding(0) var colorTex: texture_2d<f32>;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
 @group(0) @binding(2) var linSamp: sampler;
 @group(0) @binding(3) var<uniform> u: U;
+@group(0) @binding(4) var opaqueTex: texture_2d<f32>;  // depth before translucent terrain (r32float)
 
 struct VO { @builtin(position) pos: vec4<f32> };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
@@ -2087,31 +2089,34 @@ fn fbm(p0: vec3<f32>) -> f32 {
   return s;
 }
 
-// Sun light color by elevation (linear).
-fn sunColor(sunUp: f32) -> vec3<f32> {
-  let low = vec3<f32>(1.0, 0.36, 0.10);
-  let high = vec3<f32>(1.0, 0.88, 0.72);
-  return mix(low, high, smoothstep(0.02, 0.5, sunUp));
+// Sun light color by elevation, normalized to unit luminance (linear).
+fn sunTint(sunUp: f32) -> vec3<f32> {
+  let low = vec3<f32>(1.0, 0.50, 0.22);
+  let high = vec3<f32>(1.0, 0.93, 0.84);
+  let c = mix(low, high, smoothstep(0.0, 0.45, sunUp));
+  return c / luma(c);
 }
 
-// Overworld sky model (linear) for a world direction.
+// Overworld sky (linear) for a world direction.
 fn overworldSky(d: vec3<f32>, lw: vec3<f32>, rain: f32) -> vec3<f32> {
-  let h = clamp(d.y, -0.2, 1.0);
+  let h = clamp(d.y, -0.3, 1.0);
   let sunUp = lw.y;
-  let dayF = smoothstep(-0.06, 0.22, sunUp);
-  let setF = 1.0 - smoothstep(0.0, 0.34, abs(sunUp + 0.02));
-  let nightF = 1.0 - smoothstep(-0.28, -0.04, sunUp);
+  let dayF = smoothstep(-0.08, 0.20, sunUp);
+  let setF = 1.0 - smoothstep(0.02, 0.36, abs(sunUp + 0.02));
+  let nightF = 1.0 - smoothstep(-0.30, -0.05, sunUp);
   let dh = normalize(vec2<f32>(d.x, d.z) + vec2<f32>(1e-5, 0.0));
   let lh = normalize(vec2<f32>(lw.x, lw.z) + vec2<f32>(1e-5, 0.0));
   let toward = 0.5 + 0.5 * dot(dh, lh);
   let up = smoothstep(0.0, 1.0, max(h, 0.0));
-  let day = mix(vec3<f32>(0.72, 0.84, 0.98), vec3<f32>(0.24, 0.45, 0.88), pow(up, 0.55));
-  let setHor = mix(vec3<f32>(0.98, 0.56, 0.66), vec3<f32>(1.0, 0.52, 0.22), toward * toward);
-  var setc = mix(setHor, vec3<f32>(0.74, 0.54, 0.84), smoothstep(0.02, 0.30, h));
-  setc = mix(setc, vec3<f32>(0.30, 0.32, 0.64), smoothstep(0.28, 0.9, h));
-  let night = mix(vec3<f32>(0.07, 0.09, 0.18), vec3<f32>(0.016, 0.022, 0.055), smoothstep(0.0, 0.7, h));
+  // Day: soft white-blue horizon, deep blue zenith.
+  let day = mix(vec3<f32>(0.70, 0.83, 1.0), vec3<f32>(0.25, 0.47, 0.92), pow(up, 0.5));
+  // Sunset / sunrise: peach-gold toward the sun, pink away from it, lavender above, blue-violet zenith.
+  let horiz = mix(vec3<f32>(0.96, 0.62, 0.74), vec3<f32>(1.0, 0.64, 0.36), toward * toward);
+  var setc = mix(horiz, vec3<f32>(0.80, 0.62, 0.86), smoothstep(0.03, 0.32, h));
+  setc = mix(setc, vec3<f32>(0.36, 0.40, 0.74), smoothstep(0.30, 0.95, h));
+  let night = mix(vec3<f32>(0.08, 0.10, 0.20), vec3<f32>(0.018, 0.026, 0.065), smoothstep(0.0, 0.7, h));
   var c = mix(night, day, dayF);
-  c = mix(c, setc, setF * (1.0 - 0.5 * nightF));
+  c = mix(c, setc, setF * (1.0 - 0.6 * nightF));
   c = mix(c, vec3<f32>(luma(c)) * vec3<f32>(0.93, 0.96, 1.0), rain * 0.8);
   return toLin(c);
 }
@@ -2119,19 +2124,19 @@ fn overworldSky(d: vec3<f32>, lw: vec3<f32>, rain: f32) -> vec3<f32> {
 // End sky: violet gradient, nebula, vertical light beams, square stars (linear).
 fn endSky(d: vec3<f32>, t: f32) -> vec3<f32> {
   let h = d.y;
-  var c = mix(vec3<f32>(0.115, 0.040, 0.165), vec3<f32>(0.020, 0.006, 0.042), smoothstep(-0.15, 0.85, h));
+  var c = mix(vec3<f32>(0.16, 0.06, 0.24), vec3<f32>(0.035, 0.012, 0.07), smoothstep(-0.15, 0.85, h));
   let n = fbm(d * 2.6 + vec3<f32>(0.0, t * 0.012, 0.0));
-  c += vec3<f32>(0.20, 0.06, 0.26) * smoothstep(0.42, 0.86, n) * (1.0 - smoothstep(0.1, 0.95, h));
+  c += vec3<f32>(0.24, 0.08, 0.30) * smoothstep(0.42, 0.86, n) * (1.0 - smoothstep(0.1, 0.95, h));
   let az = atan2(d.z, d.x);
   var b = pow(0.5 + 0.5 * sin(az * 7.0 + 1.3), 26.0);
   b += pow(0.5 + 0.5 * sin(az * 11.0 + 4.1 + t * 0.03), 44.0) * 0.8;
   b += pow(0.5 + 0.5 * sin(az * 19.0 + 2.2 - t * 0.02), 70.0) * 0.6;
   let beamFade = smoothstep(-0.08, 0.22, h) * (1.0 - smoothstep(0.30, 0.96, h));
-  c += vec3<f32>(0.42, 0.20, 0.55) * b * beamFade * (0.55 + 0.45 * noise3(vec3<f32>(az * 3.0, h * 4.0, t * 0.1)));
+  c += vec3<f32>(0.50, 0.24, 0.62) * b * beamFade * (0.55 + 0.45 * noise3(vec3<f32>(az * 3.0, h * 4.0, t * 0.1)));
   let cell = floor(d * 160.0);
   let s = hash13(cell);
   let star = step(0.9965, s) * (0.55 + 0.45 * sin(t * 1.7 + s * 91.0));
-  c += vec3<f32>(0.80, 0.74, 1.0) * star * smoothstep(-0.05, 0.25, h);
+  c += vec3<f32>(0.85, 0.78, 1.0) * star * smoothstep(-0.05, 0.25, h);
   return c;
 }
 
@@ -2147,7 +2152,7 @@ fn normalAt(px: vec2<i32>, pc: vec3<f32>, viewDir: vec3<f32>) -> vec3<f32> {
   return n;
 }
 
-fn ambientOcclusion(px: vec2<i32>, p: vec3<f32>, n: vec3<f32>, jitter: f32) -> f32 {
+fn ambientOcclusion(p: vec3<f32>, n: vec3<f32>, jitter: f32) -> f32 {
   var kernel = array<vec3<f32>, 8>(
     vec3<f32>(0.53, 0.10, 0.35), vec3<f32>(-0.42, 0.33, 0.25), vec3<f32>(0.17, -0.51, 0.45),
     vec3<f32>(-0.12, -0.25, 0.62), vec3<f32>(0.35, 0.42, 0.15), vec3<f32>(-0.55, -0.08, 0.12),
@@ -2158,7 +2163,7 @@ fn ambientOcclusion(px: vec2<i32>, p: vec3<f32>, n: vec3<f32>, jitter: f32) -> f
   let a = jitter * 6.2831853;
   let t = t0 * cos(a) + b0 * sin(a);
   let b = cross(n, t);
-  let radius = 0.75;
+  let radius = 0.6;
   var occ = 0.0;
   for (var k = 0; k < 8; k = k + 1) {
     let kv = kernel[k];
@@ -2170,14 +2175,14 @@ fn ambientOcclusion(px: vec2<i32>, p: vec3<f32>, n: vec3<f32>, jitter: f32) -> f
     if (sd >= 1.0) { continue; }
     let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
     let range = smoothstep(0.0, 1.0, radius / max(abs(p.z - sz), 1e-3));
-    occ += select(0.0, 1.0, sz > q.z + 0.03) * range;
+    occ += select(0.0, 1.0, sz > q.z + 0.04) * range;
   }
   return 1.0 - occ / 8.0;
 }
 
 // Screen-space sun shadow: march toward the light through the depth buffer.
 fn sunShadow(p: vec3<f32>, l: vec3<f32>, n: vec3<f32>, jitter: f32, steps: i32) -> f32 {
-  var t = 0.05 + jitter * 0.10;
+  var t = 0.06 + jitter * 0.10;
   let start = p + n * (0.03 + 0.002 * abs(p.z));
   for (var k = 0; k < steps; k = k + 1) {
     let q = start + l * t;
@@ -2188,37 +2193,67 @@ fn sunShadow(p: vec3<f32>, l: vec3<f32>, n: vec3<f32>, jitter: f32, steps: i32) 
     if (sd < 1.0) {
       let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
       let diff = sz - q.z;
-      let thick = 0.45 + 0.012 * abs(q.z) + t * 0.12;
-      if (diff > 0.025 && diff < thick) { return 0.0; }
+      let thick = 0.6 + 0.015 * abs(q.z) + t * 0.15;
+      if (diff > 0.03 && diff < thick) { return 0.0; }
     }
-    t = t * 1.22 + 0.05;
+    t = t * 1.20 + 0.06;
   }
   return 1.0;
 }
 
+// God rays: sky light near the sun smeared toward the pixel; occluders cut it into beams.
 fn godRays(uv: vec2<f32>, sunUV: vec2<f32>, jitter: f32, count: i32) -> vec3<f32> {
-  let delta = (sunUV - uv) * (0.92 / f32(count));
+  let delta = (sunUV - uv) * (0.95 / f32(count));
+  let aspect = dims().x / dims().y;
   var q = uv + delta * jitter;
   var acc = vec3<f32>(0.0);
-  var decay = 1.0;
   for (var k = 0; k < count; k = k + 1) {
     q += delta;
-    if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) { break; }
+    if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) { continue; }
     let sp = vec2<i32>(q * dims());
     if (depthAt(sp) >= 1.0) {
-      acc += toLin(textureLoad(colorTex, sp, 0).rgb) * decay;
+      let o = (q - sunUV) * vec2<f32>(aspect, 1.0);
+      let near = exp(-dot(o, o) * 14.0);
+      acc += toLin(textureLoad(colorTex, sp, 0).rgb) * near;
     }
-    decay *= 0.965;
   }
   return acc / f32(count);
 }
 
-fn bright(c: vec3<f32>) -> vec3<f32> {
-  return c * smoothstep(0.45, 1.0, max(c.r, max(c.g, c.b)));
+// Screen-space reflection for water and other flat translucent surfaces.
+fn reflection(p: vec3<f32>, r: vec3<f32>, jitter: f32) -> vec4<f32> {
+  var t = 0.4 + jitter * 0.4;
+  for (var k = 0; k < 28; k = k + 1) {
+    let q = p + r * t;
+    let s = project(q);
+    if (s.w <= 0.0 || s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0) { break; }
+    let sp = vec2<i32>(s.xy * dims());
+    let sd = depthAt(sp);
+    if (sd < 1.0) {
+      let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
+      let diff = sz - q.z;
+      if (diff > 0.0 && diff < 1.0 + t * 0.25) {
+        let edge = smoothstep(0.0, 0.08, min(min(s.x, 1.0 - s.x), min(s.y, 1.0 - s.y)));
+        return vec4<f32>(toLin(textureLoad(colorTex, sp, 0).rgb), edge);
+      }
+    }
+    t = t * 1.18 + 0.15;
+  }
+  return vec4<f32>(0.0);
 }
 
-fn aces(x: vec3<f32>) -> vec3<f32> {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+fn bright(c: vec3<f32>) -> vec3<f32> {
+  let m = max(c.r, max(c.g, c.b));
+  let sat = (m - min(c.r, min(c.g, c.b))) / max(m, 1e-4);
+  // Saturated light sources (lava, torches, glowstone) bloom; plain white sky and snow mostly do not.
+  return c * smoothstep(0.62, 0.95, m) * (0.25 + 0.75 * smoothstep(0.25, 0.6, sat));
+}
+
+// Soft shoulder above k: keeps mid tones as they are, rolls highlights off toward 1.
+fn shoulder(x: vec3<f32>) -> vec3<f32> {
+  let k = 0.72;
+  let over = max(x - vec3<f32>(k), vec3<f32>(0.0));
+  return min(x, vec3<f32>(k)) + over / (vec3<f32>(1.0) + over / (1.0 - k));
 }
 
 @fragment fn fs(i: VO) -> @location(0) vec4<f32> {
@@ -2232,6 +2267,7 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
   let rain = u.params.y;
   let time = u.params.w;
   let hq = u.screen.w > 0.5;
+  let debug = i32(u.extra.y + 0.5);
   let jitter = ign(i.pos.xy + vec2<f32>(fract(time * 7.0) * 37.0, 0.0));
 
   let p = viewPos(uv, select(d, 0.99999, sky));
@@ -2242,29 +2278,34 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
   let lw = normalize((u.invView * vec4<f32>(l, 0.0)).xyz);
   let sunUp = select(0.6, lw.y, haveSun);
   let dayAmt = smoothstep(-0.03, 0.10, sunUp);
-  let setF = 1.0 - smoothstep(0.0, 0.34, abs(sunUp + 0.02));
-  let sunLin = sunColor(sunUp);
-  let fogLin = toLin(u.fog.rgb);
+  let setF = 1.0 - smoothstep(0.02, 0.36, abs(sunUp + 0.02));
+  let tint = sunTint(sunUp);
   let rd = max(u.params.z, 32.0);
 
   var col = baseLin;
+  var shadowOut = 1.0;
+  var aoOut = 1.0;
 
   if (sky) {
     if (dim == 2) {
-      col = endSky(wdir, time) + baseLin * 0.25;
+      col = endSky(wdir, time) + baseLin * 0.2;
     } else if (dim == 0) {
       let grad = overworldSky(wdir, lw, rain);
-      let k = mix(0.45, 0.80, setF) * (1.0 - 0.5 * rain) * select(0.3, 1.0, haveSun);
-      col = mix(baseLin, grad, k) + baseLin * k * smoothstep(0.70, 0.95, luma(base));
+      var k = mix(0.55, 0.92, setF) * (1.0 - 0.5 * rain) * select(0.35, 1.0, haveSun);
+      k = max(k, smoothstep(0.06, -0.12, wdir.y) * 0.9);
+      // Keep the vanilla sun, moon and stars on top of the new gradient.
+      let celestial = smoothstep(0.62, 0.92, luma(base));
+      col = mix(mix(baseLin, grad, k), baseLin, celestial * 0.8);
       if (haveSun) {
         let mu = max(dot(wdir, lw), 0.0);
         let vis = (1.0 - rain) * smoothstep(-0.12, 0.02, sunUp);
-        col += sunLin * (pow(mu, 9.0) * (0.10 + 0.35 * setF) + pow(mu, 380.0) * 1.6) * vis;
+        col += toLin(tint * 0.9) * (pow(mu, 8.0) * (0.06 + 0.30 * setF) + pow(mu, 600.0) * 1.2) * vis;
       }
     }
   } else {
     let n = normalAt(px, p, viewDir);
     let dist = length(p);
+    let wn = (u.invView * vec4<f32>(n, 0.0)).xyz;
     var cloud = false;
     if (dim == 0) {
       let wpos = (u.invView * vec4<f32>(p, 0.0)).xyz;
@@ -2272,87 +2313,113 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
       cloud = worldY > 175.0 && dist > 24.0;
     }
     if (cloud) {
-      let tint = mix(vec3<f32>(1.0), vec3<f32>(1.25, 0.72, 0.86), setF * (1.0 - rain));
-      col = baseLin * tint;
-      if (haveSun) { col += sunLin * pow(max(dot(viewDir, l), 0.0), 6.0) * 0.25 * dayAmt * (1.0 - rain); }
+      // Clouds take the sky's color at sunset and glow on the sun side.
+      let skyC = overworldSky(normalize(vec3<f32>(wdir.x, max(wdir.y, 0.05), wdir.z)), lw, rain);
+      col = mix(baseLin, baseLin * (skyC / max(luma(skyC), 0.05)) * 0.95, 0.35 + 0.35 * setF);
+      if (haveSun) { col += toLin(tint) * pow(max(dot(viewDir, l), 0.0), 6.0) * 0.30 * dayAmt * (1.0 - rain); }
     } else {
-      var ao = 1.0;
-      if (dist < rd * 0.75) {
-        ao = mix(1.0, ambientOcclusion(px, p, n, jitter), u.tune.w * (1.0 - smoothstep(rd * 0.35, rd * 0.75, dist)));
+      if (dist < rd * 0.8) {
+        aoOut = ambientOcclusion(p, n, jitter);
+        let fade = 1.0 - smoothstep(rd * 0.3, rd * 0.8, dist);
+        col *= mix(1.0, aoOut, u.tune.w * fade);
       }
-      if (haveSun || dim == 0) {
+      if (dim == 0 && haveSun) {
         var lsel = l;
-        var lightCol = sunLin;
         var amt = dayAmt;
+        var lightTint = tint;
         if (sunUp < -0.03) {
           lsel = -l;
-          lightCol = vec3<f32>(0.42, 0.52, 0.85);
-          amt = smoothstep(0.0, 0.2, -sunUp) * 0.35;
+          lightTint = vec3<f32>(0.80, 0.90, 1.25);
+          amt = smoothstep(0.0, 0.2, -sunUp) * 0.5;
         }
-        amt *= (1.0 - 0.75 * rain) * select(0.0, 1.0, haveSun);
-        let ndl = clamp(dot(n, lsel) * 1.4, 0.0, 1.0);
+        amt *= 1.0 - 0.8 * rain;
+        let ndl = clamp(dot(n, lsel) * 1.6, 0.0, 1.0);
         var sh = 1.0;
         if (ndl > 0.0 && amt > 0.01 && dist < rd * 0.9) {
-          sh = sunShadow(p, lsel, n, jitter, select(14, 24, hq));
+          sh = sunShadow(p, lsel, n, jitter, select(16, 26, hq));
         }
-        let direct = ndl * sh;
-        let outdoor = smoothstep(0.012, 0.10, luma(baseLin));
-        let shade = mix(vec3<f32>(0.70, 0.78, 1.0) * u.tune.x, lightCol * u.tune.y, direct);
-        col = mix(baseLin, baseLin * shade, amt * outdoor);
+        shadowOut = sh * ndl;
+        let lit = mix(vec3<f32>(1.0), lightTint, 0.55 + 0.25 * setF) * u.tune.y;
+        let shade = mix(vec3<f32>(0.80, 0.86, 1.0), vec3<f32>(0.70, 0.74, 0.92), setF) * u.tune.x;
+        // Outdoors only: dark (cave / indoor) pixels keep their light.
+        let outdoor = smoothstep(0.02, 0.14, luma(baseLin));
+        col = mix(col, col * mix(shade, lit, shadowOut), amt * outdoor);
       }
-      col *= ao;
     }
-    // Aerial perspective: distant terrain fades into the sky, warm toward the sun.
-    var haze = (1.0 - exp(-dist / (rd * 1.35))) * 0.62;
-    var hazeCol = fogLin;
+
+    // Water: reflect the scene (or the sky) on flat translucent surfaces.
+    if (u.extra.x > 0.5 && u.extra.z > 0.0 && wn.y > 0.85) {
+      let dOpaque = textureLoad(opaqueTex, px, 0).r;
+      if (d < dOpaque - 1e-7) {
+        let nv = n;  // the depth-derived normal of a flat water surface
+        let wave = vec3<f32>(noise3(vec3<f32>(p.xz * 1.7, time * 0.6)) - 0.5, 0.0, noise3(vec3<f32>(p.zx * 1.7 + 9.0, time * 0.6)) - 0.5) * 0.03;
+        let r = reflect(viewDir, normalize(nv + wave));
+        let rw = normalize((u.invView * vec4<f32>(r, 0.0)).xyz);
+        var refl = overworldSky(rw, lw, rain);
+        if (dim == 2) { refl = endSky(rw, time); }
+        if (dim == 1) { refl = toLin(u.fog.rgb); }
+        let hit = reflection(p, r, jitter);
+        refl = mix(refl, hit.rgb, hit.a);
+        if (haveSun) { refl += toLin(tint) * pow(max(dot(rw, lw), 0.0), 500.0) * 3.0 * dayAmt * (1.0 - rain); }
+        let cosv = max(dot(-viewDir, nv), 0.0);
+        let fres = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
+        col = mix(col * 0.85, refl, clamp(fres * u.extra.z, 0.0, 0.95));
+      }
+    }
+
+    // Aerial perspective: only far terrain fades toward the horizon color, warm toward the sun.
+    var haze = smoothstep(rd * 0.12, rd * 1.05, dist) * u.extra.w;
+    var hazeCol = toLin(u.fog.rgb);
     if (dim == 0) {
-      let sky2 = overworldSky(normalize(vec3<f32>(wdir.x, max(wdir.y, 0.02), wdir.z)), lw, rain);
-      hazeCol = mix(fogLin, sky2, 0.6);
-      if (haveSun) { hazeCol += sunLin * pow(max(dot(viewDir, l), 0.0), 5.0) * (0.15 + 0.5 * setF) * dayAmt; }
+      hazeCol = overworldSky(normalize(vec3<f32>(wdir.x, 0.03, wdir.z)), lw, rain);
+      if (haveSun) { hazeCol += toLin(tint) * pow(max(dot(viewDir, l), 0.0), 5.0) * (0.10 + 0.45 * setF) * dayAmt; }
     } else if (dim == 2) {
-      hazeCol = endSky(normalize(vec3<f32>(wdir.x, 0.05, wdir.z)), time) * 1.4;
-      haze *= 0.8;
+      hazeCol = endSky(normalize(vec3<f32>(wdir.x, 0.05, wdir.z)), time) * 1.3;
     } else if (dim == 1) {
-      haze *= 1.15;
+      haze *= 0.5;
     }
-    if (!cloud) { col = mix(col, hazeCol, clamp(haze, 0.0, 0.85)); }
+    if (!cloud) { col = mix(col, hazeCol, clamp(haze, 0.0, 0.7)); }
   }
 
   // God rays from the sun (or moon) through gaps in the scenery.
   if (haveSun && u.tune.z > 0.0) {
     var lray = l;
-    var rayCol = sunLin;
-    var rayAmt = dayAmt * (0.55 + 1.1 * setF);
-    if (sunUp < -0.03) { lray = -l; rayCol = vec3<f32>(0.35, 0.45, 0.80); rayAmt = smoothstep(0.0, 0.2, -sunUp) * 0.35; }
+    var rayAmt = dayAmt * (0.35 + 0.9 * setF);
+    var rayTint = tint;
+    if (sunUp < -0.03) { lray = -l; rayTint = vec3<f32>(0.75, 0.88, 1.3); rayAmt = smoothstep(0.0, 0.2, -sunUp) * 0.35; }
     let s = project(lray * 1000.0);
     if (s.w > 0.0) {
-      let facing = pow(max(dot(viewDir, lray), 0.0), 1.5);
-      let rays = godRays(uv, s.xy, jitter, select(24, 40, hq));
-      col += rays * rayCol * (rayAmt * facing * u.tune.z * (1.0 - 0.8 * rain) * 1.4);
+      let facing = smoothstep(0.0, 1.0, max(dot(viewDir, lray), 0.0));
+      let rays = godRays(uv, s.xy, jitter, select(28, 44, hq));
+      col += rays * rayTint * (rayAmt * facing * u.tune.z * (1.0 - 0.8 * rain) * select(2.2, 0.8, sky));
     }
   }
 
-  // Bloom from bright light sources.
+  // Bloom from light sources only (lava, torches, glowstone, the sun).
   var glow = vec3<f32>(0.0);
-  let r = dims().y * 0.010;
+  let r = dims().y * 0.006;
   for (var k = 0; k < 12; k = k + 1) {
     let a = f32(k) * 0.5235988 + jitter * 0.52;
     let o = vec2<f32>(cos(a), sin(a)) * r / dims();
     glow += bright(toLin(textureSampleLevel(colorTex, linSamp, uv + o, 0.0).rgb)) * 0.6;
-    glow += bright(toLin(textureSampleLevel(colorTex, linSamp, uv + o * 2.6, 0.0).rgb)) * 0.4;
+    glow += bright(toLin(textureSampleLevel(colorTex, linSamp, uv + o * 2.4, 0.0).rgb)) * 0.4;
   }
-  col += glow * (select(0.55, 0.9, dim == 1) / 12.0);
+  col += glow * (select(0.30, 0.55, dim == 1) / 12.0);
 
   if (dim == 3) {
     col = mix(col, col * vec3<f32>(0.55, 0.85, 1.1), 0.5);
   }
 
-  // Filmic tone curve, gentle saturation and a soft vignette.
-  var o = toSrgb(aces(col * 0.82));
+  if (debug == 1) { return vec4<f32>(vec3<f32>(shadowOut), 1.0); }
+  if (debug == 2) { return vec4<f32>(vec3<f32>(aoOut), 1.0); }
+
+  // Tone: soft highlight shoulder, a touch of contrast and saturation, light vignette.
+  var o = toSrgb(shoulder(col * select(1.0, 1.08, dim == 1)));
+  o = mix(o, o * o * (vec3<f32>(3.0) - 2.0 * o), 0.22);
   let lo = luma(o);
-  o = mix(vec3<f32>(lo), o, 1.10);
+  o = mix(vec3<f32>(lo), o, 1.14);
   let v = uv - vec2<f32>(0.5);
-  o *= 1.0 - 0.20 * pow(clamp(length(v * vec2<f32>(dims().x / dims().y, 1.0)) * 1.05, 0.0, 1.0), 2.6);
+  o *= 1.0 - 0.16 * pow(clamp(length(v * vec2<f32>(dims().x / dims().y, 1.0)) * 1.05, 0.0, 1.0), 2.6);
   return vec4<f32>(clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 `;
@@ -2362,7 +2429,9 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
     camFrame: -1, sunFrame: -100, skyFrame: -100, endFrame: -100, worldFrame: -1, ranFrame: -1, triedFrame: -1,
     colorView: -1, depthView: -1, pipes: new Map(), pending: false, failed: false,
     ubo: null, u: new Float32Array(72), tmp: null, tmpView: null, tmpKey: '', bg: null, bgDeps: [],
-    sampler: null, tune: [0.62, 1.22, 1.0, 0.85], quality: 1, logged: 0, lastLog: 0,
+    sampler: null, tune: [0.78, 1.10, 1.0, 0.7], quality: 1, logged: 0, lastLog: 0,
+    debug: 0, water: 1.0, haze: 0.28, opaque: null, opaqueView: null, opaqueKey: '', opaqueFrame: -1,
+    opaqueOk: -1, copyPipe: null, copyPending: false, copyBg: null, copyDeps: null, layout: null,
   };
   G.wfx = WFX;
 
@@ -2398,8 +2467,8 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
   function wfxLearn(p) {
     const name = (p.desc && p.desc.name) || '';
     p.wfxKind = /\/(solid|cutout)_terrain$/.test(name) ? 1 : /\/celestial$/.test(name) ? 2
-      : /end_sky/.test(name) ? 3 : /\/sky$/.test(name) ? 4 : 0;
-    if (!p.wfxKind) return;
+      : /end_sky/.test(name) ? 3 : /\/sky$/.test(name) ? 4 : /\/translucent_terrain$/.test(name) ? 5 : 0;
+    if (!p.wfxKind || p.wfxKind === 5) return;
     p.wfxUbo = new Map();
     for (const stage of ['vertex', 'fragment']) {
       const code = p.modules[stage] && p.modules[stage].code;
@@ -2437,8 +2506,61 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
       WFX.endFrame = f;
     } else if (p.wfxKind === 4) {
       WFX.skyFrame = f;
+    } else if (p.wfxKind === 5) {
+      if (WFX.opaqueFrame !== f && WFX.worldFrame === f) wfxCaptureOpaque(s);
     }
   }
+
+  const COPY_DEPTH_WGSL = `
+    @group(0) @binding(0) var dt: texture_depth_2d;
+    @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+      let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+      return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    }
+    @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+      return vec4<f32>(textureLoad(dt, vec2<i32>(pos.xy), 0), 0.0, 0.0, 1.0);
+    }`;
+  /** The opaque scene's depth (before translucent terrain), so water can be told apart for reflections. */
+  function wfxCaptureOpaque(s) {
+    WFX.opaqueFrame = G.frame;
+    const dv = G.obj[WFX.depthView];
+    if (!dv || dv.kind !== 'view' || !s.desc || !s.desc.depth || s.desc.depth[0] !== WFX.depthView) return;
+    if (!WFX.copyPipe) {
+      if (!WFX.copyPending) {
+        WFX.copyPending = true;
+        const module = G.device.createShaderModule({ code: COPY_DEPTH_WGSL, label: 'opaque depth copy' });
+        G.device.createRenderPipelineAsync({ layout: 'auto', label: 'opaque depth copy', vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'fs', targets: [{ format: 'r32float' }] }, primitive: { topology: 'triangle-list' } })
+          .then((pl) => { WFX.copyPipe = pl; }, (e) => console.warn('[WFX] depth copy unavailable: ' + (e && e.message || e)));
+      }
+      return;
+    }
+    const t = dv.tex, w = Math.max(1, t.w >> dv.baseMip), h = Math.max(1, t.h >> dv.baseMip);
+    wfxEnsureOpaque(w, h);
+    if (WFX.copyDeps !== dv.view) {
+      WFX.copyBg = G.device.createBindGroup({ layout: WFX.copyPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: dv.view }] });
+      WFX.copyDeps = dv.view;
+    }
+    splitPass(() => {
+      const pass = encoder().beginRenderPass({ colorAttachments: [{ view: WFX.opaqueView, loadOp: 'clear',
+        clearValue: { r: 1, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+      pass.setPipeline(WFX.copyPipe);
+      pass.setBindGroup(0, WFX.copyBg);
+      pass.draw(3);
+      pass.end();
+    });
+    WFX.opaqueOk = G.frame;
+  }
+  function wfxEnsureOpaque(w, h) {
+    const key = w + 'x' + h;
+    if (WFX.opaqueKey === key) return;
+    if (WFX.opaque) { const old = WFX.opaque; G.deferred.push(() => old.destroy()); }
+    WFX.opaque = G.device.createTexture({ label: 'opaque depth', size: { width: w, height: h }, format: 'r32float',
+      usage: TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING });
+    WFX.opaqueView = WFX.opaque.createView();
+    WFX.opaqueKey = key;
+  }
+
   function wfxCamera(p, s) {
     const pm = wfxField(p, 'ProjMat'), mv = wfxField(p, 'ModelViewMat');
     if (!pm || !mv) {
@@ -2504,7 +2626,15 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
       if (!WFX.pending) {
         WFX.pending = true;
         const module = G.device.createShaderModule({ code: WORLD_WGSL, label: 'world shader' });
-        G.device.createRenderPipelineAsync({ layout: 'auto', label: 'world shader', vertex: { module, entryPoint: 'vs' },
+        const F = GPUShaderStage.FRAGMENT;
+        WFX.layout = G.device.createBindGroupLayout({ label: 'world shader', entries: [
+          { binding: 0, visibility: F, texture: { sampleType: 'float' } },
+          { binding: 1, visibility: F, texture: { sampleType: 'depth' } },
+          { binding: 2, visibility: F, sampler: { type: 'filtering' } },
+          { binding: 3, visibility: F, buffer: { type: 'uniform' } },
+          { binding: 4, visibility: F, texture: { sampleType: 'unfilterable-float' } }] });
+        G.device.createRenderPipelineAsync({ layout: G.device.createPipelineLayout({ bindGroupLayouts: [WFX.layout] }),
+          label: 'world shader', vertex: { module, entryPoint: 'vs' },
           fragment: { module, entryPoint: 'fs', targets: [{ format: ct.format }] }, primitive: { topology: 'triangle-list' } })
           .then((pl) => { WFX.pipes.set(ct.format, pl); WFX.pending = false; console.log('[WFX] world shader ready (' + ct.format + ')'); },
             (e) => { WFX.failed = true; console.warn('[WFX] world shader unavailable: ' + (e && e.message || e)); });
@@ -2522,12 +2652,14 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
     if (!WFX.ubo) WFX.ubo = G.device.createBuffer({ label: 'world shader uniforms', size: 288, usage: GU.UNIFORM | GU.COPY_DST });
     if (!WFX.sampler) WFX.sampler = G.device.createSampler({ minFilter: 'linear', magFilter: 'linear',
       addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+    wfxEnsureOpaque(w, h);
     const deps = WFX.bgDeps;
-    if (deps[0] !== pipe || deps[1] !== WFX.tmpView || deps[2] !== dv.view) {
-      WFX.bg = G.device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
+    if (deps[0] !== pipe || deps[1] !== WFX.tmpView || deps[2] !== dv.view || deps[3] !== WFX.opaqueView) {
+      WFX.bg = G.device.createBindGroup({ layout: WFX.layout, entries: [
         { binding: 0, resource: WFX.tmpView }, { binding: 1, resource: dv.view },
-        { binding: 2, resource: WFX.sampler }, { binding: 3, resource: { buffer: WFX.ubo } }] });
-      WFX.bgDeps = [pipe, WFX.tmpView, dv.view];
+        { binding: 2, resource: WFX.sampler }, { binding: 3, resource: { buffer: WFX.ubo } },
+        { binding: 4, resource: WFX.opaqueView }] });
+      WFX.bgDeps = [pipe, WFX.tmpView, dv.view, WFX.opaqueView];
     }
     const U = WFX.u;
     const m = new Float32Array(16);
@@ -2543,6 +2675,7 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
     U[56] = dim; U[57] = sunOk ? WFX.rain : 0; U[58] = WFX.renderDist; U[59] = (performance.now() / 1000) % 3600;
     U[60] = w; U[61] = h; U[62] = WFX.camY; U[63] = WFX.quality;
     U.set(WFX.tune, 64);
+    U[68] = WFX.opaqueOk === f ? 1 : 0; U[69] = WFX.debug; U[70] = WFX.water; U[71] = WFX.haze;
     G.queue.writeBuffer(WFX.ubo, 0, U);
     encoder().copyTextureToTexture({ texture: ct.tex, mipLevel: cv.baseMip }, { texture: WFX.tmp }, { width: w, height: h });
     const pass = encoder().beginRenderPass({ colorAttachments: [{ view: attachmentView(cv, 0), loadOp: 'load', storeOp: 'store' }] });
@@ -2622,7 +2755,7 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
         glow += brightPass(textureSampleLevel(t, s, i.uv + d, 0.0).rgb) * 0.6;
         glow += brightPass(textureSampleLevel(t, s, i.uv + d * 2.5, 0.0).rgb) * 0.4;
       }
-      var c = base + glow * (0.7 / 12.0);
+      var c = base + glow * (0.35 / 12.0);
       // Vibrance: lift muted colours more than already saturated ones.
       let l = luma(c);
       c = vec3<f32>(l) + (c - vec3<f32>(l)) * (1.0 + 0.30 * (1.0 - sat(c)));
