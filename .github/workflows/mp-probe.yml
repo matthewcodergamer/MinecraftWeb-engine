@@ -1,0 +1,44 @@
+name: Multiplayer server compatibility probe
+
+# Status-pings public servers the way the in-game server list does (no login,
+# nothing joins) and reports which accept this client's protocol version.
+on:
+  workflow_dispatch:
+    inputs:
+      servers:
+        description: "label=host[:port] entries, space-separated"
+        required: false
+        default: >-
+          Hypixel=mc.hypixel.net DonutSMP=donutsmp.net Mineplex=us.mineplex.com
+          PurplePrison=purpleprison.net FatalMC=play.fatalmc.net FatalMC=fatalmc.net
+          ClasherNetwork=play.clashernetwork.com ClasherNetwork=clashernetwork.com
+          BlackMagicCraft=blackmagiccraft.nl BlackMagicCraft=play.blackmagiccraft.nl
+          PixieSMP=play.pixiesmp.com PixieSMP=pixiesmp.com VillagerCraft=play.villagercraft.com
+          VillagerCraft=villagercraft.net LatvianSMP=play.latviansmp.com LatvianSMP=latviansmp.lv
+          Mineity=play.mineity.com Mineity=mineity.com OvergrowthMC=play.overgrowthmc.com
+          OvergrowthMC=overgrowthmc.com
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch the client jar
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet dnspython
+          python3 scripts/fetch_minecraft.py --version 26.3 --dest "$RUNNER_TEMP/mc" --assets none
+      - name: Probe
+        env:
+          SERVERS: ${{ github.event.inputs.servers }}
+        run: |
+          set -euo pipefail
+          python3 scripts/mp_probe.py --jar "$RUNNER_TEMP/mc/versions/26.3/26.3.jar" $SERVERS | tee probe.txt
+          { echo '```'; cat probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
