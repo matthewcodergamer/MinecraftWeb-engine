@@ -20,7 +20,7 @@ on:
       seeds:
         description: Space-separated world seeds
         required: false
-        default: "8675309 1234567890 404 42 7777 31415926 2151901553968352745 3788863154090864390 -1717315868 1"
+        default: "34970160616342911 8675309 1234567890 404 42 7777 31415926 2151901553968352745 3788863154090864390 -1717315868 1"
 
 permissions:
   contents: read
@@ -39,20 +39,27 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           seeds = os.environ.get("SEEDS", "").split()
-          include = [{"seed": s, "shaders": sh} for s in seeds for sh in ("0", "1")]
-          include += [{"seed": "menus", "shaders": "0"}, {"seed": "menus", "shaders": "1"}]
+          # A different landmark biome per seed, so the set covers the whole game.
+          biomes = ["cherry_grove", "ice_spikes", "badlands", "bamboo_jungle", "mangrove_swamp",
+                    "mushroom_fields", "jagged_peaks", "pale_garden", "desert", "flower_forest"]
+          nether = ["soul_sand_valley", "basalt_deltas"]
+          include = []
+          for i, seed in enumerate(seeds):
+              include.append({"seed": seed, "biome": biomes[i % len(biomes)],
+                              "nether": nether[i % len(nether)], "end": "1" if i < 4 else "0"})
+          include.append({"seed": "menus", "biome": "", "nether": "", "end": "0"})
           print("matrix=" + json.dumps({"include": include}))
           PY
 
   shoot:
     needs: plan
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 5
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    name: seed ${{ matrix.seed }} shaders=${{ matrix.shaders }}
+    name: seed ${{ matrix.seed }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -71,46 +78,84 @@ jobs:
           mkdir -p build/web
           cp -R web/. build/web/
           cp artifact/* build/web/
+          # The CI archive is jar-only (grey 1x1 panorama faces, no languages); shoot with the
+          # complete archive the live site serves, so the title screen has its panorama.
+          curl -fL --retry 5 --retry-delay 3 \
+            https://matthewcodergamer-minecraft-browser.static.hf.space/minecraft-java-edition-v26.3-assets.bin \
+            -o build/web/minecraft-java-edition-v26.3-assets.bin
+          # Builds before the WasmGCReferenceQueueDependency fix crash in Guava's weak-value
+          # map drain (ResourceKey interning) once typed commands are garbage collected. For
+          # these short sessions, stop reporting collected weak references to their queues.
+          python3 - <<'PY'
+          import glob, re
+          for path in glob.glob("build/web/*runtime*.js"):
+              s = open(path).read()
+              t, n = re.subn(r"if\((\w+)!==null\)\{(\w+)\.register\((\w+),\{ref:(\w+),queue:\1\}\)\}", "", s)
+              print(path, "weak reference queue registrations disabled:", n)
+              if n:
+                  open(path, "w").write(t)
+          PY
       - name: Shoot
         env:
           MW_PERF_DIAG: "1"
           SEED: ${{ matrix.seed }}
-          SHADERS: ${{ matrix.shaders }}
+          BIOME: ${{ matrix.biome }}
+          NETHER: ${{ matrix.nether }}
+          END: ${{ matrix.end }}
           F3: ${{ github.event.inputs.f3 }}
         run: |
           set -euo pipefail
+          mkdir -p build/shots
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
           trap "kill $!" EXIT
           for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
-          TAG="s${SEED}-$([ "$SHADERS" = 1 ] && echo shaders || echo vanilla)"
-          # F3 crashed builds before 942e129 (Formatter overrun on maxMemory); only shoot it when asked.
+          TAG="s${SEED}"
+          # pair NAME: the same view twice, vanilla look then browser shaders
+          pair() { printf ';fx=0;wait=2;shot=%s-%s-vanilla;fx=1;wait=5;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
           F3_SHOT=""
-          if [ "${F3:-0}" = "1" ]; then F3_SHOT="key=F3;wait=2;shot=${TAG}-f3-debug;key=F3;"; fi
-          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&shaders=${SHADERS}"
+          if [ "${F3:-0}" = "1" ]; then F3_SHOT=";key=F3;wait=2;fx=0;wait=2;shot=${TAG}-f3-vanilla;fx=1;wait=5;shot=${TAG}-f3-shaders;key=F3"; fi
+          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&scale=1&shaders=0"
           TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
             CREATE_READY="wait=(function(w){ var b = String(((w || {}).__mc || {})['boot-state'] || ''); if (b.indexOf('CreateWorldScreen') < 0) { window.__mcCreateAt = 0; return false; } if (!window.__mcCreateAt) window.__mcCreateAt = performance.now(); return performance.now() - window.__mcCreateAt > 2500; })(document.getElementById('mc-brain').contentWindow)"
-            ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title.png;click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
-            SHOTS="wait=12;shot=${TAG}-new-world-hud;${F3_SHOT}key=Escape;wait=2;shot=${TAG}-pause-menu;key=Escape"
+            ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title-vanilla.png;click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
+            SHOTS="wait=12$(pair new-world-hud)${F3_SHOT};key=Escape;wait=2;shot=${TAG}-pause-menu;key=Escape"
           else
             URL="${BASE}&seed=${SEED}&name=Promo${SEED}&type=normal&mode=creative&commands=1"
             ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
-            SHOTS="wait=10;shot=${TAG}-spawn-hud;${F3_SHOT%;}"
-            SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/weather clear;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
-            SHOTS="${SHOTS};cmd=/time set 1500;wait=4;shot=${TAG}-morning-a"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 120 12;wait=4;shot=${TAG}-morning-b"
-            SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 10;wait=4;shot=${TAG}-noon"
-            SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ 90 6;wait=5;shot=${TAG}-sunset-west"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 45 10;wait=4;shot=${TAG}-sunset-b"
-            SHOTS="${SHOTS};cmd=/time set 13600;cmd=/tp @s ~ ~ ~ 100 4;wait=4;shot=${TAG}-dusk"
-            SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 180 -20;wait=4;shot=${TAG}-night-sky"
-            SHOTS="${SHOTS};cmd=/time set 23300;cmd=/tp @s ~ ~ ~ 270 4;wait=5;shot=${TAG}-sunrise-east"
-            SHOTS="${SHOTS};cmd=/time set 3000;cmd=/tp @s ~ ~26 ~ 315 32;wait=10;shot=${TAG}-aerial"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 135 28;wait=5;shot=${TAG}-aerial-b"
+            SHOTS="wait=10;shot=${TAG}-spawn-hud${F3_SHOT}"
+            SHOTS="${SHOTS};wait=4;cmd=/gamemode spectator;cmd=/weather clear 999999;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
+            SHOTS="${SHOTS};cmd=/time set 600;cmd=/tp @s ~ ~ ~ 262 6;wait=5$(pair sunrise-glow)"
+            SHOTS="${SHOTS};cmd=/time set 1600;cmd=/tp @s ~ ~ ~ 95 12;wait=4$(pair morning-light)"
+            SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 16;wait=4$(pair noon)"
+            SHOTS="${SHOTS};cmd=/time set 3500;cmd=/tp @s ~ ~22 ~ 315 30;wait=10$(pair aerial)"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 135 26;wait=6$(pair aerial-b)"
+            SHOTS="${SHOTS};cmd=/time set 11700;cmd=/tp @s ~ ~-22 ~ 88 8;wait=6$(pair golden-hour)"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 175 10;wait=4$(pair golden-side)"
+            SHOTS="${SHOTS};cmd=/time set 12350;cmd=/tp @s ~ ~ ~ 92 5;wait=4$(pair sunset)"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 272 8;wait=4$(pair sunset-pink-sky)"
+            SHOTS="${SHOTS};cmd=/time set 13100;cmd=/tp @s ~ ~ ~ 95 4;wait=4$(pair dusk)"
+            SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 180 -20;wait=4$(pair night-sky)"
+            SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=46,dy=24,yaw=40,fy=3;wait=35$(pair village)"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ ~50 ~;wait=4$(pair village-b)"
+            SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ ~-50 ~;wait=4$(pair village-sunset)"
+            SHOTS="${SHOTS};cmd=/time set 4000;goto=biome:minecraft:${BIOME}@back=30,dy=26,yaw=30,fy=6;wait=35$(pair ${BIOME})"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ ~120 ~;wait=5$(pair ${BIOME}-b)"
+            SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(pair ${BIOME}-sunset)"
+            SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run tp @s 0 80 0 45 10;wait=30$(pair nether)"
+            SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@abs=1,back=10,dy=4,yaw=60,pitch=8;wait=30$(pair nether-crimson)"
+            SHOTS="${SHOTS};goto=biome:minecraft:warped_forest@abs=1,back=10,dy=4,yaw=200,pitch=8;wait=30$(pair nether-warped)"
+            SHOTS="${SHOTS};goto=biome:minecraft:${NETHER}@abs=1,back=12,dy=6,yaw=120,pitch=12;wait=30$(pair nether-${NETHER})"
+            if [ "${END:-0}" = "1" ]; then
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 70 96 70 135 16;wait=30$(pair end-pillars)"
+              SHOTS="${SHOTS};cmd=/tp @s -60 110 40 240 20;wait=10$(pair end-island)"
+              SHOTS="${SHOTS};cmd=/tp @s 30 66 -30 300 -18;wait=8$(pair end-sky)"
+            fi
+            SHOTS="${SHOTS};js=JSON.stringify({wfx: (function(x){ return x && {ran: x.ranFrame, tried: x.triedFrame, world: x.worldFrame, cam: x.camFrame, sun: x.sunFrame, failed: x.failed, layouts: [...x.layouts.keys()]}; })((w.__mcWebGPU || {}).wfx)})"
           fi
           python3 scripts/cdp.py "${URL}" \
-            --gpu --emulate-focus --cpu-throttle 1 --window-size 1920,1080 --timeout 2400 \
+            --gpu --emulate-focus --cpu-throttle 1 --window-size 1920,1080 --viewport 1920x1080 --dpr 1 --timeout 2400 \
             --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --actions "${ACTIONS}" --actions-timeout 1500 \
@@ -122,7 +167,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: promo-shots-${{ matrix.seed }}-${{ matrix.shaders }}
+          name: promo-shots-${{ matrix.seed }}
           path: build/shots/
           if-no-files-found: warn
           retention-days: 14

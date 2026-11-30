@@ -9,7 +9,9 @@ was met, 1 on timeout.
 """
 import argparse
 import base64
+import re
 import json
+import math
 import os
 import shutil
 import signal
@@ -452,6 +454,11 @@ def main():
                     help="after the soak, sample the renderer's main thread and write a Chrome CPU profile JSON here")
     ap.add_argument("--cpu-profile-seconds", type=float, default=20.0,
                     help="duration of the CPU profile in seconds (default 20)")
+    ap.add_argument("--shots",
+                    help="after the wait condition: ';'-separated steps run in the game, e.g. "
+                         "'cmd=/time set 1000;key=F1;wait=3;shot=forest-morning'. cmd= types a chat "
+                         "command (the world needs commands=1), key= presses F1/F2/F5/Escape/Enter, "
+                         "wait= sleeps seconds, shot= saves build/shots/NAME.png and echoes it to the log")
     ap.add_argument("--load-profile",
                     help="CPU-profile world loading: start when --load-profile-start-js turns true, stop at "
                          "--load-profile-stop-js (or the max), and write a Chrome CPU profile JSON here")
@@ -591,6 +598,8 @@ def main():
                 error_file.write(message + "\n\n")
                 error_file.flush()
 
+        chat_feed = []  # in-game chat lines ("[CHAT] ...") for --shots goto= steps
+
         def pump(msg):
             m = msg.get("method")
             if m == "Inspector.targetCrashed":
@@ -616,6 +625,8 @@ def main():
                 message = " ".join(str(x.get("value", x.get("description", ""))) for x in params["args"])
                 if params.get("type") == "error" or any(token in message.lower() for token in ("webassembly.compile", "compileerror", "br_on_cast", "global.set")):
                     save_browser_error("console." + params.get("type", "log") + ": " + message)
+                if "[CHAT]" in message and len(chat_feed) < 5000:
+                    chat_feed.append(message)
                 console_line = "{:7.2f}s console.{}: {}".format(time.time() - t0, params["type"], message)
                 record(console_line)
                 if not a.quiet:
@@ -683,7 +694,9 @@ def main():
                 "width": width,
                 "height": height,
                 "deviceScaleFactor": a.dpr,
-                "mobile": True,
+                # Phone-sized viewports (the touch tests) emulate a mobile layout; a
+                # desktop-sized one (promo screenshots at 1920x1080) stays desktop.
+                "mobile": width < 900,
             }, pump=pump)
         if a.emulate_focus:
             ws.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, pump=pump)
@@ -1651,6 +1664,204 @@ def main():
                 print(f"timeout screenshot -> {diagnostic_path}", flush=True)
             except Exception as exc:
                 print(f"timeout screenshot unavailable: {type(exc).__name__}: {exc}", flush=True)
+        if ok and a.shots:
+            special = {"F1": 112, "F2": 113, "F3": 114, "F5": 116, "Escape": 27, "Enter": 13}
+
+            def press(key_name):
+                vk = special.get(key_name)
+                base = {"key": key_name, "code": key_name, "windowsVirtualKeyCode": vk or 0,
+                        "nativeVirtualKeyCode": vk or 0}
+                ws.call("Input.dispatchKeyEvent", dict(base, type="rawKeyDown"), pump=pump, timeout_sec=20)
+                time.sleep(0.06)
+                ws.call("Input.dispatchKeyEvent", dict(base, type="keyUp"), pump=pump, timeout_sec=20)
+
+            # The game maps KeyboardEvent.code to scancodes (sdl.js) and takes typed text from
+            # KeyboardEvent.key, so every character needs its real US-layout code: with an empty
+            # code, "/" never opened chat and the command letters fired keybinds instead (E opened
+            # the inventory, P the friends list).
+            punct = {" ": ("Space", 32, False), "/": ("Slash", 191, False), "?": ("Slash", 191, True),
+                     "~": ("Backquote", 192, True), "`": ("Backquote", 192, False),
+                     "@": ("Digit2", 50, True), "-": ("Minus", 189, False), "_": ("Minus", 189, True),
+                     "=": ("Equal", 187, False), "+": ("Equal", 187, True), ".": ("Period", 190, False),
+                     ",": ("Comma", 188, False), ";": ("Semicolon", 186, False), ":": ("Semicolon", 186, True),
+                     "'": ("Quote", 222, False), '"': ("Quote", 222, True), "[": ("BracketLeft", 219, False),
+                     "]": ("BracketRight", 221, False), "{": ("BracketLeft", 219, True),
+                     "}": ("BracketRight", 221, True), "!": ("Digit1", 49, True), "#": ("Digit3", 51, True)}
+
+            def type_char(ch):
+                if "a" <= ch <= "z" or "A" <= ch <= "Z":
+                    code, vk, shift = "Key" + ch.upper(), ord(ch.upper()), ch.isupper()
+                elif "0" <= ch <= "9":
+                    code, vk, shift = "Digit" + ch, ord(ch), False
+                elif ch in punct:
+                    code, vk, shift = punct[ch]
+                else:
+                    ws.call("Input.insertText", {"text": ch}, pump=pump, timeout_sec=20)
+                    time.sleep(0.015)
+                    return
+                base = {"key": ch, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
+                        "modifiers": 8 if shift else 0}
+                ws.call("Input.dispatchKeyEvent", dict(base, type="keyDown", text=ch), pump=pump, timeout_sec=20)
+                ws.call("Input.dispatchKeyEvent", dict(base, type="keyUp"), pump=pump, timeout_sec=20)
+                time.sleep(0.02)
+
+            brain_js = ("(function(){ var f = document.getElementById('mc-brain'); var w = f && f.contentWindow;"
+                        " return w || window; })()")
+
+            def in_game(expr, timeout_sec=20):
+                """Evaluates `expr` with `w` bound to the game frame's window."""
+                return js_value("(function(w){ return (" + expr + "); })(" + brain_js + ")", timeout_sec=timeout_sec)
+
+            def screen_name():
+                state = in_game("String((w.__mc || {})['boot-state'] || '')", timeout_sec=10)
+                hit = re.search(r"screen=(\S+)", state if isinstance(state, str) else "")
+                return hit.group(1) if hit else ""
+
+            def wait_screen(pred, timeout):
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if pred(screen_name()):
+                        return True
+                    pump_for(0.25)
+                return False
+
+            def run_command(text, verify=True):
+                """Types a chat command. Waits for the chat screen to really open before
+                typing (at a few fps, letters typed too early fired keybinds or were lost)
+                and checks the chat log: a "<Player> ..." line means it went out as chat."""
+                text = text.strip()
+                if not text.startswith("/"):
+                    text = "/" + text
+                for attempt in range(3):
+                    if "ChatScreen" not in screen_name():
+                        wait_screen(lambda n: n == "null", 20)
+                        type_char("/")          # opens chat with the slash already typed
+                        if not wait_screen(lambda n: "ChatScreen" in n, 15):
+                            print("CMD chat did not open (try {}): {}".format(attempt + 1, text), flush=True)
+                            continue
+                        time.sleep(0.3)
+                    mark = len(chat_feed)
+                    for ch in text[1:]:
+                        type_char(ch)
+                    time.sleep(0.3)
+                    press("Enter")
+                    wait_screen(lambda n: "ChatScreen" not in n, 15)
+                    if not verify:
+                        return True
+                    deadline = time.time() + 8
+                    as_chat = False
+                    while time.time() < deadline:
+                        pump_for(0.3)
+                        lines = chat_feed[mark:]
+                        if any(re.search(r"\[CHAT\]\s*<[^>]+>", line) for line in lines):
+                            as_chat = True
+                            break
+                        if lines:
+                            return True
+                    if not as_chat:
+                        return True             # silent commands still count
+                    print("CMD went out as chat, retrying: " + text, flush=True)
+                return False
+
+            def go_to(spec):
+                """goto=structure:#minecraft:village@back=60,dy=30,yaw=45 (or biome:...).
+
+                Runs /locate, reads "is at [x, y, z]" from the chat log, flies there and puts
+                the spectator camera `back` blocks from the spot along `yaw` and `dy` above
+                its surface (positioned over world_surface), facing a point `fy` above the
+                surface. abs=1 (the Nether, where the surface is the roof) uses the located
+                y + dy instead.
+                """
+                what, _, opts = spec.partition("@")
+                kind_, _, ident = what.partition(":")
+                o = {}
+                for part in opts.split(","):
+                    k, _, v = part.partition("=")
+                    if k.strip():
+                        o[k.strip()] = v.strip()
+                mark = len(chat_feed)
+                run_command("/locate {} {}".format(kind_, ident), verify=False)
+                found = None
+                deadline = time.time() + float(o.get("timeout", 60))
+                while time.time() < deadline and found is None:
+                    pump_for(0.5)
+                    for line in chat_feed[mark:]:
+                        hit = re.search(r"is at \[(-?\d+), (~|-?\d+), (-?\d+)\]", line)
+                        if hit:
+                            found = hit.groups()
+                            break
+                        if "Could not find" in line or "There is no" in line or "Unknown" in line:
+                            found = ()
+                            break
+                if not found:
+                    print("GOTO {} failed: {}".format(what, "not found" if found == () else "no chat answer"),
+                          flush=True)
+                    return False
+                x, y, z = int(found[0]), found[1], int(found[2])
+                yaw = float(o.get("yaw", 45))
+                back = float(o.get("back", 40))
+                dy = float(o.get("dy", 24))
+                fy = float(o.get("fy", 4))
+                dx = back * math.sin(math.radians(yaw))
+                dz = -back * math.cos(math.radians(yaw))
+                if o.get("abs") == "1":
+                    ty = (int(y) if y != "~" else 70) + dy
+                    pitch = float(o.get("pitch", 12))
+                    run_command("/tp @s {:.1f} {:.1f} {:.1f} {:.0f} {:.0f}".format(x + dx, ty, z + dz, yaw, pitch))
+                else:
+                    run_command("/tp @s {} 220 {}".format(x, z))
+                    pump_for(float(o.get("preload", 6)))
+                    run_command("/execute positioned {} 0 {} positioned over world_surface run tp @s ~{:.1f} ~{:.1f} ~{:.1f}"
+                                " facing ~ ~{:.1f} ~".format(x, z, dx, dy, dz, fy))
+                print("GOTO {} at {} {} {} -> offset {:.0f} {:.0f} {:.0f} yaw {:.0f}".format(
+                    what, x, y, z, dx, dy, dz, yaw), flush=True)
+                return True
+
+            os.makedirs(os.path.join("build", "shots"), exist_ok=True)
+            taken = 0
+            for raw in a.shots.split(";"):
+                kind, _, value = raw.strip().partition("=")
+                kind, value = kind.strip().lower(), value.strip()
+                try:
+                    if kind == "cmd" and value:
+                        run_command(value)
+                    elif kind == "goto" and value:
+                        go_to(value)
+                    elif kind == "fx" and value:
+                        r = in_game("(function(g){ if (!g || !g.setShaders) return 'no gpu'; g.setShaders(%s);"
+                                    " return 'shaders ' + g.shaders; })(w.__mcWebGPU)" % ("true" if value == "1" else "false"))
+                        print("FX {}".format(r), flush=True)
+                    elif kind == "tune" and value:
+                        vals = [float(v) for v in value.split(",")][:4]
+                        in_game("(function(g){ if (g && g.wfx) g.wfx.tune = %s; return 1; })(w.__mcWebGPU)" % json.dumps(vals))
+                    elif kind == "js" and value:
+                        print("JS {} => {}".format(value[:60], in_game(value)), flush=True)
+                    elif kind == "key" and value:
+                        press(value)
+                    elif kind == "wait" and value:
+                        time.sleep(float(value))
+                    elif kind == "shot" and value:
+                        # JPEG (q 0.92) straight from the game canvas: a 1080p PNG
+                        # is 3-5 MB, too big to echo many of them into a job log.
+                        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", value)[:80]
+                        path = os.path.join("build", "shots", safe + ".jpg")
+                        url = js_value(iframe_canvas_js.replace("toDataURL('image/png')",
+                                                                "toDataURL('image/jpeg', 0.92)"),
+                                       timeout_sec=60)
+                        if isinstance(url, str) and url.startswith("data:image/jpeg;base64,"):
+                            data = base64.b64decode(url.split(",", 1)[1])
+                            with open(path, "wb") as handle:
+                                handle.write(data)
+                            emit_image(path, data)
+                            print("SHOT {} ({} bytes)".format(safe, len(data)), flush=True)
+                            taken += 1
+                        else:
+                            print("SHOT {} failed: no canvas image".format(safe), flush=True)
+                    elif kind:
+                        print("SHOTS unknown step: " + raw, flush=True)
+                except Exception as exc:
+                    print("SHOTS step {} failed: {}: {}".format(raw, type(exc).__name__, exc), flush=True)
+            print("{:7.2f}s SHOTS complete: {} screenshots".format(time.time() - t0, taken), flush=True)
         assert_ok = True
         if ok:
             for expr in a.assert_js:
