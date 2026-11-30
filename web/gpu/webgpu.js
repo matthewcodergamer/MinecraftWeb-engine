@@ -2015,33 +2015,49 @@
     @group(0) @binding(0) var t: texture_2d<f32>;
     @group(0) @binding(1) var s: sampler;
     fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
-    fn brightPass(c: vec3<f32>) -> vec3<f32> { return c * smoothstep(0.6, 0.98, luma(c)); }
+    fn sat(c: vec3<f32>) -> f32 {
+      let mx = max(max(c.r, c.g), c.b);
+      let mn = min(min(c.r, c.g), c.b);
+      return (mx - mn) / max(mx, 1e-4);
+    }
+    // Bloom from real light (the sun and the glow around it, torches, lava),
+    // not from the pale sky near the horizon, which washed the image out.
+    fn brightPass(c: vec3<f32>) -> vec3<f32> {
+      let l = luma(c);
+      return c * smoothstep(0.80, 1.0, l) * smoothstep(0.10, 0.45, sat(c) + step(0.96, l));
+    }
     @fragment fn fs(i: O) -> @location(0) vec4<f32> {
       let dims = vec2<f32>(textureDimensions(t, 0));
       let px = vec2<f32>(1.0) / dims;
       let base = textureSampleLevel(t, s, i.uv, 0.0).rgb;
-      // Bloom: bright parts of two rings around the pixel (radius ~1.1% and
-      // ~2.6% of the height), weighted toward the inner ring.
-      let r = dims.y * 0.011;
+      // Bloom: bright parts of two rings around the pixel (radius ~1.2% and
+      // ~3% of the height), weighted toward the inner ring.
+      let r = dims.y * 0.012;
       var glow = vec3<f32>(0.0);
       for (var k = 0u; k < 12u; k = k + 1u) {
         let a = f32(k) * 0.5235988 + 0.2617994;
         let d = vec2<f32>(cos(a), sin(a)) * px * r;
-        glow += brightPass(textureSampleLevel(t, s, i.uv + d, 0.0).rgb) * 0.62;
-        glow += brightPass(textureSampleLevel(t, s, i.uv + d * 2.4, 0.0).rgb) * 0.38;
+        glow += brightPass(textureSampleLevel(t, s, i.uv + d, 0.0).rgb) * 0.6;
+        glow += brightPass(textureSampleLevel(t, s, i.uv + d * 2.5, 0.0).rgb) * 0.4;
       }
-      var c = base + glow * (0.6 / 12.0);
-      // Warm filmic grade for an LDR image: saturation, a gentle S-curve,
-      // warm highlights and slightly cool shadows.
+      var c = base + glow * (0.7 / 12.0);
+      // Vibrance: lift muted colours more than already saturated ones.
       let l = luma(c);
-      c = mix(vec3<f32>(l), c, 1.16);
-      c = clamp(c * 1.03, vec3<f32>(0.0), vec3<f32>(1.0));
-      c = mix(c, c * c * (vec3<f32>(3.0) - 2.0 * c), 0.32);
-      c += vec3<f32>(0.030, 0.014, -0.018) * smoothstep(0.45, 1.0, l);
-      c += vec3<f32>(-0.010, 0.000, 0.022) * (1.0 - smoothstep(0.0, 0.32, l));
+      c = vec3<f32>(l) + (c - vec3<f32>(l)) * (1.0 + 0.30 * (1.0 - sat(c)));
+      // Contrast S-curve on luminance only, so hues hold.
+      let l2 = clamp(luma(c), 0.0, 1.0);
+      let sc = l2 * l2 * (3.0 - 2.0 * l2);
+      c = c * (1.0 + 0.28 * (select(1.0, sc / max(l2, 1e-4), l2 > 1e-4) - 1.0));
+      // Filmic shoulder: highlights roll off instead of clipping to white.
+      let over = max(c - vec3<f32>(0.8), vec3<f32>(0.0));
+      c = select(c, vec3<f32>(0.8) + (vec3<f32>(1.0) - exp(-over * 2.5)) * 0.2, c > vec3<f32>(0.8));
+      // Split toning: warm highlights, cool shadows.
+      let l3 = luma(c);
+      c += vec3<f32>(0.028, 0.012, -0.020) * smoothstep(0.5, 1.0, l3);
+      c += vec3<f32>(-0.012, 0.004, 0.026) * (1.0 - smoothstep(0.0, 0.3, l3));
       // Soft vignette.
       let v = i.uv - vec2<f32>(0.5);
-      c *= 1.0 - 0.24 * pow(clamp(length(v * vec2<f32>(dims.x / dims.y, 1.0)) * 1.05, 0.0, 1.0), 2.4);
+      c *= 1.0 - 0.22 * pow(clamp(length(v * vec2<f32>(dims.x / dims.y, 1.0)) * 1.05, 0.0, 1.0), 2.4);
       return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }`;
   /** Draws the game's final color texture to the canvas, flipping Y back (see the conventions above). */

@@ -39,15 +39,24 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           seeds = os.environ.get("SEEDS", "").split()
-          include = [{"seed": s, "shaders": sh} for s in seeds for sh in ("0", "1")]
-          include += [{"seed": "menus", "shaders": "0"}, {"seed": "menus", "shaders": "1"}]
+          # A different landmark biome per seed, so the set covers the whole game.
+          biomes = ["cherry_grove", "ice_spikes", "badlands", "bamboo_jungle", "mangrove_swamp",
+                    "mushroom_fields", "jagged_peaks", "pale_garden", "desert", "flower_forest"]
+          nether = ["soul_sand_valley", "basalt_deltas"]
+          include = []
+          for i, seed in enumerate(seeds):
+              for sh in ("0", "1"):
+                  include.append({"seed": seed, "shaders": sh, "biome": biomes[i % len(biomes)],
+                                  "nether": nether[i % len(nether)], "end": "1" if i < 3 else "0"})
+          include += [{"seed": "menus", "shaders": "0", "biome": "", "nether": "", "end": "0"},
+                      {"seed": "menus", "shaders": "1", "biome": "", "nether": "", "end": "0"}]
           print("matrix=" + json.dumps({"include": include}))
           PY
 
   shoot:
     needs: plan
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 5
@@ -71,11 +80,19 @@ jobs:
           mkdir -p build/web
           cp -R web/. build/web/
           cp artifact/* build/web/
+          # The CI archive is jar-only (grey 1x1 panorama faces, no languages); shoot with the
+          # complete archive the live site serves, so the title screen has its panorama.
+          curl -fL --retry 5 --retry-delay 3 \
+            https://matthewcodergamer-minecraft-browser.static.hf.space/minecraft-java-edition-v26.3-assets.bin \
+            -o build/web/minecraft-java-edition-v26.3-assets.bin
       - name: Shoot
         env:
           MW_PERF_DIAG: "1"
           SEED: ${{ matrix.seed }}
           SHADERS: ${{ matrix.shaders }}
+          BIOME: ${{ matrix.biome }}
+          NETHER: ${{ matrix.nether }}
+          END: ${{ matrix.end }}
           F3: ${{ github.event.inputs.f3 }}
         run: |
           set -euo pipefail
@@ -87,7 +104,8 @@ jobs:
           # F3 crashed builds before 942e129 (Formatter overrun on maxMemory); only shoot it when asked.
           F3_SHOT=""
           if [ "${F3:-0}" = "1" ]; then F3_SHOT="key=F3;wait=2;shot=${TAG}-f3-debug;key=F3;"; fi
-          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&shaders=${SHADERS}"
+          # scale=1: full 1920x1080 frames (the default caps the framebuffer near 1.25 MP).
+          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&scale=1&shaders=${SHADERS}"
           TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
@@ -98,7 +116,9 @@ jobs:
             URL="${BASE}&seed=${SEED}&name=Promo${SEED}&type=normal&mode=creative&commands=1"
             ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
             SHOTS="wait=10;shot=${TAG}-spawn-hud;${F3_SHOT%;}"
-            SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/weather clear;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
+            # The first command after joining can be lost while the client is busy; repeat it.
+            SHOTS="${SHOTS};wait=4;cmd=/gamemode spectator;wait=2;cmd=/gamemode spectator;cmd=/weather clear"
+            SHOTS="${SHOTS};cmd=/gamerule doWeatherCycle false;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
             SHOTS="${SHOTS};cmd=/time set 1500;wait=4;shot=${TAG}-morning-a"
             SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 120 12;wait=4;shot=${TAG}-morning-b"
             SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 10;wait=4;shot=${TAG}-noon"
@@ -109,9 +129,27 @@ jobs:
             SHOTS="${SHOTS};cmd=/time set 23300;cmd=/tp @s ~ ~ ~ 270 4;wait=5;shot=${TAG}-sunrise-east"
             SHOTS="${SHOTS};cmd=/time set 3000;cmd=/tp @s ~ ~26 ~ 315 32;wait=10;shot=${TAG}-aerial"
             SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 135 28;wait=5;shot=${TAG}-aerial-b"
+            # A village from above, by day and at sunset.
+            SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=58,ystruct=104,yaw=40,pitch=30;wait=40"
+            SHOTS="${SHOTS};shot=${TAG}-village-day;cmd=/tp @s ~ ~ ~ 70 28;wait=3;shot=${TAG}-village-day-b"
+            SHOTS="${SHOTS};cmd=/time set 12400;cmd=/tp @s ~ ~ ~ 85 18;wait=5;shot=${TAG}-village-sunset"
+            # This seed's landmark biome.
+            SHOTS="${SHOTS};cmd=/time set 4000;goto=biome:minecraft:${BIOME}@back=30,dy=28,yaw=30,pitch=22;wait=40"
+            SHOTS="${SHOTS};shot=${TAG}-${BIOME};cmd=/tp @s ~ ~ ~ 160 18;wait=4;shot=${TAG}-${BIOME}-b"
+            SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ 95 10;wait=5;shot=${TAG}-${BIOME}-sunset"
+            # The Nether.
+            SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run tp @s 0 80 0 45 10;wait=30"
+            SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@back=10,dy=4,yaw=60,pitch=8;wait=35;shot=${TAG}-nether-crimson"
+            SHOTS="${SHOTS};goto=biome:minecraft:warped_forest@back=10,dy=4,yaw=200,pitch=8;wait=35;shot=${TAG}-nether-warped"
+            SHOTS="${SHOTS};goto=biome:minecraft:${NETHER}@back=12,dy=6,yaw=120,pitch=12;wait=35;shot=${TAG}-nether-${NETHER}"
+            if [ "${END:-0}" = "1" ]; then
+              # The End: the obsidian pillars around the exit portal.
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 70 96 70 135 16;wait=30;shot=${TAG}-end-pillars"
+              SHOTS="${SHOTS};cmd=/tp @s -60 110 40 240 20;wait=10;shot=${TAG}-end-island"
+            fi
           fi
           python3 scripts/cdp.py "${URL}" \
-            --gpu --emulate-focus --cpu-throttle 1 --window-size 1920,1080 --timeout 2400 \
+            --gpu --emulate-focus --cpu-throttle 1 --window-size 1920,1080 --viewport 1920x1080 --dpr 1 --timeout 2400 \
             --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --actions "${ACTIONS}" --actions-timeout 1500 \

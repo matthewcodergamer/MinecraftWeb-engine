@@ -11,6 +11,7 @@ import argparse
 import base64
 import re
 import json
+import math
 import os
 import shutil
 import signal
@@ -504,6 +505,8 @@ def main():
                 error_file.write(message + "\n\n")
                 error_file.flush()
 
+        chat_feed = []  # in-game chat lines ("[CHAT] ...") for --shots goto= steps
+
         def pump(msg):
             m = msg.get("method")
             if m == "Inspector.targetCrashed":
@@ -529,6 +532,8 @@ def main():
                 message = " ".join(str(x.get("value", x.get("description", ""))) for x in params["args"])
                 if params.get("type") == "error" or any(token in message.lower() for token in ("webassembly.compile", "compileerror", "br_on_cast", "global.set")):
                     save_browser_error("console." + params.get("type", "log") + ": " + message)
+                if "[CHAT]" in message and len(chat_feed) < 5000:
+                    chat_feed.append(message)
                 console_line = "{:7.2f}s console.{}: {}".format(time.time() - t0, params["type"], message)
                 record(console_line)
                 if not a.quiet:
@@ -596,7 +601,9 @@ def main():
                 "width": width,
                 "height": height,
                 "deviceScaleFactor": a.dpr,
-                "mobile": True,
+                # Phone-sized viewports (the touch tests) emulate a mobile layout; a
+                # desktop-sized one (promo screenshots at 1920x1080) stays desktop.
+                "mobile": width < 900,
             }, pump=pump)
         if a.emulate_focus:
             ws.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, pump=pump)
@@ -1512,12 +1519,60 @@ def main():
                 if not text.startswith("/"):
                     text = "/" + text
                 type_char("/")          # opens chat with the slash already typed
-                time.sleep(0.6)
+                time.sleep(0.9)
                 for ch in text[1:]:
                     type_char(ch)
                 time.sleep(0.15)
                 press("Enter")
                 time.sleep(0.4)
+
+            def go_to(spec):
+                """goto=structure:#minecraft:village@back=60,ystruct=105,yaw=45,pitch=32 (or biome:...).
+
+                Runs /locate, reads "is at [x, y, z]" from the chat log, then teleports the
+                (spectator) camera `back` blocks behind the spot along `yaw`, at y = dy above a
+                located biome height, or `ystruct` for structures (their y is "~"), or `y`.
+                """
+                what, _, opts = spec.partition("@")
+                kind_, _, ident = what.partition(":")
+                o = {}
+                for part in opts.split(","):
+                    k, _, v = part.partition("=")
+                    if k.strip():
+                        o[k.strip()] = v.strip()
+                mark = len(chat_feed)
+                run_command("/locate {} {}".format(kind_, ident))
+                found = None
+                deadline = time.time() + float(o.get("timeout", 40))
+                while time.time() < deadline and found is None:
+                    pump_for(0.5)
+                    for line in chat_feed[mark:]:
+                        hit = re.search(r"is at \[(-?\d+), (~|-?\d+), (-?\d+)\]", line)
+                        if hit:
+                            found = hit.groups()
+                            break
+                        if "Could not find" in line or "There is no" in line or "Unknown" in line:
+                            found = ()
+                            break
+                if not found:
+                    print("GOTO {} failed: {}".format(what, "not found" if found == () else "no chat answer"),
+                          flush=True)
+                    return False
+                x, y, z = int(found[0]), found[1], int(found[2])
+                yaw, pitch = float(o.get("yaw", 45)), float(o.get("pitch", 30))
+                back = float(o.get("back", 0))
+                if "y" in o:
+                    ty = float(o["y"])
+                elif y != "~":
+                    ty = int(y) + float(o.get("dy", 20))
+                else:
+                    ty = float(o.get("ystruct", 105))
+                cx = x + back * math.sin(math.radians(yaw))
+                cz = z - back * math.cos(math.radians(yaw))
+                run_command("/tp @s {:.1f} {:.1f} {:.1f} {:.0f} {:.0f}".format(cx, ty, cz, yaw, pitch))
+                print("GOTO {} at {} {} {} -> camera {:.0f} {:.0f} {:.0f} yaw {:.0f} pitch {:.0f}".format(
+                    what, x, y, z, cx, ty, cz, yaw, pitch), flush=True)
+                return True
 
             os.makedirs(os.path.join("build", "shots"), exist_ok=True)
             taken = 0
@@ -1527,6 +1582,8 @@ def main():
                 try:
                     if kind == "cmd" and value:
                         run_command(value)
+                    elif kind == "goto" and value:
+                        go_to(value)
                     elif kind == "key" and value:
                         press(value)
                     elif kind == "wait" and value:
