@@ -142,12 +142,15 @@ jobs:
             fi
             SHOTS="${SHOTS};cmd=/time set 12350;cmd=/tp @s ~ ~ ~ 92 5;wait=4$(pair sunset)"
             SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 272 8;wait=4$(pair sunset-pink-sky)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-sunset-pink-sky-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
             SHOTS="${SHOTS};cmd=/time set 13100;cmd=/tp @s ~ ~ ~ 95 4;wait=4$(pair dusk)"
             SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 180 -20;wait=4$(pair night-sky)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-night-sky-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
             # In creative with the HUD: hotbar, hand and crosshair, standing on the ground at spawn.
             SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/give @s minecraft:diamond_sword;cmd=/give @s minecraft:diamond_pickaxe"
             SHOTS="${SHOTS};cmd=/give @s minecraft:torch 64;cmd=/give @s minecraft:cherry_log 64;cmd=/give @s minecraft:lantern 16;cmd=/give @s minecraft:golden_apple 8"
             SHOTS="${SHOTS};cmd=/time set 5000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15$(pair hud-day)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-hud-day-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
             SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour)"
             SHOTS="${SHOTS};key=F1;cmd=/gamemode spectator"
             # Under water over a coral reef at midday.
