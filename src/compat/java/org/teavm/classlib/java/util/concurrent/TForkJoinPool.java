@@ -143,7 +143,7 @@ public class TForkJoinPool extends AbstractExecutorService {
             }
             startWatchdog = !watchdogStarted;
             watchdogStarted = true;
-            sleeper = sleepers.pollFirst();
+            sleeper = mcport.rt.PollWake.enabled() ? sleepers.pollFirst() : null;
         }
         if (sleeper != null) {
             ((TThread) (Object) sleeper).wakeFromPoll();

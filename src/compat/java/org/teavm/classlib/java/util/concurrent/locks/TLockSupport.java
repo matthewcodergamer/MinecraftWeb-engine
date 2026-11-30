@@ -36,7 +36,7 @@ public final class TLockSupport {
             PERMITS.add(thread);
             parked = PARKED.contains(thread);
         }
-        if (parked) {
+        if (parked && mcport.rt.PollWake.enabled()) {
             ((TThread) (Object) thread).wakeFromPoll();
         }
     }

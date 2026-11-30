@@ -79,7 +79,7 @@ public class TCompletableFuture<T> implements Future<T>, CompletionStage<T> {
             waiters = null;
             notifyAll();
         }
-        if (toWake != null) {
+        if (toWake != null && mcport.rt.PollWake.enabled()) {
             for (Thread t : toWake) {
                 ((TThread) (Object) t).wakeFromPoll();
             }
