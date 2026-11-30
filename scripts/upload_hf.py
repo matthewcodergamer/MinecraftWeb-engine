@@ -276,6 +276,8 @@ def main() -> int:
         ("sounds-index.json", "sounds-index.json"),
         ("music-index.json", "music-index.json"),
         ("gpu/webgpu.js", "gpu/webgpu.js"),
+        ("gpu/atmosphere/cloud_water.png", "gpu/atmosphere/cloud_water.png"),
+        ("gpu/atmosphere/the_noise.png", "gpu/atmosphere/the_noise.png"),
         ("native/heap.js", "native/heap.js"),
         ("native/layout.js", "native/layout.js"),
         ("native/layout-shaders.js", "native/layout-shaders.js"),
