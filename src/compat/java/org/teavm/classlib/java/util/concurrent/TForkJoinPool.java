@@ -8,6 +8,7 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import org.teavm.classlib.java.lang.TThread;
 
 /**
  * ForkJoinPool on TeaVM green threads: a FIFO work queue drained by up to
@@ -55,6 +56,12 @@ public class TForkJoinPool extends AbstractExecutorService {
 
     private final Object lock = new Object();
     private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+    /**
+     * Workers asleep in their idle poll. execute() wakes one, so a queued task
+     * starts now instead of at that worker's next poll (up to IDLE_MAX_MS, and
+     * never under the browser's 4 ms nested-timer clamp).
+     */
+    private final ArrayDeque<Thread> sleepers = new ArrayDeque<>();
     private final int parallelism;
     private final ForkJoinWorkerThreadFactory factory;
     private final Thread.UncaughtExceptionHandler handler;
@@ -116,6 +123,7 @@ public class TForkJoinPool extends AbstractExecutorService {
         }
         boolean spawn;
         boolean startWatchdog;
+        Thread sleeper;
         synchronized (lock) {
             if (shutdown) {
                 throw new RejectedExecutionException();
@@ -135,6 +143,10 @@ public class TForkJoinPool extends AbstractExecutorService {
             }
             startWatchdog = !watchdogStarted;
             watchdogStarted = true;
+            sleeper = mcport.rt.PollWake.enabled() ? sleepers.pollFirst() : null;
+        }
+        if (sleeper != null) {
+            ((TThread) (Object) sleeper).wakeFromPoll();
         }
         if (spawn) {
             startWorker();
@@ -263,10 +275,18 @@ public class TForkJoinPool extends AbstractExecutorService {
                 return;
             }
             if (task == null) {
+                Thread me = Thread.currentThread();
+                synchronized (lock) {
+                    sleepers.addLast(me);
+                }
                 try {
                     Thread.sleep(idleDelay(emptyPolls++));
                 } catch (InterruptedException ignored) {
                     // re-check the queue
+                } finally {
+                    synchronized (lock) {
+                        sleepers.remove(me);
+                    }
                 }
                 synchronized (lock) {
                     idle--;

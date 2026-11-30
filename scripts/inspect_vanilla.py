@@ -16,43 +16,29 @@ JAR = sys.argv[1]
 
 # Classes whose member lists (signatures only) are printed.
 SIGNATURE_CLASSES = [
-    "com.mojang.renderpearl.frontend.FrontendRenderPass",
-    "com.mojang.renderpearl.api.commands.RenderPass",
-    "net.minecraft.client.renderer.MappableRingBuffer",
-    "net.minecraft.client.renderer.DynamicUniformStorage",
-    "net.minecraft.util.profiling.InactiveProfiler",
-    "net.minecraft.util.profiling.Profiler",
-    "net.minecraft.util.profiling.ProfilerFiller",
-    "net.minecraft.world.level.entity.EntityTickList",
-    "net.minecraft.world.level.NaturalSpawner$SpawnState",
+    "net.minecraft.network.Connection",
+    "net.minecraft.client.gui.screens.ConnectScreen",
+    "net.minecraft.client.multiplayer.resolver.ServerNameResolver",
+    "net.minecraft.client.multiplayer.resolver.ServerAddress",
+    "net.minecraft.client.multiplayer.resolver.ResolvedServerAddress",
+    "net.minecraft.client.multiplayer.ServerStatusPinger",
 ]
-# Class-name patterns whose member lists are printed when found in the jar.
 SIGNATURE_PATTERNS = [
-    r"^net/minecraft/client/renderer/chunk/[A-Za-z]+(\$[A-Za-z]+)?\.class$",
-    r"^net/minecraft/client/renderer/.*(Section|DrawGroup|ChunkSections)[A-Za-z$]*\.class$",
+    r"^net/minecraft/.*EventLoopGroupHolder.*\.class$",
+    r"^net/minecraft/client/gui/screens/ConnectScreen\$[A-Za-z0-9]+\.class$",
+    r"^net/minecraft/network/Connection\$[A-Za-z0-9]+\.class$",
 ]
-# (class, method-name regex) pairs whose call graphs are printed.
 CALL_GRAPHS = [
-    ("net.minecraft.client.renderer.LevelRenderer", r"(?i)section|chunk|terrain|drawgroup|prepare|compile"),
-    ("net.minecraft.client.renderer.chunk.SectionRenderDispatcher", r".*"),
-    ("com.mojang.renderpearl.frontend.FrontendRenderPass", r"(?i)draw|setIndex|setVertex|setUniform"),
-    ("net.minecraft.world.level.NaturalSpawner", r"(?i)createState|spawnCategoryForPosition|mobsAt|getRoughBiome|spawnForChunk|canSpawn|isValidSpawnPostitionForType|isValidPositionForMob|getRandomSpawnMobAt|canSpawnMobAt"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeSystem", r".*"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeReader", r".*"),
-    ("net.minecraft.world.attribute.EnvironmentAttributeMap", r".*"),
-    ("net.minecraft.world.attribute.modifier.MobSpawnSettingsModifier$Overlay", r".*"),
-    ("net.minecraft.world.level.biome.BiomeManager", r"(?i)getBiome|getNoiseBiome"),
-    ("net.minecraft.server.level.ServerChunkCache", r"(?i)tickChunks|tick\b|tickSpawningChunk|collectTickingChunks"),
-    ("net.minecraft.server.level.ServerLevel", r"(?i)tick|guardEntityTick"),
-    ("net.minecraft.world.level.chunk.ChunkGenerator", r"(?i)getMobsAt"),
-    ("net.minecraft.world.level.Level", r"(?i)guardEntityTick"),
-    ("net.minecraft.world.level.entity.EntityTickList", r".*"),
-    ("net.minecraft.util.profiling.Profiler", r".*"),
-    ("net.minecraft.server.MinecraftServer", r"(?i)^tickServer$|^tickChildren$|^runServer$|waitUntilNextTick|haveTime"),
-    ("net.minecraft.client.renderer.chunk.ChunkSectionsToRender", r".*"),
-    ("net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup", r".*"),
-    ("net.minecraft.client.renderer.SectionOcclusionGraph", r"(?i)update|schedule"),
+    ("net.minecraft.network.Connection", r"(?i)connect|configureSerialization|configurePacketHandler|configureInMemoryPipeline|setupCompression|setEncryptionKey|channelActive|initChannel|lambda"),
+    ("net.minecraft.client.gui.screens.ConnectScreen", r".*"),
+    ("net.minecraft.client.multiplayer.resolver.ServerNameResolver", r".*"),
+    ("net.minecraft.client.multiplayer.ServerStatusPinger", r"(?i)pingServer|lambda"),
 ]
+CALLERS_OF = [
+    "connectToServer",
+    "connect",
+]
+CALLER_SCAN = ("net/minecraft/network/", "net/minecraft/client/gui/screens/", "net/minecraft/client/multiplayer/")
 
 MEMBER_REF = re.compile(r"//\s*(Method|InterfaceMethod|Field)\s+(\S+)")
 OPS = ("invokevirtual", "invokeinterface", "invokestatic", "invokespecial", "invokedynamic",
@@ -123,6 +109,37 @@ def main():
         print_signatures(cls)
     for cls, rx in CALL_GRAPHS:
         print_call_graph(cls, rx)
+    print_callers(names)
+
+
+def print_callers(names):
+    """Which methods (in a few packages) reference each member of CALLERS_OF."""
+    targets = [n for n in names if n.endswith(".class") and n.startswith(CALLER_SCAN)]
+    hits = {m: [] for m in CALLERS_OF}
+    for i in range(0, len(targets), 200):
+        batch = [n[:-6].replace("/", ".") for n in targets[i:i + 200]]
+        out = javap(["-c", "-p"] + batch)
+        cls, method = None, None
+        for line in out.splitlines():
+            if line.startswith(("public ", "class ", "final ", "abstract ", "interface ", "enum ")) or re.match(r"^\S.*(class|interface|enum) ", line):
+                m = re.search(r"(?:class|interface|enum)\s+(\S+)", line)
+                cls = m.group(1) if m else cls
+                continue
+            header = re.match(r"^\s{2}(?!\s)(.*\(.*\).*);$", line)
+            if header:
+                method = header.group(1)
+                continue
+            ref = MEMBER_REF.search(line)
+            if ref:
+                for name in CALLERS_OF:
+                    if re.search(r"(^|[./])" + re.escape(name) + ":", ref.group(2)):
+                        entry = f"{cls} :: {method}"
+                        if entry not in hits[name]:
+                            hits[name].append(entry)
+    for name, callers in hits.items():
+        print(f"## callers of {name}")
+        for c in callers[:40]:
+            print("   " + c)
 
 
 if __name__ == "__main__":

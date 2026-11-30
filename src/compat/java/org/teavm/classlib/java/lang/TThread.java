@@ -233,6 +233,18 @@ public class TThread extends TObject implements TRunnable {
         }
     }
 
+    /**
+     * Ends this thread's current {@link #sleep} now, as if its timer had fired,
+     * and reports whether it was sleeping. Only for sleeps that are polling
+     * loops which re-check their condition on waking (LockSupport.park, the
+     * pool's idle poll); never for a caller's own Thread.sleep, whose delay
+     * must not be cut short.
+     */
+    public boolean wakeFromPoll() {
+        TThreadInterruptHandler handler = interruptHandler;
+        return handler instanceof SleepHandler && ((SleepHandler) handler).wake();
+    }
+
     public static boolean interrupted() {
         TThread thread = currentThread();
         boolean result = thread.interruptedFlag;
@@ -297,6 +309,7 @@ public class TThread extends TObject implements TRunnable {
         private TThread thread;
         private AsyncCallback<Void> callback;
         private boolean isInterrupted;
+        private boolean finished;
         int scheduleId;
 
         SleepHandler(TThread thread, AsyncCallback<Void> callback) {
@@ -317,9 +330,25 @@ public class TThread extends TObject implements TRunnable {
             }
         }
 
+        /** Reschedules the wake-up for now. Returns false once the sleep has ended. */
+        boolean wake() {
+            if (isInterrupted || finished) {
+                return false;
+            }
+            if (PlatformDetector.isLowLevel() || PlatformDetector.isWebAssemblyGC()) {
+                EventQueue.kill(scheduleId);
+                scheduleId = EventQueue.offer(this, System.currentTimeMillis());
+            } else {
+                Platform.killSchedule(scheduleId);
+                scheduleId = Platform.schedule(this, 0);
+            }
+            return true;
+        }
+
         @Override
         public void run() {
-            if (!isInterrupted) {
+            if (!isInterrupted && !finished) {
+                finished = true;
                 thread.interruptHandler = null;
                 setCurrentThread(thread);
                 callback.complete(null);

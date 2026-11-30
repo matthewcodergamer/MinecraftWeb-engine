@@ -169,6 +169,11 @@ public final class ChunkBridge {
         if (minecraft == null) {
             return;
         }
+        // Immediate wake-ups for waiting threads only while nothing is being
+        // played: they cut world creation from 83 s to 17 s on the fast runner,
+        // but in-world they cost the render loop frames on the MacBook test.
+        mcport.rt.PollWake.setPlaying(minecraft.level != null && minecraft.player != null
+                && minecraft.gui.screen() == null);
         if (!audioReported) {
             audioReported = true;
             try {
