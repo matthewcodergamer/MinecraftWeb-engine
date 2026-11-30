@@ -1725,6 +1725,12 @@ def main():
                     pump_for(0.25)
                 return False
 
+            cmd_sent = [None]
+
+            def server_replies():
+                """Command feedback lines so far (every command used here prints exactly one)."""
+                return sum(1 for line in chat_feed if not re.search(r"\[CHAT\]\s*<[^>]+>", line))
+
             def run_command(text, verify=True):
                 """Types a chat command. Waits for the chat screen to really open before
                 typing (at a few fps, letters typed too early fired keybinds or were lost)
@@ -1732,6 +1738,8 @@ def main():
                 text = text.strip()
                 if not text.startswith("/"):
                     text = "/" + text
+                if cmd_sent[0] is None:
+                    cmd_sent[0] = server_replies()   # chat lines from before the first command
                 for attempt in range(3):
                     if "ChatScreen" not in screen_name():
                         wait_screen(lambda n: n == "null", 20)
@@ -1746,20 +1754,24 @@ def main():
                     time.sleep(0.3)
                     press("Enter")
                     wait_screen(lambda n: "ChatScreen" not in n, 15)
-                    if not verify:
-                        return True
-                    deadline = time.time() + 8
+                    # The integrated server can answer many seconds later when the client
+                    # runs at a few fps; wait until every command sent so far has been
+                    # answered so a reply to an earlier command is never taken for this one.
+                    cmd_sent[0] += 1
+                    deadline = time.time() + 60
                     as_chat = False
                     while time.time() < deadline:
-                        pump_for(0.3)
-                        lines = chat_feed[mark:]
-                        if any(re.search(r"\[CHAT\]\s*<[^>]+>", line) for line in lines):
+                        if any(re.search(r"\[CHAT\]\s*<[^>]+>", line) for line in chat_feed[mark:]):
                             as_chat = True
                             break
-                        if lines:
+                        if server_replies() >= cmd_sent[0]:
                             return True
+                        pump_for(0.3)
                     if not as_chat:
-                        return True             # silent commands still count
+                        print("CMD no reply within 60 s: " + text, flush=True)
+                        cmd_sent[0] = server_replies()
+                        return True
+                    cmd_sent[0] -= 1
                     print("CMD went out as chat, retrying: " + text, flush=True)
                 return False
 
