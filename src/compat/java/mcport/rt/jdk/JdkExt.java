@@ -121,7 +121,7 @@ public final class JdkExt {
     // java.lang.Runtime
     public static long runtimeMaxMemory(Runtime runtime) {
         double limit = jsHeapLimit();
-        return limit > 0 ? (long) limit : Long.MAX_VALUE;
+        return limit > 0 ? (long) limit : 4294967296L;
     }
 
     @JSBody(script = "return (performance && performance.memory) ? performance.memory.jsHeapSizeLimit : -1;")
@@ -431,5 +431,31 @@ public final class JdkExt {
         duplicate.position(index);
         duplicate.limit(index + length);
         return duplicate.slice();
+    }
+
+    // --- Runtime memory (the F3 "Mem:" lines) ---------------------------------------------
+    // TeaVM reports maxMemory() as Long.MAX_VALUE. DebugEntryMemory formats it in MB with
+    // "%03d", a 13-digit long, and TeaVM's Formatter.formatDecimalInt overruns its digit
+    // buffer: pressing F3 threw "array element access out of bounds" and killed the render
+    // thread. Report the browser's real JS heap instead (the Java heap lives there under
+    // Wasm GC), which also makes the F3 memory line meaningful.
+
+    @JSBody(script = "try { var m = performance.memory; return m && m.totalJSHeapSize ? m.totalJSHeapSize : 0; }"
+            + " catch (e) { return 0; }")
+    private static native double jsHeapTotal();
+
+    @JSBody(script = "try { var m = performance.memory; return m && m.usedJSHeapSize ? m.usedJSHeapSize : 0; }"
+            + " catch (e) { return 0; }")
+    private static native double jsHeapUsed();
+
+    public static long runtimeTotalMemory(Runtime runtime) {
+        double total = jsHeapTotal();
+        return total > 0 ? (long) total : runtimeMaxMemory(runtime) / 2;
+    }
+
+    public static long runtimeFreeMemory(Runtime runtime) {
+        double total = jsHeapTotal();
+        double used = jsHeapUsed();
+        return total > 0 ? (long) Math.max(0, total - used) : runtimeMaxMemory(runtime) / 4;
     }
 }
