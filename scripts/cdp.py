@@ -323,6 +323,55 @@ def summarize_inclusive_by_name(profile, top=60):
               flush=True)
 
 
+def summarize_heap_snapshot(path, top=60):
+    """Self size per (node type, name) of a V8 .heapsnapshot, without loading it as JSON.
+
+    Only the node table and the string table are parsed (numpy over the raw text), so a
+    snapshot of a ~1 GB heap fits in a few GB of RAM. Wasm GC objects show up under the
+    struct/array type names of the module, which for TeaVM are the Java class names.
+    """
+    import mmap
+    try:
+        import numpy as np
+    except ImportError:
+        print("HEAPSNAP numpy missing; skipped", flush=True)
+        return
+    with open(path, "rb") as handle:
+        mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            n0 = mm.find(b',"nodes":[')
+            meta = json.loads(mm[:n0].decode("utf-8") + "}")["snapshot"]["meta"]
+            n1 = mm.find(b'],"edges":[', n0)
+            nodes = np.fromstring(mm[n0 + 10:n1].decode("ascii"), dtype=np.int64, sep=",")
+            s0 = mm.rfind(b'"strings":[')
+            s1 = mm.rfind(b"]")
+            strings = json.loads(mm[s0 + 10:s1 + 1].decode("utf-8", "replace"))
+        finally:
+            mm.close()
+    fields = meta["node_fields"]
+    types = meta["node_types"][0]
+    width = len(fields)
+    nodes = nodes.reshape(-1, width)
+    t, name, size = nodes[:, fields.index("type")], nodes[:, fields.index("name")], nodes[:, fields.index("self_size")]
+    total = int(size.sum())
+    print("HEAPSNAP total {:.1f}MB in {} objects".format(total / 1048576, len(nodes)), flush=True)
+    by_type = np.bincount(t, weights=size, minlength=len(types))
+    for i in np.argsort(-by_type)[:10]:
+        if by_type[i] > 0:
+            print("HEAPSNAP type {:>9.1f}MB {}".format(by_type[i] / 1048576, types[i]), flush=True)
+    key = t * (len(strings) + 1) + name
+    uniq, inv = np.unique(key, return_inverse=True)
+    sums = np.bincount(inv, weights=size)
+    counts = np.bincount(inv)
+    for j in np.argsort(-sums)[:top]:
+        k = int(uniq[j])
+        ti, ni = k // (len(strings) + 1), k % (len(strings) + 1)
+        label = strings[ni] if ni < len(strings) else "?"
+        label = " ".join(str(label).split())[:90]
+        print("HEAPSNAP {:>9.1f}MB {:>9}x {:<8} {}".format(sums[j] / 1048576, int(counts[j]), types[ti][:8], label),
+              flush=True)
+
+
 def summarize_heap_sample(profile, top=45):
     """Live bytes per allocating function from a sampling heap profile.
 
@@ -478,6 +527,9 @@ def main():
                          "prints the live bytes per allocating function (HEAP lines)")
     ap.add_argument("--load-profile-interval", type=int, default=2000,
                     help="sampling interval for --load-profile in microseconds (default 2000)")
+    ap.add_argument("--heap-snapshot",
+                    help="in-world, after the soak: force GC, print used/total heap before and after (HEAPPROBE), "
+                         "take a V8 heap snapshot to this path and print the self size per object name (HEAPSNAP)")
     ap.add_argument("--cpu-profile-interval", type=int, default=1000,
                     help="CPU profile sampling interval in microseconds (default 1000)")
     ap.add_argument("--window-size", default="1280,720",
@@ -1297,6 +1349,37 @@ def main():
             metrics = ws.call("Performance.getMetrics", pump=pump).get("result", {}).get("metrics", [])
             return {m.get("name"): m.get("value") for m in metrics}
 
+        def heap_usage():
+            r = ws.call("Runtime.getHeapUsage", pump=pump, timeout_sec=60).get("result", {})
+            return r.get("usedSize", 0) / 1048576, r.get("totalSize", 0) / 1048576
+
+        def run_heap_snapshot():
+            """Live heap after a forced GC, then a heap snapshot summarized by object name."""
+            try:
+                ws.call("HeapProfiler.enable", pump=pump, timeout_sec=60)
+                used0, total0 = heap_usage()
+                for _ in range(2):
+                    ws.call("HeapProfiler.collectGarbage", pump=pump, timeout_sec=300)
+                used1, total1 = heap_usage()
+                print("HEAPPROBE in-world used={:.0f}MB total={:.0f}MB after-gc used={:.0f}MB total={:.0f}MB".format(
+                    used0, total0, used1, total1), flush=True)
+                directory = os.path.dirname(a.heap_snapshot)
+                if directory:
+                    os.makedirs(directory, exist_ok=True)
+                with open(a.heap_snapshot, "w", encoding="utf-8") as out:
+                    def snap_pump(msg):
+                        if msg.get("method") == "HeapProfiler.addHeapSnapshotChunk":
+                            out.write(msg["params"]["chunk"])
+                        else:
+                            pump(msg)
+                    ws.call("HeapProfiler.takeHeapSnapshot", {"reportProgress": False}, pump=snap_pump,
+                            timeout_sec=1200)
+                print("HEAPSNAP -> {} ({:.0f}MB)".format(a.heap_snapshot, os.path.getsize(a.heap_snapshot) / 1048576),
+                      flush=True)
+                summarize_heap_snapshot(a.heap_snapshot)
+            except Exception as exc:
+                print("HEAPPROBE failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+
         def run_cpu_profile():
             """Sample the main thread after the soak; the soak itself stays unperturbed."""
             if not a.cpu_profile:
@@ -1878,6 +1961,8 @@ def main():
                 assert_ok = run_soak()
             if assert_ok:
                 run_cpu_profile()
+            if assert_ok and a.heap_snapshot:
+                run_heap_snapshot()
             if assert_ok:
                 for expr in a.eval:
                     try:

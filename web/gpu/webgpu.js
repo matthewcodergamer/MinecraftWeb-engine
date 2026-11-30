@@ -2720,6 +2720,13 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
       heapLimitMB: performance.memory ? Math.round(performance.memory.jsHeapSizeLimit / 1048576) : -1,
       nativeHeapMB: H() ? Math.round(H().inUse / 1048576) : -1,
       nativeHeapPeakMB: H() ? Math.round(H().peak / 1048576) : -1,
+      linearMB: H() && H().buffer ? Math.round(H().buffer.byteLength / 1048576) : -1,
+      shadowMB: (() => {
+        // CPU copies of GPU buffers held in the native heap (transient chunks excluded).
+        let n = 0;
+        for (const o of G.obj) if (o && o.kind === 'buffer' && o.shadow && !o.transient) n += o.size;
+        return Math.round(n / 1048576);
+      })(),
       bufferWrites: s.bufferWrites, bufferWriteMB: +(s.bufferWriteBytes / 1048576).toFixed(1),
       textureWrites: s.textureWrites, textureWriteMB: +(s.textureWriteBytes / 1048576).toFixed(1),
       textureCopies: s.textureCopies, readbacks: s.readbacks,
