@@ -30,5 +30,8 @@ jobs:
           python-version: "3.12"
       - name: Fetch the client jar
         run: python3 scripts/fetch_minecraft.py --version 26.3 --dest mc --assets none
-      - name: Call graphs
-        run: python3 scripts/inspect_vanilla.py mc/versions/26.3/26.3.jar
+      - name: Tutorial and options API
+        run: |
+          for c in net.minecraft.client.tutorial.Tutorial net.minecraft.client.tutorial.TutorialSteps net.minecraft.client.gui.components.toasts.ToastManager; do javap -cp mc/versions/26.3/26.3.jar "$c" || true; done
+          javap -cp mc/versions/26.3/26.3.jar net.minecraft.client.Options | grep -i -E "tutorial|hideGui|toast" || true
+          javap -cp mc/versions/26.3/26.3.jar net.minecraft.client.Minecraft | grep -i -E "tutorial|toast" || true
