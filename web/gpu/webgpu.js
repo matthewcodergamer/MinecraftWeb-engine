@@ -2022,6 +2022,7 @@ struct U {
   screen: vec4<f32>,  // x, y: size, z: camera world Y (or -1e9), w: quality (0 low, 1 high)
   tune: vec4<f32>,    // x: shadow depth, y: sun strength, z: god rays, w: ambient occlusion
   extra: vec4<f32>,   // x: opaque depth valid, y: debug view, z: water reflections, w: haze
+  misc: vec4<f32>,    // x: draw the soft cloud layer (vanilla clouds are off)
 };
 @group(0) @binding(0) var colorTex: texture_2d<f32>;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
@@ -2101,24 +2102,41 @@ fn sunTint(sunUp: f32) -> vec3<f32> {
 fn overworldSky(d: vec3<f32>, lw: vec3<f32>, rain: f32) -> vec3<f32> {
   let h = clamp(d.y, -0.3, 1.0);
   let sunUp = lw.y;
-  let dayF = smoothstep(-0.08, 0.20, sunUp);
-  let setF = 1.0 - smoothstep(0.02, 0.36, abs(sunUp + 0.02));
-  let nightF = 1.0 - smoothstep(-0.30, -0.05, sunUp);
+  let dayF = smoothstep(-0.04, 0.22, sunUp);
+  let setF = 1.0 - smoothstep(0.03, 0.36, abs(sunUp - 0.05));
+  let twF = smoothstep(-0.01, -0.09, sunUp) * (1.0 - smoothstep(-0.20, -0.34, sunUp));
+  let nightF = smoothstep(-0.12, -0.32, sunUp);
   let dh = normalize(vec2<f32>(d.x, d.z) + vec2<f32>(1e-5, 0.0));
   let lh = normalize(vec2<f32>(lw.x, lw.z) + vec2<f32>(1e-5, 0.0));
   let toward = 0.5 + 0.5 * dot(dh, lh);
   let up = smoothstep(0.0, 1.0, max(h, 0.0));
   // Day: soft white-blue horizon, deep blue zenith.
-  let day = mix(vec3<f32>(0.70, 0.83, 1.0), vec3<f32>(0.25, 0.47, 0.92), pow(up, 0.5));
-  // Sunset / sunrise: peach-gold toward the sun, pink away from it, lavender above, blue-violet zenith.
-  let horiz = mix(vec3<f32>(0.96, 0.62, 0.74), vec3<f32>(1.0, 0.64, 0.36), toward * toward);
-  var setc = mix(horiz, vec3<f32>(0.80, 0.62, 0.86), smoothstep(0.03, 0.32, h));
-  setc = mix(setc, vec3<f32>(0.36, 0.40, 0.74), smoothstep(0.30, 0.95, h));
-  let night = mix(vec3<f32>(0.08, 0.10, 0.20), vec3<f32>(0.018, 0.026, 0.065), smoothstep(0.0, 0.7, h));
+  let day = mix(vec3<f32>(0.72, 0.84, 1.0), vec3<f32>(0.27, 0.49, 0.93), pow(up, 0.5));
+  // Golden hour / sunset: peach toward the sun, pink away from it, lavender above, blue-violet zenith.
+  let horiz = mix(vec3<f32>(0.96, 0.68, 0.80), vec3<f32>(1.0, 0.73, 0.50), toward * toward);
+  var setc = mix(horiz, vec3<f32>(0.84, 0.68, 0.90), smoothstep(0.03, 0.30, h));
+  setc = mix(setc, vec3<f32>(0.40, 0.47, 0.82), smoothstep(0.28, 0.95, h));
+  // Twilight: a pink-orange band toward the set sun under a deep violet-blue sky.
+  let twHor = mix(vec3<f32>(0.42, 0.36, 0.62), vec3<f32>(0.92, 0.56, 0.48), toward * toward);
+  var twc = mix(twHor, vec3<f32>(0.30, 0.28, 0.54), smoothstep(0.02, 0.25, h));
+  twc = mix(twc, vec3<f32>(0.11, 0.13, 0.32), smoothstep(0.22, 0.9, h));
+  let night = mix(vec3<f32>(0.07, 0.09, 0.19), vec3<f32>(0.02, 0.03, 0.075), smoothstep(0.0, 0.7, h));
   var c = mix(night, day, dayF);
-  c = mix(c, setc, setF * (1.0 - 0.6 * nightF));
+  c = mix(c, twc, twF * (1.0 - nightF));
+  c = mix(c, setc, setF * dayF);
   c = mix(c, vec3<f32>(luma(c)) * vec3<f32>(0.93, 0.96, 1.0), rain * 0.8);
   return toLin(c);
+}
+
+// Soft cloud layer projected on a plane above the camera: (shade, unused, unused, alpha).
+fn skyClouds(d: vec3<f32>, t: f32, rain: f32) -> vec4<f32> {
+  if (d.y < 0.015) { return vec4<f32>(0.0); }
+  let pl = d.xz / (d.y + 0.06);
+  let q = vec3<f32>(pl * 0.55 + vec2<f32>(t * 0.010, t * 0.004), 0.0);
+  let n = fbm(q) * 0.65 + fbm(q * 2.7 + vec3<f32>(4.1, 2.3, 0.0)) * 0.35;
+  let cover = mix(0.50, 0.36, rain);
+  let a = smoothstep(cover, cover + 0.16, n) * smoothstep(0.015, 0.16, d.y);
+  return vec4<f32>(smoothstep(cover, cover + 0.35, n), 0.0, 0.0, a);
 }
 
 // End sky: violet gradient, nebula, vertical light beams, square stars (linear).
@@ -2291,15 +2309,39 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       col = endSky(wdir, time) + baseLin * 0.2;
     } else if (dim == 0) {
       let grad = overworldSky(wdir, lw, rain);
+      let mu = dot(wdir, lw);
+      // Near the sun the vanilla square sun is replaced by a round one.
+      let nearSun = select(0.0, smoothstep(0.90, 0.955, mu), haveSun);
       var k = mix(0.55, 0.92, setF) * (1.0 - 0.5 * rain) * select(0.35, 1.0, haveSun);
       k = max(k, smoothstep(0.06, -0.12, wdir.y) * 0.9);
-      // Keep the vanilla sun, moon and stars on top of the new gradient.
-      let celestial = smoothstep(0.62, 0.92, luma(base));
+      k = max(k, nearSun);
+      // Keep the vanilla moon and stars on top of the new gradient.
+      let celestial = smoothstep(0.62, 0.92, luma(base)) * (1.0 - nearSun);
       col = mix(mix(baseLin, grad, k), baseLin, celestial * 0.8);
+      var cloudA = 0.0;
+      if (u.misc.x > 0.5) {
+        let cl = skyClouds(wdir, time, rain);
+        cloudA = cl.a;
+        if (cloudA > 0.001) {
+          let dh2 = normalize(vec2<f32>(wdir.x, wdir.z) + vec2<f32>(1e-5, 0.0));
+          let lh2 = normalize(vec2<f32>(lw.x, lw.z) + vec2<f32>(1e-5, 0.0));
+          let toward2 = 0.5 + 0.5 * dot(dh2, lh2);
+          var cc = mix(vec3<f32>(1.0), vec3<f32>(0.80, 0.82, 0.88), cl.r * 0.55);
+          let warm = mix(vec3<f32>(1.0, 0.80, 0.84), vec3<f32>(1.0, 0.78, 0.60), toward2 * toward2);
+          cc = mix(cc, cc * warm, setF * 0.85);
+          let dayL = smoothstep(-0.12, 0.10, sunUp);
+          cc = mix(vec3<f32>(0.10, 0.11, 0.17), cc, dayL);
+          var cLin = toLin(cc) * mix(0.75, 1.0, dayL);
+          if (haveSun) { cLin += toLin(tint) * pow(max(mu, 0.0), 8.0) * 0.55 * dayL * (1.0 - cl.r * 0.5); }
+          col = mix(col, cLin, cloudA * 0.92);
+        }
+      }
       if (haveSun) {
-        let mu = max(dot(wdir, lw), 0.0);
-        let vis = (1.0 - rain) * smoothstep(-0.12, 0.02, sunUp);
-        col += toLin(tint * 0.9) * (pow(mu, 8.0) * (0.06 + 0.30 * setF) + pow(mu, 600.0) * 1.2) * vis;
+        let m = max(mu, 0.0);
+        let vis = (1.0 - rain) * smoothstep(-0.10, 0.02, sunUp);
+        let disc = smoothstep(0.99950, 0.99972, mu);
+        col += toLin(tint * 0.95) * ((disc * 7.0 + pow(m, 1500.0) * 1.4) * (1.0 - 0.85 * cloudA) + pow(m, 70.0) * (0.05 + 0.20 * setF)
+          + pow(m, 7.0) * (0.02 + 0.10 * setF)) * vis;
       }
     }
   } else {
@@ -2333,14 +2375,16 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
           amt = smoothstep(0.0, 0.2, -sunUp) * 0.5;
         }
         amt *= 1.0 - 0.8 * rain;
-        let ndl = clamp(dot(n, lsel) * 1.6, 0.0, 1.0);
+        let wrapW = mix(0.25, 0.55, setF);
+        let ndlRaw = dot(n, lsel);
+        let ndl = clamp((ndlRaw + wrapW) / (1.0 + wrapW), 0.0, 1.0);
         var sh = 1.0;
-        if (ndl > 0.0 && amt > 0.01 && dist < rd * 0.9) {
+        if (ndlRaw > -wrapW && amt > 0.01 && dist < rd * 0.9) {
           sh = sunShadow(p, lsel, n, jitter, select(16, 26, hq));
         }
         shadowOut = sh * ndl;
-        let lit = mix(vec3<f32>(1.0), lightTint, 0.55 + 0.25 * setF) * u.tune.y;
-        let shade = mix(vec3<f32>(0.80, 0.86, 1.0), vec3<f32>(0.70, 0.74, 0.92), setF) * u.tune.x;
+        let lit = mix(vec3<f32>(1.0), lightTint, 0.30 + 0.35 * setF) * (1.0 + 0.10 * u.tune.y);
+        let shade = mix(vec3<f32>(1.0), vec3<f32>(0.86, 0.92, 1.12), 0.6) * mix(0.80, 0.70, setF) * u.tune.x;
         // Outdoors only: dark (cave / indoor) pixels keep their light.
         let outdoor = smoothstep(0.02, 0.14, luma(baseLin));
         col = mix(col, col * mix(shade, lit, shadowOut), amt * outdoor);
@@ -2391,7 +2435,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
     if (s.w > 0.0) {
       let facing = smoothstep(0.0, 1.0, max(dot(viewDir, lray), 0.0));
       let rays = godRays(uv, s.xy, jitter, select(28, 44, hq));
-      col += rays * rayTint * (rayAmt * facing * u.tune.z * (1.0 - 0.8 * rain) * select(2.2, 0.8, sky));
+      col += rays * rayTint * (rayAmt * facing * u.tune.z * (1.0 - 0.8 * rain) * select(2.0, 0.3, sky));
     }
   }
 
@@ -2428,8 +2472,8 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
     fog: [0.7, 0.8, 1.0, 1.0], renderDist: 192, camY: -1e9, rain: 0,
     camFrame: -1, sunFrame: -100, skyFrame: -100, endFrame: -100, worldFrame: -1, ranFrame: -1, triedFrame: -1,
     colorView: -1, depthView: -1, pipes: new Map(), pending: false, failed: false,
-    ubo: null, u: new Float32Array(72), tmp: null, tmpView: null, tmpKey: '', bg: null, bgDeps: [],
-    sampler: null, tune: [0.78, 1.10, 1.0, 0.7], quality: 1, logged: 0, lastLog: 0,
+    ubo: null, u: new Float32Array(80), cloudFrame: -100, tmp: null, tmpView: null, tmpKey: '', bg: null, bgDeps: [],
+    sampler: null, tune: [1.0, 1.0, 1.0, 0.55], quality: 1, logged: 0, lastLog: 0,
     debug: 0, water: 1.0, haze: 0.28, opaque: null, opaqueView: null, opaqueKey: '', opaqueFrame: -1,
     opaqueOk: -1, copyPipe: null, copyPending: false, copyBg: null, copyDeps: null, layout: null,
   };
@@ -2467,8 +2511,9 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
   function wfxLearn(p) {
     const name = (p.desc && p.desc.name) || '';
     p.wfxKind = /\/(solid|cutout)_terrain$/.test(name) ? 1 : /\/celestial$/.test(name) ? 2
-      : /end_sky/.test(name) ? 3 : /\/sky$/.test(name) ? 4 : /\/translucent_terrain$/.test(name) ? 5 : 0;
-    if (!p.wfxKind || p.wfxKind === 5) return;
+      : /end_sky/.test(name) ? 3 : /\/sky$/.test(name) ? 4 : /\/translucent_terrain$/.test(name) ? 5
+      : /\/(flat_)?clouds$/.test(name) ? 6 : 0;
+    if (!p.wfxKind || p.wfxKind >= 5) return;
     p.wfxUbo = new Map();
     for (const stage of ['vertex', 'fragment']) {
       const code = p.modules[stage] && p.modules[stage].code;
@@ -2508,6 +2553,8 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       WFX.skyFrame = f;
     } else if (p.wfxKind === 5) {
       if (WFX.opaqueFrame !== f && WFX.worldFrame === f) wfxCaptureOpaque(s);
+    } else if (p.wfxKind === 6) {
+      WFX.cloudFrame = f;
     }
   }
 
@@ -2649,7 +2696,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       WFX.tmpView = WFX.tmp.createView();
       WFX.tmpKey = key;
     }
-    if (!WFX.ubo) WFX.ubo = G.device.createBuffer({ label: 'world shader uniforms', size: 288, usage: GU.UNIFORM | GU.COPY_DST });
+    if (!WFX.ubo) WFX.ubo = G.device.createBuffer({ label: 'world shader uniforms', size: 320, usage: GU.UNIFORM | GU.COPY_DST });
     if (!WFX.sampler) WFX.sampler = G.device.createSampler({ minFilter: 'linear', magFilter: 'linear',
       addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
     wfxEnsureOpaque(w, h);
@@ -2676,6 +2723,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
     U[60] = w; U[61] = h; U[62] = WFX.camY; U[63] = WFX.quality;
     U.set(WFX.tune, 64);
     U[68] = WFX.opaqueOk === f ? 1 : 0; U[69] = WFX.debug; U[70] = WFX.water; U[71] = WFX.haze;
+    U[72] = f - WFX.cloudFrame > 2 ? 1 : 0;  // vanilla clouds off: draw the soft cloud layer
     G.queue.writeBuffer(WFX.ubo, 0, U);
     encoder().copyTextureToTexture({ texture: ct.tex, mipLevel: cv.baseMip }, { texture: WFX.tmp }, { width: w, height: h });
     const pass = encoder().beginRenderPass({ colorAttachments: [{ view: attachmentView(cv, 0), loadOp: 'load', storeOp: 'store' }] });

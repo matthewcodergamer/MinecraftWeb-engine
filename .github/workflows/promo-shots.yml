@@ -21,7 +21,7 @@ on:
       seeds:
         description: Space-separated world seeds
         required: false
-        default: "34970160616342911 2048000174977238449 4833034338 314159268636552365 8888892703877335828 -2731590204247878605 -6885509182056127924 6889192652397090698"
+        default: "34970160616342911 2048000174977238449 4833034338 314159268636552365 8888892703877335828 -2731590204247878605 -6885509182056127924 6889192652397090698 4531747349467873992 8667245532688270355"
       debug:
         description: "Also shoot the shader's shadow and ambient-occlusion masks (1 for tuning)"
         required: false
@@ -49,7 +49,8 @@ jobs:
                     "mushroom_fields", "jagged_peaks", "pale_garden", "desert", "flower_forest"]
           nether = ["soul_sand_valley", "basalt_deltas"]
           # Landmarks with known coordinates (x,z) shown in the seed showcases.
-          features = {"4833034338": "-997,238"}
+          # 4531747349467873992: cherry grove over a valley village (CurseForge seed list).
+          features = {"4833034338": "-997,238", "4531747349467873992": "25,575"}
           include = []
           for i, seed in enumerate(seeds):
               include.append({"seed": seed, "biome": biomes[i % len(biomes)],
@@ -112,7 +113,7 @@ jobs:
           pair() { printf ';fx=0;wait=2;shot=%s-%s-vanilla;fx=1;wait=5;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
           F3_SHOT=""
           if [ "${F3:-0}" = "1" ]; then F3_SHOT=";key=F3;wait=2;fx=0;wait=2;shot=${TAG}-f3-vanilla;fx=1;wait=5;shot=${TAG}-f3-shaders;key=F3"; fi
-          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&scale=1&shaders=0"
+          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=off&tutorial=0&scale=1&shaders=0"
           TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
@@ -140,16 +141,18 @@ jobs:
             # In creative with the HUD: hotbar, hand and crosshair, standing on the ground at spawn.
             SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/give @s minecraft:diamond_sword;cmd=/give @s minecraft:diamond_pickaxe"
             SHOTS="${SHOTS};cmd=/give @s minecraft:torch 64;cmd=/give @s minecraft:cherry_log 64;cmd=/give @s minecraft:lantern 16;cmd=/give @s minecraft:golden_apple 8"
-            SHOTS="${SHOTS};cmd=/time set 5000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=8$(pair hud-day)"
-            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=5$(pair hud-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 5000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15$(pair hud-day)"
+            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour)"
             SHOTS="${SHOTS};key=F1;cmd=/gamemode spectator"
             SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=46,dy=24,yaw=40,fy=3;wait=35$(pair village)"
             SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ ~-50 ~;wait=4$(pair village-sunset)"
-            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/time set 6000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ ~50 4;wait=6$(pair hud-village);key=F1;cmd=/gamemode spectator"
+            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/time set 6000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ ~50 4;wait=15$(pair hud-village);key=F1;cmd=/gamemode spectator"
             if [ -n "${FEATURE}" ]; then
               SHOTS="${SHOTS};cmd=/time set 4500;at=${FEATURE}@back=30,dy=22,yaw=30,fy=6;wait=35$(pair landmark)"
               SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(pair landmark-sunset)"
             fi
+            SHOTS="${SHOTS};cmd=/time set 11800;goto=biome:minecraft:river@back=26,dy=7,yaw=95,fy=1;wait=30$(pair river-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 5500;cmd=/tp @s ~ ~ ~ ~180 ~;wait=4$(pair river-day)"
             SHOTS="${SHOTS};cmd=/time set 4000;goto=biome:minecraft:${BIOME}@back=30,dy=26,yaw=30,fy=6;wait=35$(pair ${BIOME})"
             SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(pair ${BIOME}-sunset)"
             SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run tp @s 0 80 0 45 10;wait=30$(pair nether)"
