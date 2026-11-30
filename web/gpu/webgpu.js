@@ -2086,9 +2086,8 @@ const END_LIGHT_COLOR: vec3<f32> = vec3<f32>(0.68, 0.51, 1.07);
 const END_ORANGE_COL: vec3<f32> = vec3<f32>(1.0, 0.3, 0.0);
 // blocklightCol vec3(0.1775, 0.104, 0.077) * XLIGHT 1.0, at unit luminance
 const BLOCKLIGHT_TINT: vec3<f32> = vec3<f32>(1.5084, 0.8838, 0.6543);
-// Overall terrain level: the library's noon sunlit top face (lightColor + ambientColor, luminance
-// 1.75) lands a little above vanilla before the tonemap rolls it off.
-const TERRAIN_EXPOSURE: f32 = 0.657;
+// Terrain light level: the library's own (finalDiffuse = directionShade * sceneLighting).
+const TERRAIN_EXPOSURE: f32 = 1.0;
 
 struct VO { @builtin(position) pos: vec4<f32> };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
@@ -3148,8 +3147,19 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
       }
       sh = mix(1.0, sh, clamp(u.tune.x, 0.0, 1.0));
       shadowOut = sh * max(NdotL, 0.0);
-      let Lc = A.lightColor * u.tune.y;
-      let Ac = A.ambientColor;
+      var Lc = A.lightColor * u.tune.y;
+      var Ac = A.ambientColor;
+      // DIRECTIONAL_SHADING, with the OVERWORLD east/west light and PERPENDICULAR_TWEAKS /
+      // SIDE_SHADOWING adjustments (eastVec = +X, northVec = -Z).
+      let aE = abs(wn.x);
+      let aN = abs(wn.z);
+      let aE2 = aE * aE;
+      let directionShade = (0.75 + wn.y * 0.25) * (1.0 - 0.1 * aE2) * (1.0 + 0.075 * aN);
+      if (dim == 0) {
+        Lc *= 1.0 + aE2 * 0.75;
+        Ac = mix(Ac, Lc, 0.05 * aN);
+        Lc *= 1.0 + pow(A.noonFactor, 20.0) * (aN * aN * 0.8 - aE2 * 0.2);
+      }
       let scene = Lc * (sh * max(NdotL * 1.01 - 0.01, 0.0) * shadowTime) + Ac;
       var vLight = 1.0;
       var K = TERRAIN_EXPOSURE;
@@ -3158,9 +3168,9 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
         let sd = clamp(A.SdotU * 2.0 + 0.2, 0.0, 1.0) * (1.0 - 0.3125 * A.rainFactor);
         vLight = 0.22 + 0.78 * sd;
       } else {
-        K = 1.0 / max(GetLuminance(Lc + Ac), 1e-4);
+        K = 1.0 / max(GetLuminance(A.lightColor + A.ambientColor), 1e-4);
       }
-      let lit = col / (vanillaFaceShade(wn) * vLight) * scene * K;
+      let lit = col / (vanillaFaceShade(wn) * vLight) * directionShade * scene * K;
       // Outdoor surfaces only: dark (cave, indoor) pixels keep their light; at night bright
       // pixels are block-lit and keep theirs.
       let lb = luma(col);
