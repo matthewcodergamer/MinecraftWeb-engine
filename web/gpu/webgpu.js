@@ -2022,7 +2022,8 @@ struct U {
   screen: vec4<f32>,  // x, y: size, z: camera world Y (or -1e9), w: quality (0 low, 1 high)
   tune: vec4<f32>,    // x: shadow depth, y: sun strength, z: god rays, w: ambient occlusion
   extra: vec4<f32>,   // x: opaque depth valid, y: debug view, z: water reflections, w: haze
-  misc: vec4<f32>,    // x: draw the soft cloud layer (vanilla clouds are off), y: vanilla fog start
+  misc: vec4<f32>,    // x: draw the soft cloud layer (vanilla clouds are off), y: vanilla fog start,
+                      // z: 1 when depth is reversed (1 near, 0 far; Minecraft 26 clears depth to 0)
 };
 @group(0) @binding(0) var colorTex: texture_2d<f32>;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
@@ -2047,6 +2048,10 @@ fn depthAt(px: vec2<i32>) -> f32 {
   let d = vec2<i32>(textureDimensions(depthTex));
   return textureLoad(depthTex, clamp(px, vec2<i32>(0), d - vec2<i32>(1)), 0);
 }
+// Nothing drawn here (the depth clear value): sky.
+fn isFar(d: f32) -> bool { return select(d >= 1.0, d <= 0.0, u.misc.z > 0.5); }
+// A depth just short of the far plane, for directions toward the sky.
+fn farDepth() -> f32 { return select(0.99999, 0.000001, u.misc.z > 0.5); }
 fn viewPos(uv: vec2<f32>, d: f32) -> vec3<f32> {
   let v = u.invProj * vec4<f32>(uv * 2.0 - 1.0, d, 1.0);
   return v.xyz / v.w;
@@ -2149,7 +2154,7 @@ fn sunGlow(mu: f32, sunUp: f32, setF: f32, rain: f32, tint: vec3<f32>) -> vec3<f
   let m = max(mu, 0.0);
   let vis = (1.0 - rain) * smoothstep(-0.10, 0.02, sunUp);
   var g = toLin(tint * 0.95) * vis
-    * (pow(m, 120.0) * 0.45 + pow(m, 25.0) * (0.05 + 0.20 * setF) + pow(m, 5.0) * (0.03 + 0.14 * setF));
+    * (pow(m, 120.0) * 0.15 + pow(m, 25.0) * (0.05 + 0.18 * setF) + pow(m, 5.0) * (0.03 + 0.12 * setF));
   let mm = max(-mu, 0.0);
   g += vec3<f32>(0.55, 0.65, 0.85) * (pow(mm, 400.0) * 0.30 + pow(mm, 30.0) * 0.03)
     * sstep(-0.02, -0.15, sunUp) * (1.0 - rain);
@@ -2246,7 +2251,7 @@ fn ambientOcclusion(p: vec3<f32>, n: vec3<f32>, jitter: f32) -> f32 {
     if (s.w <= 0.0) { continue; }
     let sp = vec2<i32>(s.xy * dims());
     let sd = depthAt(sp);
-    if (sd >= 1.0) { continue; }
+    if (isFar(sd)) { continue; }
     let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
     let range = smoothstep(0.0, 1.0, radius / max(abs(p.z - sz), 1e-3));
     occ += select(0.0, 1.0, sz > q.z + 0.04) * range;
@@ -2264,7 +2269,7 @@ fn sunShadow(p: vec3<f32>, l: vec3<f32>, n: vec3<f32>, jitter: f32, steps: i32) 
     if (s.w <= 0.0 || s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0) { break; }
     let sp = vec2<i32>(s.xy * dims());
     let sd = depthAt(sp);
-    if (sd < 1.0) {
+    if (!isFar(sd)) {
       let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
       let diff = sz - q.z;
       let thick = 0.6 + 0.015 * abs(q.z) + t * 0.15;
@@ -2285,9 +2290,9 @@ fn godRays(uv: vec2<f32>, sunUV: vec2<f32>, jitter: f32, count: i32) -> vec3<f32
     q += delta;
     if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) { continue; }
     let sp = vec2<i32>(q * dims());
-    if (depthAt(sp) >= 1.0) {
+    if (isFar(depthAt(sp))) {
       let o = (q - sunUV) * vec2<f32>(aspect, 1.0);
-      let near = exp(-dot(o, o) * 15.0);
+      let near = exp(-dot(o, o) * 20.0);
       acc += toLin(textureLoad(colorTex, sp, 0).rgb) * near;
     }
   }
@@ -2303,7 +2308,7 @@ fn reflection(p: vec3<f32>, r: vec3<f32>, jitter: f32) -> vec4<f32> {
     if (s.w <= 0.0 || s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0) { break; }
     let sp = vec2<i32>(s.xy * dims());
     let sd = depthAt(sp);
-    if (sd < 1.0) {
+    if (!isFar(sd)) {
       let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
       let diff = sz - q.z;
       if (diff > 0.0 && diff < 1.0 + t * 0.25) {
@@ -2336,7 +2341,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
   let base = textureLoad(colorTex, px, 0).rgb;
   let baseLin = toLin(base);
   let d = depthAt(px);
-  var sky = d >= 1.0;
+  var sky = isFar(d);
   let dim = i32(u.params.x + 0.5);
   let rain = u.params.y;
   let time = u.params.w;
@@ -2347,14 +2352,14 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
   let haveSun = u.sun.w > 0.5 && dim == 0;
   let l = normalize(u.sun.xyz + vec3<f32>(0.0, 1e-6, 0.0));
   let lw = normalize((u.invView * vec4<f32>(l, 0.0)).xyz);
-  let p0 = viewPos(uv, select(d, 0.99999, sky));
+  let p0 = viewPos(uv, select(d, farDepth(), sky));
   let dir0 = normalize((u.invView * vec4<f32>(normalize(p0), 0.0)).xyz);
   // The vanilla sun and moon are big squares; where they are drawn, treat the pixel as sky
   // so they can be replaced by round ones.
   let muQ = dot(dir0, lw);
   let quad = haveSun && length(p0) > 40.0 && ((muQ > 0.945 && luma(base) > 0.80) || (muQ < -0.945 && luma(base) > 0.45));
   sky = sky || quad;
-  let p = viewPos(uv, select(d, 0.99999, sky));
+  let p = viewPos(uv, select(d, farDepth(), sky));
   let viewDir = normalize(p);
   let wdir = normalize((u.invView * vec4<f32>(viewDir, 0.0)).xyz);
   let sunUp = select(0.6, lw.y, haveSun);
@@ -2454,7 +2459,9 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
     // Water: reflect the scene (or the sky) on flat translucent surfaces.
     if (u.extra.x > 0.5 && u.extra.z > 0.0 && wn.y > 0.85) {
       let dOpaque = textureLoad(opaqueTex, px, 0).r;
-      if (d < dOpaque - 1e-7) {
+      // In front of the opaque scene: nearer means a larger depth when depth is reversed.
+      let inFront = select((d < dOpaque - 1e-7), (d > dOpaque + 1e-7), u.misc.z > 0.5);
+      if (inFront) {
         let nv = n;  // the depth-derived normal of a flat water surface
         let wave = vec3<f32>(noise3(vec3<f32>(p.xz * 1.7, time * 0.6)) - 0.5, 0.0, noise3(vec3<f32>(p.zx * 1.7 + 9.0, time * 0.6)) - 0.5) * 0.03;
         let r = reflect(viewDir, normalize(nv + wave));
@@ -2501,14 +2508,14 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
   // God rays from the sun (or moon) through gaps in the scenery.
   if (haveSun && u.tune.z > 0.0) {
     var lray = l;
-    var rayAmt = dayAmt * (0.35 + 1.1 * setF);
+    var rayAmt = dayAmt * (0.35 + 0.9 * setF);
     var rayTint = tint;
     if (sunUp < -0.03) { lray = -l; rayTint = vec3<f32>(0.75, 0.88, 1.3); rayAmt = smoothstep(0.0, 0.2, -sunUp) * 0.35; }
     let s = project(lray * 1000.0);
     if (s.w > 0.0) {
       let facing = smoothstep(0.0, 1.0, max(dot(viewDir, lray), 0.0));
       let rays = godRays(uv, s.xy, jitter, select(28, 44, hq));
-      col += rays * rayTint * (rayAmt * facing * u.tune.z * (1.0 - 0.8 * rain) * select(0.80, 0.25, sky));
+      col += rays * rayTint * (rayAmt * facing * u.tune.z * (1.0 - 0.8 * rain) * select(0.70, 0.25, sky));
     }
   }
 
@@ -2536,7 +2543,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
   if (debug == 2) { return vec4<f32>(vec3<f32>(aoOut), 1.0); }
   if (debug == 3) {
     // r: depth cleared (1.0), g: view distance / 1024 blocks, b: (1 - depth) * 2000
-    let farD = select(0.0, 1.0, d >= 1.0);
+    let farD = select(0.0, 1.0, isFar(d));
     return vec4<f32>(farD, clamp(length(viewPos(uv, d)) / 1024.0, 0.0, 1.0), clamp((1.0 - d) * 2000.0, 0.0, 1.0), 1.0);
   }
 
@@ -2810,6 +2817,12 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
     U[68] = WFX.opaqueOk === f ? 1 : 0; U[69] = WFX.debug; U[70] = WFX.water; U[71] = WFX.haze;
     U[72] = f - WFX.cloudFrame > 2 ? 1 : 0;  // vanilla clouds off: draw the soft cloud layer
     U[73] = WFX.fogStart;
+    {
+      // Depth convention from the projection: compare the depth of points 1 and 100 blocks ahead.
+      const P = WFX.proj;
+      const dz = (z) => (P[10] * z + P[14]) / (P[11] * z + P[15]);
+      U[74] = dz(-1) > dz(-100) ? 1 : 0;
+    }
     G.queue.writeBuffer(WFX.ubo, 0, U);
     encoder().copyTextureToTexture({ texture: ct.tex, mipLevel: cv.baseMip }, { texture: WFX.tmp }, { width: w, height: h });
     const pass = encoder().beginRenderPass({ colorAttachments: [{ view: attachmentView(cv, 0), loadOp: 'load', storeOp: 'store' }] });
