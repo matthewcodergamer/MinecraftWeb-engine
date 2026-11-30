@@ -732,7 +732,38 @@
       [...wanted].sort((a, b) => a - b).map((i) => String(i + 1).padStart(5) + ': ' + lines[i]).join('\n');
   }
 
+  /** Browser shaders (?shaders=1 or the saved toggle): read once, at boot, when the pipelines compile. */
+  const SHADERS_ON = (() => {
+    try {
+      const q = (location.search.match(/[?&]shaders=([01])/) || [])[1];
+      return q ? q === '1' : localStorage.getItem('mw_shaders') === '1';
+    } catch (e) { return false; }
+  })();
+
+  /**
+   * With browser shaders on, the lightmap uses the Complementary Reimagined
+   * Overworld palette from the WGSL port in renderer/src/shaders (blocklight
+   * base 0.1775, 0.104, 0.077 normalised to 1.0, 0.586, 0.434: orange torch
+   * light that warms toward white at full level) and a slightly golden sky
+   * light. Matches the 26.x core/lightmap.fsh text; any other source passes
+   * through unchanged, so a mismatch only leaves vanilla lighting.
+   */
+  function shaderPackSource(source, kind) {
+    if (!SHADERS_ON || kind !== 1 || source.indexOf('uniform LightmapInfo') < 0) return source;
+    const block = 'vec3 BlockLightColor = mix(lightmapInfo.BlockLightTint, vec3(1.0), 0.9 * parabolicMixFactor(block_level));';
+    const sky = 'color += lightmapInfo.SkyLightColor * sky_brightness;';
+    if (source.indexOf(block) < 0 || source.indexOf(sky) < 0) {
+      console.warn('[shaders] browser shader pack: lightmap source did not match; vanilla lighting kept');
+      return source;
+    }
+    console.log('[shaders] browser shader pack: Complementary lightmap palette applied');
+    return source
+      .replace(block, 'vec3 BlockLightColor = mix(vec3(1.0, 0.586, 0.434), vec3(1.0, 0.86, 0.70), 0.65 * parabolicMixFactor(block_level));')
+      .replace(sky, 'color += lightmapInfo.SkyLightColor * vec3(1.04, 1.0, 0.92) * sky_brightness;');
+  }
+
   function compileGLSL(source, kind) {
+    source = shaderPackSource(source, kind);
     const stage = kind === 1 ? 'fragment' : kind === 2 ? 'compute' : 'vertex';
     const msgs = S.capture = [];
     try {

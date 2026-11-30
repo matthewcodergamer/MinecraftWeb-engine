@@ -9,6 +9,7 @@ was met, 1 on timeout.
 """
 import argparse
 import base64
+import re
 import json
 import os
 import shutil
@@ -378,6 +379,11 @@ def main():
                     help="after the soak, sample the renderer's main thread and write a Chrome CPU profile JSON here")
     ap.add_argument("--cpu-profile-seconds", type=float, default=20.0,
                     help="duration of the CPU profile in seconds (default 20)")
+    ap.add_argument("--shots",
+                    help="after the wait condition: ';'-separated steps run in the game, e.g. "
+                         "'cmd=/time set 1000;key=F1;wait=3;shot=forest-morning'. cmd= types a chat "
+                         "command (the world needs commands=1), key= presses F1/F2/F5/Escape/Enter, "
+                         "wait= sleeps seconds, shot= saves build/shots/NAME.png and echoes it to the log")
     ap.add_argument("--cpu-profile-interval", type=int, default=1000,
                     help="CPU profile sampling interval in microseconds (default 1000)")
     ap.add_argument("--window-size", default="1280,720",
@@ -1460,6 +1466,71 @@ def main():
                 print(f"timeout screenshot -> {diagnostic_path}", flush=True)
             except Exception as exc:
                 print(f"timeout screenshot unavailable: {type(exc).__name__}: {exc}", flush=True)
+        if ok and a.shots:
+            special = {"F1": 112, "F2": 113, "F3": 114, "F5": 116, "Escape": 27, "Enter": 13}
+
+            def press(key_name):
+                vk = special.get(key_name)
+                base = {"key": key_name, "code": key_name, "windowsVirtualKeyCode": vk or 0,
+                        "nativeVirtualKeyCode": vk or 0}
+                ws.call("Input.dispatchKeyEvent", dict(base, type="rawKeyDown"), pump=pump, timeout_sec=20)
+                time.sleep(0.06)
+                ws.call("Input.dispatchKeyEvent", dict(base, type="keyUp"), pump=pump, timeout_sec=20)
+
+            def type_char(ch):
+                code = ("Key" + ch.upper()) if ch.isalpha() else ("Digit" + ch if ch.isdigit() else "")
+                vk = ord(ch.upper()) if ch.isalnum() else (191 if ch == "/" else 32 if ch == " " else 0)
+                base = {"key": ch, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+                ws.call("Input.dispatchKeyEvent", dict(base, type="keyDown", text=ch), pump=pump, timeout_sec=20)
+                ws.call("Input.dispatchKeyEvent", dict(base, type="keyUp"), pump=pump, timeout_sec=20)
+                time.sleep(0.015)
+
+            def run_command(text):
+                text = text.strip()
+                if not text.startswith("/"):
+                    text = "/" + text
+                type_char("/")          # opens chat with the slash already typed
+                time.sleep(0.6)
+                for ch in text[1:]:
+                    type_char(ch)
+                time.sleep(0.15)
+                press("Enter")
+                time.sleep(0.4)
+
+            os.makedirs(os.path.join("build", "shots"), exist_ok=True)
+            taken = 0
+            for raw in a.shots.split(";"):
+                kind, _, value = raw.strip().partition("=")
+                kind, value = kind.strip().lower(), value.strip()
+                try:
+                    if kind == "cmd" and value:
+                        run_command(value)
+                    elif kind == "key" and value:
+                        press(value)
+                    elif kind == "wait" and value:
+                        time.sleep(float(value))
+                    elif kind == "shot" and value:
+                        # JPEG (q 0.92) straight from the game canvas: a 1080p PNG
+                        # is 3-5 MB, too big to echo many of them into a job log.
+                        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", value)[:80]
+                        path = os.path.join("build", "shots", safe + ".jpg")
+                        url = js_value(iframe_canvas_js.replace("toDataURL('image/png')",
+                                                                "toDataURL('image/jpeg', 0.92)"),
+                                       timeout_sec=60)
+                        if isinstance(url, str) and url.startswith("data:image/jpeg;base64,"):
+                            data = base64.b64decode(url.split(",", 1)[1])
+                            with open(path, "wb") as handle:
+                                handle.write(data)
+                            emit_image(path, data)
+                            print("SHOT {} ({} bytes)".format(safe, len(data)), flush=True)
+                            taken += 1
+                        else:
+                            print("SHOT {} failed: no canvas image".format(safe), flush=True)
+                    elif kind:
+                        print("SHOTS unknown step: " + raw, flush=True)
+                except Exception as exc:
+                    print("SHOTS step {} failed: {}: {}".format(raw, type(exc).__name__, exc), flush=True)
+            print("{:7.2f}s SHOTS complete: {} screenshots".format(time.time() - t0, taken), flush=True)
         assert_ok = True
         if ok:
             for expr in a.assert_js:

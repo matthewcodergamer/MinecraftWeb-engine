@@ -3289,7 +3289,7 @@
             // play.html prefers the WebAssembly client and only downloads the
             // split JavaScript bundle when WASM is unavailable. Forward the
             // explicit engine switches so QA can still force either backend.
-            let brainQuery = 'play.html?embedded=1&stats=0&v=20261129b';
+            let brainQuery = 'play.html?embedded=1&stats=0&v=20261129c';
             // Mobs are part of the game again. Natural spawning is capped by
             // the integrated server's gamerules, so this restores normal
             // survival without the old boot-time swarm. Low-end/QA runs can
@@ -3320,10 +3320,12 @@
             if (params.get('gpuverify') === '1') brainQuery += '&gpuverify=1';
             if (params.get('basevertex') === 'offset') brainQuery += '&basevertex=offset';
             if (params.get('transient') === 'keep') brainQuery += '&transient=keep';
+            // Browser shaders: ?shaders=1/0 sets (and saves) the toggle in the game frame.
+            if (params.get('shaders') === '1' || params.get('shaders') === '0') brainQuery += '&shaders=' + params.get('shaders');
             // QA: start a world with a fixed seed straight from the title screen
             // (play.html turns these into __mcWorldRequested), so A/B runs render
             // the same terrain.
-            for (const key of ['seed', 'name', 'type', 'mode', 'difficulty']) {
+            for (const key of ['seed', 'name', 'type', 'mode', 'difficulty', 'commands']) {
               if (params.has(key)) brainQuery += '&' + key + '=' + encodeURIComponent(params.get(key));
             }
             if (params.has('gfx')) brainQuery += '&gfx=' + encodeURIComponent(params.get('gfx'));

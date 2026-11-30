@@ -1982,6 +1982,68 @@
   };
 
   let blitPipeline = null, blitSampler = null;
+  /**
+   * Browser shaders (off by default): the final blit runs a post-processing
+   * pass instead of a plain copy. Bloom from a bright-pass on two tap rings,
+   * a warm filmic grade (saturation, S-curve, split toning) and a soft
+   * vignette. One full-screen pass of 25 taps, on the image Minecraft already
+   * rendered: no extra render targets, so turning it off costs nothing.
+   * Toggle: G.setShaders(on), the Shaders button, or ?shaders=1/0 (saved).
+   */
+  let postPipeline = null;
+  G.shaders = (() => {
+    try {
+      const q = (location.search.match(/[?&]shaders=([01])/) || [])[1];
+      if (q) { localStorage.setItem('mw_shaders', q); return q === '1'; }
+      return localStorage.getItem('mw_shaders') === '1';
+    } catch (e) { return false; }
+  })();
+  G.setShaders = function (on) {
+    G.shaders = !!on;
+    try { localStorage.setItem('mw_shaders', G.shaders ? '1' : '0'); } catch (e) {}
+    return G.shaders;
+  };
+  const POST_WGSL = `
+    struct O { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+    @vertex fn vs(@builtin(vertex_index) i: u32) -> O {
+      let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+      var o: O;
+      o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+      o.uv = vec2<f32>(p.x, p.y);
+      return o;
+    }
+    @group(0) @binding(0) var t: texture_2d<f32>;
+    @group(0) @binding(1) var s: sampler;
+    fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+    fn brightPass(c: vec3<f32>) -> vec3<f32> { return c * smoothstep(0.6, 0.98, luma(c)); }
+    @fragment fn fs(i: O) -> @location(0) vec4<f32> {
+      let dims = vec2<f32>(textureDimensions(t, 0));
+      let px = vec2<f32>(1.0) / dims;
+      let base = textureSampleLevel(t, s, i.uv, 0.0).rgb;
+      // Bloom: bright parts of two rings around the pixel (radius ~1.1% and
+      // ~2.6% of the height), weighted toward the inner ring.
+      let r = dims.y * 0.011;
+      var glow = vec3<f32>(0.0);
+      for (var k = 0u; k < 12u; k = k + 1u) {
+        let a = f32(k) * 0.5235988 + 0.2617994;
+        let d = vec2<f32>(cos(a), sin(a)) * px * r;
+        glow += brightPass(textureSampleLevel(t, s, i.uv + d, 0.0).rgb) * 0.62;
+        glow += brightPass(textureSampleLevel(t, s, i.uv + d * 2.4, 0.0).rgb) * 0.38;
+      }
+      var c = base + glow * (0.6 / 12.0);
+      // Warm filmic grade for an LDR image: saturation, a gentle S-curve,
+      // warm highlights and slightly cool shadows.
+      let l = luma(c);
+      c = mix(vec3<f32>(l), c, 1.16);
+      c = clamp(c * 1.03, vec3<f32>(0.0), vec3<f32>(1.0));
+      c = mix(c, c * c * (vec3<f32>(3.0) - 2.0 * c), 0.32);
+      c += vec3<f32>(0.030, 0.014, -0.018) * smoothstep(0.45, 1.0, l);
+      c += vec3<f32>(-0.010, 0.000, 0.022) * (1.0 - smoothstep(0.0, 0.32, l));
+      // Soft vignette.
+      let v = i.uv - vec2<f32>(0.5);
+      c *= 1.0 - 0.24 * pow(clamp(length(v * vec2<f32>(dims.x / dims.y, 1.0)) * 1.05, 0.0, 1.0), 2.4);
+      return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }`;
   /** Draws the game's final color texture to the canvas, flipping Y back (see the conventions above). */
   G.blitToSurface = function (viewId) {
     const v = G.obj[viewId];
@@ -2011,10 +2073,31 @@
       v.blitBindGroup = G.device.createBindGroup({ layout: blitPipeline.getBindGroupLayout(0),
         entries: [{ binding: 0, resource: v.blitView }, { binding: 1, resource: blitSampler }] });
     }
+    let pipeline = blitPipeline, bindGroup = v.blitBindGroup;
+    if (G.shaders) {
+      if (!postPipeline) {
+        try {
+          const module = G.device.createShaderModule({ code: POST_WGSL });
+          postPipeline = G.device.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'vs' },
+            fragment: { module, entryPoint: 'fs', targets: [{ format: G.canvasFormat }] }, primitive: { topology: 'triangle-list' } });
+        } catch (e) {
+          console.warn('[WebGPU] browser shaders unavailable: ' + (e && e.message || e));
+          G.shaders = false;
+        }
+      }
+      if (postPipeline) {
+        if (!v.postBindGroup) {
+          v.postBindGroup = G.device.createBindGroup({ layout: postPipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: v.blitView }, { binding: 1, resource: blitSampler }] });
+        }
+        pipeline = postPipeline;
+        bindGroup = v.postBindGroup;
+      }
+    }
     const target = G.context.getCurrentTexture();
     const pass = encoder().beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
-    pass.setPipeline(blitPipeline);
-    pass.setBindGroup(0, v.blitBindGroup);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
     pass.draw(3);
     pass.end();
   };
