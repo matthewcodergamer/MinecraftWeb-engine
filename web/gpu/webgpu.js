@@ -2086,6 +2086,9 @@ const END_LIGHT_COLOR: vec3<f32> = vec3<f32>(0.68, 0.51, 1.07);
 const END_ORANGE_COL: vec3<f32> = vec3<f32>(1.0, 0.3, 0.0);
 // blocklightCol vec3(0.1775, 0.104, 0.077) * XLIGHT 1.0, at unit luminance
 const BLOCKLIGHT_TINT: vec3<f32> = vec3<f32>(1.5084, 0.8838, 0.6543);
+// Overall terrain level: the library's noon sunlit top face (lightColor + ambientColor, luminance
+// 1.75) lands a little above vanilla before the tonemap rolls it off.
+const TERRAIN_EXPOSURE: f32 = 0.657;
 
 struct VO { @builtin(position) pos: vec4<f32> };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
@@ -2986,7 +2989,7 @@ fn reflection(p: vec3<f32>, r: vec3<f32>, jitter: f32) -> vec4<f32> {
       let diff = sz - q.z;
       if (diff > 0.0 && diff < 1.0 + t * 0.25) {
         let edge = smoothstep(0.0, 0.08, min(min(s.x, 1.0 - s.x), min(s.y, 1.0 - s.y)));
-        return vec4<f32>(toLin(textureLoad(colorTex, sp, 0).rgb), edge);
+        return vec4<f32>(textureLoad(colorTex, sp, 0).rgb, edge);
       }
     }
     t = t * 1.18 + 0.15;
@@ -3006,15 +3009,16 @@ fn vanillaFaceShade(wn: vec3<f32>) -> f32 {
   return clamp(s / max(w.x + w.y + w.z, 1e-4), 0.5, 1.0);
 }
 
-// Tonemap with the TM_* / T_* settings, then the BSL saturation and vibrance step.
+// Tonemap with the TM_* / T_* settings (linear in, display out): exposure, a white curve that
+// rolls highlights off instead of clipping (TM_WHITE_PATH), contrast around mid grey, dark
+// desaturation, the display gamma, then the BSL saturation and vibrance step.
 fn tonemap(c0: vec3<f32>) -> vec3<f32> {
   var c = max(c0 * TM_EXPOSURE, vec3<f32>(0.0));
-  c = 0.18 * pow(c / 0.18 + 1e-6, vec3<f32>(TM_CONTRAST));
+  let wc = c / TM_WHITE_PATH;
+  c = c / pow(wc * wc + vec3<f32>(1.0), vec3<f32>(0.5));
+  c = 0.18 * pow(c / 0.18 + 1e-7, vec3<f32>(TM_CONTRAST));
   let l = GetLuminance(c);
-  c = mix(c, vec3<f32>(l), TM_DARK_DESATURATION * (1.0 - smoothstep(0.0, 0.06, l)));
-  let k = clamp(0.72 * TM_WHITE_PATH, 0.3, 0.95);
-  let over = max(c - vec3<f32>(k), vec3<f32>(0.0));
-  c = min(c, vec3<f32>(k)) + over / (vec3<f32>(1.0) + over / (1.0 - k));
+  c = mix(c, vec3<f32>(l), TM_DARK_DESATURATION * (1.0 - smoothstep(0.0, 0.05, l)));
   c = toSrgb(c);
   let grayVibrance = (c.r + c.g + c.b) / 3.0;
   var graySaturation = grayVibrance;
@@ -3029,6 +3033,9 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
   return c;
 }
 
+// Color stages follow the library's pipeline: the deferred work (lighting, sky, stars,
+// clouds, fog) is in display space like its color constants; composite1 converts to linear
+// before volumetric light, the Nether storm and rainbows; bloom and the tonemap run on linear.
 @fragment fn fs(i: VO) -> @location(0) vec4<f32> {
   let px = vec2<i32>(i.pos.xy);
   let uv = (vec2<f32>(px) + 0.5) / dims();
@@ -3080,7 +3087,7 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
   let rd = max(u.params.z, 32.0);
   let playerPos = toWorld(p);
 
-  var col = toLin(base);
+  var col = base;
   var shadowOut = 1.0;
   var aoOut = 1.0;
   var skyFade = select(0.0, 1.0, sky);
@@ -3095,15 +3102,14 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
       s += GetStars(GetStarCoord(wdir, 0.5), VdotU, VdotS);
       // Vanilla sun and moon textures (SUN_MOON_HORIZON fade), brighter than the sky.
       if (haveSun) {
-        let baseL = toLin(base);
         let sunM = smoothstep(0.80, 0.95, luma(base)) * smoothstep(0.94, 0.97, muQ);
         let moonM = smoothstep(0.45, 0.70, luma(base)) * smoothstep(0.94, 0.975, -muQ);
         let hS = clamp((A.SdotU + 0.1) * 10.0, 0.0, 1.0);
         let hM = clamp((-A.SdotU + 0.1) * 10.0, 0.0, 1.0);
         let horS = pow2(hS) * pow2(hS) * (3.0 - 2.0 * pow2(hS));
         let horM = pow2(hM) * pow2(hM) * (3.0 - 2.0 * pow2(hM));
-        s = mix(s, max(s, baseL * 2.5), sunM * horS * (1.0 - 0.6 * A.rainFactor));
-        s = mix(s, max(s, baseL * 1.2), moonM * horM * (1.0 - 0.6 * A.rainFactor));
+        s = mix(s, max(s, base * 2.0), sunM * horS * (1.0 - 0.6 * A.rainFactor));
+        s = mix(s, max(s, base * 1.2), moonM * horM * (1.0 - 0.6 * A.rainFactor));
       }
       let aurora = GetAuroraBorealis(wdir, VdotU, jitter);
       var nebula = vec3<f32>(0.0);
@@ -3120,7 +3126,7 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
       let cyl = max(length(playerPos.xz), abs(playerPos.y));
       let fv = clamp((cyl - u.misc.y) / max(rd - u.misc.y, 1.0), 0.0, 1.0);
       if (fv > 0.0 && fv < 0.95) {
-        col = toLin(clamp((base - u.fog.rgb * fv) / (1.0 - fv), vec3<f32>(0.0), vec3<f32>(1.0)));
+        col = clamp((base - u.fog.rgb * fv) / (1.0 - fv), vec3<f32>(0.0), vec3<f32>(1.0));
       }
     }
     if (dist < rd * 0.8) {
@@ -3129,7 +3135,8 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
       col *= mix(1.0, aoOut, u.tune.w * fade);
     }
 
-    // main_lighting.glsl: sceneLighting = lightColor * shadow * N.L + ambientColor.
+    // main_lighting.glsl: color *= lightColor * shadow * N.L + ambientColor. Vanilla's own
+    // sky light and face shade are divided out first.
     if ((dim == 0 && haveSun) || dim == 2) {
       var lightV = toView(normalize(A.lightW));
       var shadowTime = A.shadowTime;
@@ -3144,17 +3151,24 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
       let Lc = A.lightColor * u.tune.y;
       let Ac = A.ambientColor;
       let scene = Lc * (sh * max(NdotL * 1.01 - 0.01, 0.0) * shadowTime) + Ac;
-      let reference = max(luma(Lc * shadowTime + Ac), 1e-4);
-      let unshaded = col / pow(vanillaFaceShade(wn), 2.2);
-      let lit = unshaded * scene / reference;
+      var vLight = 1.0;
+      var K = TERRAIN_EXPOSURE;
+      if (dim == 0) {
+        // Vanilla's outdoor sky light: getSkyDarken through the lightmap (about 0.22 at night).
+        let sd = clamp(A.SdotU * 2.0 + 0.2, 0.0, 1.0) * (1.0 - 0.3125 * A.rainFactor);
+        vLight = 0.22 + 0.78 * sd;
+      } else {
+        K = 1.0 / max(GetLuminance(Lc + Ac), 1e-4);
+      }
+      let lit = col / (vanillaFaceShade(wn) * vLight) * scene * K;
       // Outdoor surfaces only: dark (cave, indoor) pixels keep their light; at night bright
       // pixels are block-lit and keep theirs.
       let lb = luma(col);
-      let blockLit = smoothstep(0.06, 0.25, lb) * (1.0 - A.sunVisibility2);
-      let outdoorDay = smoothstep(0.02, 0.14, lb);
-      let outdoorNight = smoothstep(0.002, 0.02, lb) * (1.0 - blockLit);
+      let blockLit = smoothstep(0.20, 0.45, lb) * (1.0 - A.sunVisibility2);
+      let outdoorDay = smoothstep(0.06, 0.25, lb);
+      let outdoorNight = smoothstep(0.01, 0.05, lb) * (1.0 - blockLit);
       var amt = mix(outdoorNight, outdoorDay, A.sunVisibility2);
-      if (dim == 2) { amt = smoothstep(0.01, 0.08, lb); }
+      if (dim == 2) { amt = smoothstep(0.03, 0.15, lb); }
       // Underground with no open sky in view: cave and block light only.
       let indoor = select(0.0, 1.0 - A.eyeBrightnessM, dim == 0 && u.cam.y < OCEAN_ALTITUDE - 8.0);
       amt *= 1.0 - indoor;
@@ -3164,7 +3178,7 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     if (dim == 0) {
       let lb2 = luma(col);
       let indoor2 = select(0.0, 1.0 - A.eyeBrightnessM, u.cam.y < OCEAN_ALTITUDE - 8.0);
-      let blockMask = max(smoothstep(0.06, 0.25, lb2) * (1.0 - A.sunVisibility2), smoothstep(0.03, 0.2, lb2) * indoor2);
+      let blockMask = max(smoothstep(0.20, 0.45, lb2) * (1.0 - A.sunVisibility2), smoothstep(0.15, 0.40, lb2) * indoor2);
       col *= mix(vec3<f32>(1.0), BLOCKLIGHT_TINT, 0.35 * blockMask);
     }
 
@@ -3194,18 +3208,16 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     if (dim == 0 || dim == 2) { col = atmosphericFog(col, playerPos, dist, VdotS, dim); }
     let lPos = max(length(playerPos.xz), abs(playerPos.y));
     let bf = borderFogAmount(lPos, dim);
-    if (bf > 0.01 + 0.0025 * jitter) {
+    if (bf > 0.01 + 0.0025 * jitter && dim != 3) {
       var fogColorM = END_SKY_COLOR;
       if (dim == 0) { fogColorM = GetSky(VdotU, VdotS, jitter, true, false); }
       if (dim == 1) { fogColorM = A.netherColor; }
-      if (dim != 3) {
-        col = mix(col, fogColorM, bf);
-        skyFade = bf;
-      }
+      col = mix(col, fogColorM, bf);
+      skyFade = bf;
     }
   }
 
-  // Reimagined clouds (deferred1), then aurora and nebula light on them.
+  // Reimagined clouds (deferred1).
   var cloudA = 0.0;
   if (dim == 0 && u.misc.x > 0.5 && u.cam.w > 0.5) {
     let lViewPosM = select(1e9, lViewPos - 1.0, lViewPos < rd * 1.5);
@@ -3214,11 +3226,14 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     if (cloudA > 0.0) { col = mix(col, cl.color.rgb, cloudA); }
   }
 
-  // Underwater: water fog.
+  // Underwater: water fog (DoFog).
   if (dim == 3) {
     let wd = select(length(p), 48.0, sky);
     col = mix(col, A.waterFogColor, GetWaterFog(wd));
   }
+
+  // composite1: linear from here on.
+  var lin = toLin(col);
 
   // Volumetric light: the library's light shaft color and intensity over the lit air.
   if ((dim == 0 || dim == 3) && haveSun && u.tune.z > 0.0) {
@@ -3230,21 +3245,21 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
       density = mix(density, vis * density, near);
     }
     var vl = OverworldVolumetric(wdir, select(length(p), 1e9, sky), sky, density);
-    if (dim == 3) { vl *= A.waterFogColor * 4.0 * 0.25; }
-    col += vl * u.tune.z;
+    if (dim == 3) { vl *= toLin(A.waterFogColor) * 8.0; }
+    lin += vl * u.tune.z;
   } else if (dim == 2 && u.tune.z > 0.0) {
-    col += EndVolumetric(wdir, select(length(p), 1e9, sky), sky, jitter) * u.tune.z;
+    lin += EndVolumetric(wdir, select(length(p), 1e9, sky), sky, jitter) * u.tune.z;
   }
 
   // Nether storm.
   if (dim == 1) {
     let storm = GetNetherStorm(wdir, select(length(p), 1e9, sky), jitter);
-    col = mix(col, storm.rgb, storm.a);
+    lin = mix(lin, storm.rgb, storm.a);
   }
 
   // Rainbow.
   if (dim == 0) {
-    col += GetRainbow(wdir, select(length(p), 1e9, sky), sky, VdotU, jitter) * (1.0 - cloudA);
+    lin += GetRainbow(wdir, select(length(p), 1e9, sky), sky, VdotU, jitter) * (1.0 - cloudA);
   }
 
   // Bloom from light sources, and bloom fog (mist in rain, at night, in caves and water).
@@ -3259,17 +3274,18 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     glow += bright(s1) * 0.6 + bright(s2) * 0.4;
     blur += s1 * 0.5 + s2 * 0.5;
   }
-  col += glow * (select(0.30, 0.55, dim == 1) * (BLOOM_STRENGTH / 0.12) / 12.0);
+  lin += glow * (select(0.30, 0.55, dim == 1) * (BLOOM_STRENGTH / 0.12) / 12.0);
   if (!sky) {
+    let baseL = max(toLin(base), vec3<f32>(1e-3));
+    let ratio = clamp(lin / baseL, vec3<f32>(0.0), vec3<f32>(4.0));
     let bfog = GetBloomFog(length(p), dim);
     let mist = clamp((bfog - 1.0) / bfog, 0.0, 0.6) * 0.5;
-    col = mix(col, max(col, blur / 12.0 * (col / max(toLin(base), vec3<f32>(1e-3)))), mist);
+    lin = mix(lin, max(lin, blur / 12.0 * ratio), mist);
     // IMAGE_SHARPENING on the scene's own detail.
     let nb = toLin(textureLoad(colorTex, px + vec2<i32>(1, 0), 0).rgb) + toLin(textureLoad(colorTex, px - vec2<i32>(1, 0), 0).rgb)
            + toLin(textureLoad(colorTex, px + vec2<i32>(0, 1), 0).rgb) + toLin(textureLoad(colorTex, px - vec2<i32>(0, 1), 0).rgb);
-    let baseL = max(toLin(base), vec3<f32>(1e-3));
     let detail = (baseL - nb * 0.25) * (IMAGE_SHARPENING * 0.025);
-    col = max(col + detail * clamp(col / baseL, vec3<f32>(0.0), vec3<f32>(4.0)), vec3<f32>(0.0));
+    lin = max(lin + detail * ratio, vec3<f32>(0.0));
   }
 
   if (debug == 1) { return vec4<f32>(vec3<f32>(shadowOut), 1.0); }
@@ -3279,7 +3295,7 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     return vec4<f32>(farD, clamp(length(viewPos(uv, d)) / 1024.0, 0.0, 1.0), clamp((1.0 - d) * 2000.0, 0.0, 1.0), 1.0);
   }
 
-  var o = tonemap(col);
+  var o = tonemap(lin);
   // VIGNETTE_R
   let tcm = uv - vec2<f32>(0.5);
   o *= 1.0 - dot(tcm, tcm) * (1.0 - GetLuminance(o));
