@@ -1,0 +1,120 @@
+name: Promo screenshots (real GPU)
+
+# Real screenshots of the browser build for promotion: each job boots the
+# client on an M1 runner (Metal), creates a fixed-seed world with commands
+# on, flies a spectator camera through morning / noon / sunset / dusk /
+# night / sunrise / aerial views with the HUD hidden, and saves each frame.
+# Every seed runs twice: vanilla look and browser shaders. A menus job grabs
+# the title screen and world screens. Images are echoed into the job log
+# (MWIMG lines) and uploaded as the promo-shots-* artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run id of a passing "Verify real Minecraft client in browser" run (the wasm build)
+        required: true
+      seeds:
+        description: Space-separated world seeds
+        required: false
+        default: "8675309 1234567890 404 42 7777 31415926 2151901553968352745 3788863154090864390 -1717315868 1"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          SEEDS: ${{ github.event.inputs.seeds }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          seeds = os.environ.get("SEEDS", "").split()
+          include = [{"seed": s, "shaders": sh} for s in seeds for sh in ("0", "1")]
+          include += [{"seed": "menus", "shaders": "0"}, {"seed": "menus", "shaders": "1"}]
+          print("matrix=" + json.dumps({"include": include}))
+          PY
+
+  shoot:
+    needs: plan
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: seed ${{ matrix.seed }} shaders=${{ matrix.shaders }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ github.event.inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Stage the site
+        run: |
+          set -euo pipefail
+          mkdir -p build/web
+          cp -R web/. build/web/
+          cp artifact/* build/web/
+      - name: Shoot
+        env:
+          MW_PERF_DIAG: "1"
+          SEED: ${{ matrix.seed }}
+          SHADERS: ${{ matrix.shaders }}
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
+          trap "kill $!" EXIT
+          for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
+          TAG="s${SEED}-$([ "$SHADERS" = 1 ] && echo shaders || echo vanilla)"
+          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&shaders=${SHADERS}"
+          TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
+          if [ "$SEED" = "menus" ]; then
+            URL="${BASE}"
+            CREATE_READY="wait=(function(w){ var b = String(((w || {}).__mc || {})['boot-state'] || ''); if (b.indexOf('CreateWorldScreen') < 0) { window.__mcCreateAt = 0; return false; } if (!window.__mcCreateAt) window.__mcCreateAt = performance.now(); return performance.now() - window.__mcCreateAt > 2500; })(document.getElementById('mc-brain').contentWindow)"
+            ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title.png;click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
+            SHOTS="wait=12;shot=${TAG}-new-world-hud;key=F3;wait=2;shot=${TAG}-f3-debug;key=F3;key=Escape;wait=2;shot=${TAG}-pause-menu;key=Escape"
+          else
+            URL="${BASE}&seed=${SEED}&name=Promo${SEED}&type=normal&mode=creative&commands=1"
+            ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
+            SHOTS="wait=10;shot=${TAG}-spawn-hud;key=F3;wait=2;shot=${TAG}-f3-debug;key=F3"
+            SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/weather clear;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
+            SHOTS="${SHOTS};cmd=/time set 1500;wait=4;shot=${TAG}-morning-a"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 120 12;wait=4;shot=${TAG}-morning-b"
+            SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 10;wait=4;shot=${TAG}-noon"
+            SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ 90 6;wait=5;shot=${TAG}-sunset-west"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 45 10;wait=4;shot=${TAG}-sunset-b"
+            SHOTS="${SHOTS};cmd=/time set 13600;cmd=/tp @s ~ ~ ~ 100 4;wait=4;shot=${TAG}-dusk"
+            SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 180 -20;wait=4;shot=${TAG}-night-sky"
+            SHOTS="${SHOTS};cmd=/time set 23300;cmd=/tp @s ~ ~ ~ 270 4;wait=5;shot=${TAG}-sunrise-east"
+            SHOTS="${SHOTS};cmd=/time set 3000;cmd=/tp @s ~ ~26 ~ 315 32;wait=10;shot=${TAG}-aerial"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 135 28;wait=5;shot=${TAG}-aerial-b"
+          fi
+          python3 scripts/cdp.py "${URL}" \
+            --gpu --emulate-focus --cpu-throttle 1 --window-size 1920,1080 --timeout 2400 \
+            --soak-seconds 0 --walk-seconds 0 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "${ACTIONS}" --actions-timeout 1500 \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --shots "${SHOTS}" \
+            2>&1 | tee build/cdp.log
+          exit "${PIPESTATUS[0]}"
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: promo-shots-${{ matrix.seed }}-${{ matrix.shaders }}
+          path: build/shots/
+          if-no-files-found: warn
+          retention-days: 14
