@@ -112,7 +112,7 @@ jobs:
           # pair NAME: the same view twice, vanilla look then browser shaders
           pair() { printf ';fx=0;wait=2;shot=%s-%s-vanilla;fx=1;wait=5;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
           F3_SHOT=""
-          if [ "${F3:-0}" = "1" ]; then F3_SHOT=";key=F3;wait=2;fx=0;wait=2;shot=${TAG}-f3-vanilla;fx=1;wait=5;shot=${TAG}-f3-shaders;key=F3"; fi
+          if [ "${F3:-0}" = "1" ]; then F3_SHOT=";key=F3;wait=3;fx=0;wait=3;shot=${TAG}-f3-vanilla;fx=1;wait=6;shot=${TAG}-f3-shaders;key=F3"; fi
           BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=off&tutorial=0&scale=1&shaders=0"
           TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$SEED" = "menus" ]; then
@@ -123,9 +123,10 @@ jobs:
           else
             URL="${BASE}&seed=${SEED}&name=Promo${SEED}&type=normal&mode=creative&commands=1"
             ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
-            SHOTS="wait=10${F3_SHOT}"
+            SHOTS="wait=10"
             SHOTS="${SHOTS};wait=4;cmd=/gamemode spectator;cmd=/weather clear 999999;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
             SHOTS="${SHOTS};cmd=/time set 600;cmd=/tp @s ~ ~ ~ 262 6;wait=5$(pair sunrise-glow)"
+            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-sunrise-glow-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
             SHOTS="${SHOTS};cmd=/time set 1600;cmd=/tp @s ~ ~ ~ 95 12;wait=4$(pair morning-light)"
             SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 16;wait=4$(pair noon)"
             SHOTS="${SHOTS};cmd=/time set 3500;cmd=/tp @s ~ ~22 ~ 315 30;wait=10$(pair aerial)"
@@ -142,7 +143,7 @@ jobs:
             SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/give @s minecraft:diamond_sword;cmd=/give @s minecraft:diamond_pickaxe"
             SHOTS="${SHOTS};cmd=/give @s minecraft:torch 64;cmd=/give @s minecraft:cherry_log 64;cmd=/give @s minecraft:lantern 16;cmd=/give @s minecraft:golden_apple 8"
             SHOTS="${SHOTS};cmd=/time set 5000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15$(pair hud-day)"
-            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour);key=F3;wait=4$(pair hud-f3-golden-hour);key=F3"
             SHOTS="${SHOTS};key=F1;cmd=/gamemode spectator"
             SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=46,dy=24,yaw=40,fy=3;wait=35$(pair village)"
             SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ ~-50 ~;wait=4$(pair village-sunset)"
@@ -151,7 +152,7 @@ jobs:
               SHOTS="${SHOTS};cmd=/time set 4500;at=${FEATURE}@back=30,dy=22,yaw=30,fy=6;wait=35$(pair landmark)"
               SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(pair landmark-sunset)"
             fi
-            SHOTS="${SHOTS};cmd=/time set 11800;goto=biome:minecraft:river@back=26,dy=7,yaw=95,fy=1;wait=30$(pair river-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 11800;goto=biome:minecraft:river@back=34,dy=12,yaw=95,fy=1;wait=30$(pair river-golden-hour)"
             SHOTS="${SHOTS};cmd=/time set 5500;cmd=/tp @s ~ ~ ~ ~180 ~;wait=4$(pair river-day)"
             SHOTS="${SHOTS};cmd=/time set 4000;goto=biome:minecraft:${BIOME}@back=30,dy=26,yaw=30,fy=6;wait=35$(pair ${BIOME})"
             SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(pair ${BIOME}-sunset)"
@@ -159,8 +160,14 @@ jobs:
             SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@abs=1,back=10,dy=4,yaw=60,pitch=8;wait=30$(pair nether-crimson)"
             SHOTS="${SHOTS};goto=biome:minecraft:${NETHER}@abs=1,back=12,dy=6,yaw=120,pitch=12;wait=30$(pair nether-${NETHER})"
             if [ "${END:-0}" = "1" ]; then
-              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 70 96 70 135 16;wait=30$(pair end-pillars)"
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 40 100 40 135 20;wait=60$(pair end-pillars)"
               SHOTS="${SHOTS};cmd=/tp @s 30 66 -30 300 -18;wait=8$(pair end-sky)"
+            fi
+            if [ -n "${F3_SHOT}" ]; then
+              # F3 last, back at spawn in creative with the HUD at golden hour and at noon.
+              SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 200 0;wait=20;cmd=/gamemode creative;key=F1"
+              SHOTS="${SHOTS};cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 92 4;cmd=/time set 11900;wait=20${F3_SHOT}"
+              SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 200 8;wait=15$(echo "${F3_SHOT}" | sed "s/-f3-/-f3-noon-/g");key=F1"
             fi
             SHOTS="${SHOTS};js=JSON.stringify({wfx: (function(x){ return x && {ran: x.ranFrame, tried: x.triedFrame, world: x.worldFrame, cam: x.camFrame, sun: x.sunFrame, failed: x.failed, layouts: [...x.layouts.keys()]}; })((w.__mcWebGPU || {}).wfx)})"
           fi
