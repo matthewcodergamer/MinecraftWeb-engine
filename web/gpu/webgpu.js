@@ -2154,7 +2154,7 @@ fn sunGlow(mu: f32, sunUp: f32, setF: f32, rain: f32, tint: vec3<f32>) -> vec3<f
   let m = max(mu, 0.0);
   let vis = (1.0 - rain) * smoothstep(-0.10, 0.02, sunUp);
   var g = toLin(tint * 0.95) * vis
-    * (pow(m, 120.0) * 0.15 + pow(m, 25.0) * (0.05 + 0.18 * setF) + pow(m, 5.0) * (0.03 + 0.12 * setF));
+    * (pow(m, 120.0) * 0.06 + pow(m, 25.0) * (0.03 + 0.10 * setF) + pow(m, 5.0) * (0.03 + 0.12 * setF));
   let mm = max(-mu, 0.0);
   g += vec3<f32>(0.55, 0.65, 0.85) * (pow(mm, 400.0) * 0.30 + pow(mm, 30.0) * 0.03)
     * sstep(-0.02, -0.15, sunUp) * (1.0 - rain);
@@ -2163,8 +2163,8 @@ fn sunGlow(mu: f32, sunUp: f32, setF: f32, rain: f32, tint: vec3<f32>) -> vec3<f
 
 // Cloud cells: vanilla-sized (12 blocks), grouped in clumps.
 fn cloudCell(c: vec2<f32>) -> bool {
-  let n = noise3(vec3<f32>(c * 0.23, 3.7)) * 0.72 + hash13(vec3<f32>(c, 11.0)) * 0.28;
-  return n > 0.57;
+  let n = noise3(vec3<f32>(c * 0.11, 3.7)) * 0.90 + hash13(vec3<f32>(c, 11.0)) * 0.10;
+  return n > 0.62;
 }
 // 1 inside the union of occupied cells, falling off over a third of a cell outside it, so outer
 // corners come out rounded like soft blocks.
@@ -2176,7 +2176,7 @@ fn cloudField(q: vec2<f32>) -> f32 {
       let c = c0 + vec2<f32>(f32(i), f32(j));
       if (cloudCell(c)) {
         let e = max(abs(q - (c + vec2<f32>(0.5))) - vec2<f32>(0.5), vec2<f32>(0.0));
-        f = max(f, 1.0 - smoothstep(0.0, 0.34, length(e)));
+        f = max(f, 1.0 - smoothstep(0.0, 0.48, length(e)));
       }
     }
   }
@@ -2194,8 +2194,8 @@ fn skyClouds(d: vec3<f32>, t: f32, rain: f32) -> vec4<f32> {
   let lo = mix(0.30, 0.18, rain);
   let fb = cloudField(qb);
   let ft = cloudField(qt);
-  let ab = smoothstep(lo, lo + 0.45, fb);
-  let at = smoothstep(lo, lo + 0.45, ft);
+  let ab = smoothstep(lo, lo + 0.55, fb);
+  let at = smoothstep(lo, lo + 0.55, ft);
   let a = max(ab, at) * smoothstep(0.02, 0.20, d.y);
   return vec4<f32>(ab, at * (1.0 - ab), fb, a);
 }
@@ -2381,11 +2381,11 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       let k = skyMix(wdir.y, mu, setF, rain, haveSun);
       // Keep what is clearly brighter than the gradient: the square sun, the moon, stars.
       let celestial = smoothstep(0.10, 0.30, luma(base) - luma(toSrgb(grad)));
-      col = mix(mix(baseLin, grad, k), baseLin, celestial * 0.85);
+      col = mix(mix(baseLin, grad, k), baseLin, celestial);
       var cloudA = 0.0;
       if (u.misc.x > 0.5) {
         let cl = skyClouds(wdir, time, rain);
-        cloudA = cl.a;
+        cloudA = cl.a * (1.0 - select(0.0, smoothstep(0.975, 0.995, mu), haveSun));
         if (cloudA > 0.001) {
           let dh2 = normalize(vec2<f32>(wdir.x, wdir.z) + vec2<f32>(1e-5, 0.0));
           let lh2 = normalize(vec2<f32>(lw.x, lw.z) + vec2<f32>(1e-5, 0.0));
@@ -2393,7 +2393,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
           let dayL = smoothstep(-0.12, 0.10, sunUp);
           // Lit faces: white by day, pink-peach at sunset. Undersides: grey-blue, lavender at sunset.
           let litDay = mix(vec3<f32>(1.0), mix(vec3<f32>(1.0, 0.88, 0.90), vec3<f32>(1.0, 0.84, 0.70), toward2 * toward2), setF);
-          let shDay = mix(vec3<f32>(0.78, 0.81, 0.89), vec3<f32>(0.76, 0.66, 0.80), setF);
+          let shDay = mix(vec3<f32>(0.72, 0.76, 0.86), vec3<f32>(0.70, 0.60, 0.76), setF);
           let litC = mix(vec3<f32>(0.17, 0.18, 0.25), litDay, dayL);
           let shC = mix(vec3<f32>(0.09, 0.10, 0.15), shDay, dayL);
           // Bottoms are shaded (lighter near thin edges); sides facing away from the sun are lit.
@@ -2404,7 +2404,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
           cc = mix(toSrgb(grad), cc, smoothstep(0.03, 0.45, wdir.y) * 0.55 + 0.45);
           var cLin = toLin(cc);
           if (haveSun) { cLin += toLin(tint) * pow(max(mu, 0.0), 8.0) * 0.55 * dayL; }
-          col = mix(col, cLin, cloudA * 0.94);
+          col = mix(col, cLin, cloudA * 0.86);
         }
       }
       if (haveSun) { col += sunGlow(mu, sunUp, setF, rain, tint) * (1.0 - 0.6 * cloudA); }
