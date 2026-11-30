@@ -2126,7 +2126,7 @@ fn overworldSky(d: vec3<f32>, lw: vec3<f32>, rain: f32) -> vec3<f32> {
   let twHor = mix(vec3<f32>(0.42, 0.36, 0.62), vec3<f32>(0.92, 0.56, 0.48), toward * toward);
   var twc = mix(twHor, vec3<f32>(0.30, 0.28, 0.54), smoothstep(0.02, 0.25, h));
   twc = mix(twc, vec3<f32>(0.11, 0.13, 0.32), smoothstep(0.22, 0.9, h));
-  let night = mix(vec3<f32>(0.07, 0.09, 0.19), vec3<f32>(0.02, 0.03, 0.075), smoothstep(0.0, 0.7, h));
+  let night = mix(vec3<f32>(0.09, 0.12, 0.24), vec3<f32>(0.03, 0.045, 0.11), smoothstep(0.0, 0.7, h));
   var c = mix(night, day, dayF);
   c = mix(c, twc, twF * (1.0 - nightF));
   c = mix(c, setc, setF * dayF);
@@ -2325,8 +2325,10 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       let mu = dot(wdir, lw);
       var k = mix(0.55, 0.92, setF) * (1.0 - 0.5 * rain) * select(0.35, 1.0, haveSun);
       k = max(k, smoothstep(0.06, -0.12, wdir.y) * 0.9);
-      // Keep the vanilla square sun, moon and stars on top of the new gradient.
-      let celestial = smoothstep(0.62, 0.92, luma(base));
+      // Around the sun keep vanilla's own glow, fading smoothly into the new gradient.
+      k *= 1.0 - 0.85 * select(0.0, smoothstep(0.93, 0.995, mu), haveSun);
+      // Keep what is clearly brighter than the gradient: the square sun, the moon, stars.
+      let celestial = smoothstep(0.10, 0.30, luma(base) - luma(toSrgb(grad)));
       col = mix(mix(baseLin, grad, k), baseLin, celestial * 0.85);
       var cloudA = 0.0;
       if (u.misc.x > 0.5) {

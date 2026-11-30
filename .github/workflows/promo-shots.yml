@@ -143,7 +143,7 @@ jobs:
             SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/give @s minecraft:diamond_sword;cmd=/give @s minecraft:diamond_pickaxe"
             SHOTS="${SHOTS};cmd=/give @s minecraft:torch 64;cmd=/give @s minecraft:cherry_log 64;cmd=/give @s minecraft:lantern 16;cmd=/give @s minecraft:golden_apple 8"
             SHOTS="${SHOTS};cmd=/time set 5000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15$(pair hud-day)"
-            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour);key=F3;wait=4$(pair hud-f3-golden-hour);key=F3"
+            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour)"
             SHOTS="${SHOTS};key=F1;cmd=/gamemode spectator"
             SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=46,dy=24,yaw=40,fy=3;wait=35$(pair village)"
             SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ ~-50 ~;wait=4$(pair village-sunset)"
@@ -163,6 +163,10 @@ jobs:
               SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 40 100 40 135 20;wait=60$(pair end-pillars)"
               SHOTS="${SHOTS};cmd=/tp @s 30 66 -30 300 -18;wait=8$(pair end-sky)"
             fi
+            # F3 last: the debug screen's memory line can still trip a formatter bug in this build,
+            # which stops the client; nothing after it would be usable.
+            SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 140 0;cmd=/gamemode creative;key=F1;cmd=/time set 6000"
+            SHOTS="${SHOTS};cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15;key=F3;wait=4$(pair hud-f3)"
             if [ -n "${F3_SHOT}" ]; then
               # F3 last, back at spawn in creative with the HUD at golden hour and at noon.
               SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 200 0;wait=20;cmd=/gamemode creative;key=F1"
