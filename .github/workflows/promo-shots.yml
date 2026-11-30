@@ -13,6 +13,10 @@ on:
       run_id:
         description: Run id of a passing "Verify real Minecraft client in browser" run (the wasm build)
         required: true
+      f3:
+        description: "Include F3 debug screenshots (1 only for builds with the F3 fix)"
+        required: false
+        default: "0"
       seeds:
         description: Space-separated world seeds
         required: false
@@ -72,23 +76,27 @@ jobs:
           MW_PERF_DIAG: "1"
           SEED: ${{ matrix.seed }}
           SHADERS: ${{ matrix.shaders }}
+          F3: ${{ github.event.inputs.f3 }}
         run: |
           set -euo pipefail
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
           trap "kill $!" EXIT
           for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
           TAG="s${SEED}-$([ "$SHADERS" = 1 ] && echo shaders || echo vanilla)"
+          # F3 crashed builds before 942e129 (Formatter overrun on maxMemory); only shoot it when asked.
+          F3_SHOT=""
+          if [ "${F3:-0}" = "1" ]; then F3_SHOT="key=F3;wait=2;shot=${TAG}-f3-debug;key=F3;"; fi
           BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=fancy&shaders=${SHADERS}"
           TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
             CREATE_READY="wait=(function(w){ var b = String(((w || {}).__mc || {})['boot-state'] || ''); if (b.indexOf('CreateWorldScreen') < 0) { window.__mcCreateAt = 0; return false; } if (!window.__mcCreateAt) window.__mcCreateAt = performance.now(); return performance.now() - window.__mcCreateAt > 2500; })(document.getElementById('mc-brain').contentWindow)"
             ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title.png;click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
-            SHOTS="wait=12;shot=${TAG}-new-world-hud;key=F3;wait=2;shot=${TAG}-f3-debug;key=F3;key=Escape;wait=2;shot=${TAG}-pause-menu;key=Escape"
+            SHOTS="wait=12;shot=${TAG}-new-world-hud;${F3_SHOT}key=Escape;wait=2;shot=${TAG}-pause-menu;key=Escape"
           else
             URL="${BASE}&seed=${SEED}&name=Promo${SEED}&type=normal&mode=creative&commands=1"
             ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
-            SHOTS="wait=10;shot=${TAG}-spawn-hud;key=F3;wait=2;shot=${TAG}-f3-debug;key=F3"
+            SHOTS="wait=10;shot=${TAG}-spawn-hud;${F3_SHOT%;}"
             SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/weather clear;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
             SHOTS="${SHOTS};cmd=/time set 1500;wait=4;shot=${TAG}-morning-a"
             SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 120 12;wait=4;shot=${TAG}-morning-b"
