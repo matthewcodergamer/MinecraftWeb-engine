@@ -121,7 +121,7 @@ public final class JdkExt {
     // java.lang.Runtime
     public static long runtimeMaxMemory(Runtime runtime) {
         double limit = jsHeapLimit();
-        return limit > 0 ? (long) limit : Long.MAX_VALUE;
+        return limit > 0 ? (long) limit : 4294967296L;
     }
 
     @JSBody(script = "return (performance && performance.memory) ? performance.memory.jsHeapSizeLimit : -1;")
@@ -440,10 +440,6 @@ public final class JdkExt {
     // thread. Report the browser's real JS heap instead (the Java heap lives there under
     // Wasm GC), which also makes the F3 memory line meaningful.
 
-    @JSBody(script = "try { var m = performance.memory; return m && m.jsHeapSizeLimit ? m.jsHeapSizeLimit : 4294967296; }"
-            + " catch (e) { return 4294967296; }")
-    private static native double jsHeapLimit();
-
     @JSBody(script = "try { var m = performance.memory; return m && m.totalJSHeapSize ? m.totalJSHeapSize : 0; }"
             + " catch (e) { return 0; }")
     private static native double jsHeapTotal();
@@ -452,18 +448,14 @@ public final class JdkExt {
             + " catch (e) { return 0; }")
     private static native double jsHeapUsed();
 
-    public static long runtimeMaxMemory(Runtime runtime) {
-        return (long) jsHeapLimit();
-    }
-
     public static long runtimeTotalMemory(Runtime runtime) {
         double total = jsHeapTotal();
-        return total > 0 ? (long) total : (long) jsHeapLimit() / 2;
+        return total > 0 ? (long) total : runtimeMaxMemory(runtime) / 2;
     }
 
     public static long runtimeFreeMemory(Runtime runtime) {
         double total = jsHeapTotal();
         double used = jsHeapUsed();
-        return total > 0 ? (long) Math.max(0, total - used) : (long) jsHeapLimit() / 4;
+        return total > 0 ? (long) Math.max(0, total - used) : runtimeMaxMemory(runtime) / 4;
     }
 }
