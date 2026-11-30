@@ -79,6 +79,7 @@ jobs:
           F3: ${{ github.event.inputs.f3 }}
         run: |
           set -euo pipefail
+          mkdir -p build/shots
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
           trap "kill $!" EXIT
           for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done

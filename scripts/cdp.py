@@ -1477,13 +1477,35 @@ def main():
                 time.sleep(0.06)
                 ws.call("Input.dispatchKeyEvent", dict(base, type="keyUp"), pump=pump, timeout_sec=20)
 
+            # The game maps KeyboardEvent.code to scancodes (sdl.js) and takes typed text from
+            # KeyboardEvent.key, so every character needs its real US-layout code: with an empty
+            # code, "/" never opened chat and the command letters fired keybinds instead (E opened
+            # the inventory, P the friends list).
+            punct = {" ": ("Space", 32, False), "/": ("Slash", 191, False), "?": ("Slash", 191, True),
+                     "~": ("Backquote", 192, True), "`": ("Backquote", 192, False),
+                     "@": ("Digit2", 50, True), "-": ("Minus", 189, False), "_": ("Minus", 189, True),
+                     "=": ("Equal", 187, False), "+": ("Equal", 187, True), ".": ("Period", 190, False),
+                     ",": ("Comma", 188, False), ";": ("Semicolon", 186, False), ":": ("Semicolon", 186, True),
+                     "'": ("Quote", 222, False), '"': ("Quote", 222, True), "[": ("BracketLeft", 219, False),
+                     "]": ("BracketRight", 221, False), "{": ("BracketLeft", 219, True),
+                     "}": ("BracketRight", 221, True), "!": ("Digit1", 49, True), "#": ("Digit3", 51, True)}
+
             def type_char(ch):
-                code = ("Key" + ch.upper()) if ch.isalpha() else ("Digit" + ch if ch.isdigit() else "")
-                vk = ord(ch.upper()) if ch.isalnum() else (191 if ch == "/" else 32 if ch == " " else 0)
-                base = {"key": ch, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+                if "a" <= ch <= "z" or "A" <= ch <= "Z":
+                    code, vk, shift = "Key" + ch.upper(), ord(ch.upper()), ch.isupper()
+                elif "0" <= ch <= "9":
+                    code, vk, shift = "Digit" + ch, ord(ch), False
+                elif ch in punct:
+                    code, vk, shift = punct[ch]
+                else:
+                    ws.call("Input.insertText", {"text": ch}, pump=pump, timeout_sec=20)
+                    time.sleep(0.015)
+                    return
+                base = {"key": ch, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
+                        "modifiers": 8 if shift else 0}
                 ws.call("Input.dispatchKeyEvent", dict(base, type="keyDown", text=ch), pump=pump, timeout_sec=20)
                 ws.call("Input.dispatchKeyEvent", dict(base, type="keyUp"), pump=pump, timeout_sec=20)
-                time.sleep(0.015)
+                time.sleep(0.02)
 
             def run_command(text):
                 text = text.strip()
