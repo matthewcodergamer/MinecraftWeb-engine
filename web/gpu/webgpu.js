@@ -817,6 +817,11 @@
     G.stats.bufferWrites++;
     G.stats.bufferWriteBytes += size;
     const b = G.obj[dst];
+    if ((b.usage & B_UNIFORM) && b.usage > 0 && size <= 65536) {
+      // CPU copy of uniform data: the world shader reads the camera, sun and fog from it.
+      if (!b.shadow) b.shadow = H().calloc(Math.max(4, b.size));
+      if (!(srcAddr >= b.shadow && srcAddr < b.shadow + b.size)) H().u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + size);
+    }
     if (G.passState) {
       if (ORDER.split && (b.usage & (B_VERTEX | B_INDEX | B_INDIRECT))) {
         // Geometry written while a pass is open: an immediate queue write would
@@ -1123,6 +1128,10 @@
   G.clearDepth = function (texId, depth) {
     const t = G.obj[texId];
     endPass();
+    if (G.shaders && WFX.worldFrame === G.frame && WFX.camFrame === G.frame && WFX.triedFrame !== G.frame) {
+      const dv = G.obj[WFX.depthView];
+      if (dv && dv.texId === texId) wfxRun();
+    }
     const att = { view: clearView(t, 0), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: depth };
     if (hasStencil(t.format)) Object.assign(att, { stencilLoadOp: 'clear', stencilStoreOp: 'store', stencilClearValue: 0 });
     encoder().beginRenderPass({ colorAttachments: [], depthStencilAttachment: att }).end();
@@ -1262,6 +1271,9 @@
     } catch (e) {
       p.error = String(e && e.message || e);
       console.warn('pipeline ' + desc.name + ' unavailable: ' + p.error);
+    }
+    if (!p.error) {
+      try { wfxLearn(p); } catch (e) { p.wfxKind = 0; }
     }
     G.stats.shaderMs += performance.now() - shaderStart;
     G.stats.pipelines++;
@@ -1784,6 +1796,7 @@
   G.draw = function (vertexCount, instanceCount, firstVertex, firstInstance) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass++; return; }
+    if (G.shaders && s.pipeline && s.pipeline.wfxKind) wfxNote(s);
     s.drawIndexed = false;
     if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
     if (BV.on) bindVertexBuffers(s, 0);
@@ -1814,6 +1827,7 @@
   G.drawIndexed = function (indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass++; return; }
+    if (G.shaders && s.pipeline && s.pipeline.wfxKind) wfxNote(s);
     s.drawIndexed = true;
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
     if (CHECK.on) {
@@ -1828,6 +1842,7 @@
   G.multiDrawIndexed = function (addr, drawCount) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
+    if (G.shaders && s.pipeline && s.pipeline.wfxKind) wfxNote(s);
     s.drawIndexed = true;
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
     const dv = H().dv;
@@ -1851,6 +1866,7 @@
   G.drawIndexedIndirect = function (bufId, offset, drawCount) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
+    if (G.shaders && s.pipeline && s.pipeline.wfxKind) wfxNote(s);
     s.drawIndexed = true;
     if (BV.on) bindVertexBuffers(s, 0);
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
@@ -1873,6 +1889,7 @@
   G.drawIndirect = function (bufId, offset, drawCount) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
+    if (G.shaders && s.pipeline && s.pipeline.wfxKind) wfxNote(s);
     s.drawIndexed = false;
     if (BV.on) bindVertexBuffers(s, 0);
     if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
@@ -1982,6 +1999,571 @@
   };
 
   let blitPipeline = null, blitSampler = null;
+  // ------------------------------------------------------------------ world shader (browser shaders)
+  // With shaders on, the level image is reworked right before the hand and the GUI
+  // are drawn: Java clears the main depth buffer at that point, which is where the
+  // pass runs. Screen-space sun lighting and shadows, ambient occlusion, god rays,
+  // a sky and sunset model, the End sky, haze, bloom and a filmic curve; see
+  // WORLD_WGSL (original code). Camera, sun and fog values are read from the uniform
+  // blocks Minecraft already uploads (member offsets come from the translated
+  // WGSL), so the Java side is unchanged. Menus keep the lighter POST_WGSL grade.
+  const WORLD_WGSL = `
+// World shader for the browser build: applied to the level image (color + depth) right
+// before the hand and GUI are drawn. Original code: screen-space sun lighting and
+// shadows, ambient occlusion, god rays, sky and sunset model, End sky, haze, bloom and
+// a filmic tone curve. Texture rows run bottom-up (row 0 = bottom of the image).
+struct U {
+  invProj: mat4x4<f32>,
+  proj: mat4x4<f32>,
+  invView: mat4x4<f32>,
+  sun: vec4<f32>,     // xyz: direction to the sun (view space), w: 1 if known
+  fog: vec4<f32>,     // vanilla fog color (sRGB)
+  params: vec4<f32>,  // x: dimension (0 overworld, 1 nether, 2 end, 3 underwater), y: rain, z: render distance, w: seconds
+  screen: vec4<f32>,  // x, y: size, z: camera world Y (or -1e9), w: quality (0 low, 1 high)
+  tune: vec4<f32>,    // x: shadow depth, y: sun strength, z: god rays, w: ambient occlusion
+};
+@group(0) @binding(0) var colorTex: texture_2d<f32>;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var linSamp: sampler;
+@group(0) @binding(3) var<uniform> u: U;
+
+struct VO { @builtin(position) pos: vec4<f32> };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
+  let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+  var o: VO;
+  o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+  return o;
+}
+
+fn toLin(c: vec3<f32>) -> vec3<f32> { return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2)); }
+fn toSrgb(c: vec3<f32>) -> vec3<f32> { return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)); }
+fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn dims() -> vec2<f32> { return u.screen.xy; }
+
+fn depthAt(px: vec2<i32>) -> f32 {
+  let d = vec2<i32>(textureDimensions(depthTex));
+  return textureLoad(depthTex, clamp(px, vec2<i32>(0), d - vec2<i32>(1)), 0);
+}
+fn viewPos(uv: vec2<f32>, d: f32) -> vec3<f32> {
+  let v = u.invProj * vec4<f32>(uv * 2.0 - 1.0, d, 1.0);
+  return v.xyz / v.w;
+}
+fn viewPosAt(px: vec2<i32>) -> vec3<f32> {
+  return viewPos((vec2<f32>(px) + 0.5) / dims(), depthAt(px));
+}
+// view-space point -> (uv, depth, w)
+fn project(p: vec3<f32>) -> vec4<f32> {
+  let c = u.proj * vec4<f32>(p, 1.0);
+  let n = c.xyz / c.w;
+  return vec4<f32>(n.xy * 0.5 + 0.5, n.z, c.w);
+}
+fn ign(px: vec2<f32>) -> f32 {
+  return fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
+}
+fn hash13(p3i: vec3<f32>) -> f32 {
+  var p3 = fract(p3i * 0.1031);
+  p3 += dot(p3, p3.zyx + 31.32);
+  return fract((p3.x + p3.y) * p3.z);
+}
+fn noise3(p: vec3<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let w = f * f * (3.0 - 2.0 * f);
+  let a = mix(mix(hash13(i), hash13(i + vec3<f32>(1.0, 0.0, 0.0)), w.x),
+              mix(hash13(i + vec3<f32>(0.0, 1.0, 0.0)), hash13(i + vec3<f32>(1.0, 1.0, 0.0)), w.x), w.y);
+  let b = mix(mix(hash13(i + vec3<f32>(0.0, 0.0, 1.0)), hash13(i + vec3<f32>(1.0, 0.0, 1.0)), w.x),
+              mix(hash13(i + vec3<f32>(0.0, 1.0, 1.0)), hash13(i + vec3<f32>(1.0, 1.0, 1.0)), w.x), w.y);
+  return mix(a, b, w.z);
+}
+fn fbm(p0: vec3<f32>) -> f32 {
+  var p = p0;
+  var s = 0.0;
+  var a = 0.5;
+  for (var k = 0; k < 4; k = k + 1) {
+    s += noise3(p) * a;
+    p = p * 2.03 + vec3<f32>(1.7, 9.2, 3.1);
+    a *= 0.5;
+  }
+  return s;
+}
+
+// Sun light color by elevation (linear).
+fn sunColor(sunUp: f32) -> vec3<f32> {
+  let low = vec3<f32>(1.0, 0.36, 0.10);
+  let high = vec3<f32>(1.0, 0.88, 0.72);
+  return mix(low, high, smoothstep(0.02, 0.5, sunUp));
+}
+
+// Overworld sky model (linear) for a world direction.
+fn overworldSky(d: vec3<f32>, lw: vec3<f32>, rain: f32) -> vec3<f32> {
+  let h = clamp(d.y, -0.2, 1.0);
+  let sunUp = lw.y;
+  let dayF = smoothstep(-0.06, 0.22, sunUp);
+  let setF = 1.0 - smoothstep(0.0, 0.34, abs(sunUp + 0.02));
+  let nightF = 1.0 - smoothstep(-0.28, -0.04, sunUp);
+  let dh = normalize(vec2<f32>(d.x, d.z) + vec2<f32>(1e-5, 0.0));
+  let lh = normalize(vec2<f32>(lw.x, lw.z) + vec2<f32>(1e-5, 0.0));
+  let toward = 0.5 + 0.5 * dot(dh, lh);
+  let up = smoothstep(0.0, 1.0, max(h, 0.0));
+  let day = mix(vec3<f32>(0.72, 0.84, 0.98), vec3<f32>(0.24, 0.45, 0.88), pow(up, 0.55));
+  let setHor = mix(vec3<f32>(0.98, 0.56, 0.66), vec3<f32>(1.0, 0.52, 0.22), toward * toward);
+  var setc = mix(setHor, vec3<f32>(0.74, 0.54, 0.84), smoothstep(0.02, 0.30, h));
+  setc = mix(setc, vec3<f32>(0.30, 0.32, 0.64), smoothstep(0.28, 0.9, h));
+  let night = mix(vec3<f32>(0.07, 0.09, 0.18), vec3<f32>(0.016, 0.022, 0.055), smoothstep(0.0, 0.7, h));
+  var c = mix(night, day, dayF);
+  c = mix(c, setc, setF * (1.0 - 0.5 * nightF));
+  c = mix(c, vec3<f32>(luma(c)) * vec3<f32>(0.93, 0.96, 1.0), rain * 0.8);
+  return toLin(c);
+}
+
+// End sky: violet gradient, nebula, vertical light beams, square stars (linear).
+fn endSky(d: vec3<f32>, t: f32) -> vec3<f32> {
+  let h = d.y;
+  var c = mix(vec3<f32>(0.115, 0.040, 0.165), vec3<f32>(0.020, 0.006, 0.042), smoothstep(-0.15, 0.85, h));
+  let n = fbm(d * 2.6 + vec3<f32>(0.0, t * 0.012, 0.0));
+  c += vec3<f32>(0.20, 0.06, 0.26) * smoothstep(0.42, 0.86, n) * (1.0 - smoothstep(0.1, 0.95, h));
+  let az = atan2(d.z, d.x);
+  var b = pow(0.5 + 0.5 * sin(az * 7.0 + 1.3), 26.0);
+  b += pow(0.5 + 0.5 * sin(az * 11.0 + 4.1 + t * 0.03), 44.0) * 0.8;
+  b += pow(0.5 + 0.5 * sin(az * 19.0 + 2.2 - t * 0.02), 70.0) * 0.6;
+  let beamFade = smoothstep(-0.08, 0.22, h) * (1.0 - smoothstep(0.30, 0.96, h));
+  c += vec3<f32>(0.42, 0.20, 0.55) * b * beamFade * (0.55 + 0.45 * noise3(vec3<f32>(az * 3.0, h * 4.0, t * 0.1)));
+  let cell = floor(d * 160.0);
+  let s = hash13(cell);
+  let star = step(0.9965, s) * (0.55 + 0.45 * sin(t * 1.7 + s * 91.0));
+  c += vec3<f32>(0.80, 0.74, 1.0) * star * smoothstep(-0.05, 0.25, h);
+  return c;
+}
+
+fn normalAt(px: vec2<i32>, pc: vec3<f32>, viewDir: vec3<f32>) -> vec3<f32> {
+  let pr = viewPosAt(px + vec2<i32>(1, 0));
+  let pl = viewPosAt(px - vec2<i32>(1, 0));
+  let pu = viewPosAt(px + vec2<i32>(0, 1));
+  let pd = viewPosAt(px - vec2<i32>(0, 1));
+  let dx = select(pr - pc, pc - pl, abs(pl.z - pc.z) < abs(pr.z - pc.z));
+  let dy = select(pu - pc, pc - pd, abs(pd.z - pc.z) < abs(pu.z - pc.z));
+  var n = normalize(cross(dx, dy));
+  if (dot(n, viewDir) > 0.0) { n = -n; }
+  return n;
+}
+
+fn ambientOcclusion(px: vec2<i32>, p: vec3<f32>, n: vec3<f32>, jitter: f32) -> f32 {
+  var kernel = array<vec3<f32>, 8>(
+    vec3<f32>(0.53, 0.10, 0.35), vec3<f32>(-0.42, 0.33, 0.25), vec3<f32>(0.17, -0.51, 0.45),
+    vec3<f32>(-0.12, -0.25, 0.62), vec3<f32>(0.35, 0.42, 0.15), vec3<f32>(-0.55, -0.08, 0.12),
+    vec3<f32>(0.08, 0.62, 0.30), vec3<f32>(-0.30, -0.52, 0.20));
+  let refv = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+  let t0 = normalize(cross(n, refv));
+  let b0 = cross(n, t0);
+  let a = jitter * 6.2831853;
+  let t = t0 * cos(a) + b0 * sin(a);
+  let b = cross(n, t);
+  let radius = 0.75;
+  var occ = 0.0;
+  for (var k = 0; k < 8; k = k + 1) {
+    let kv = kernel[k];
+    let q = p + (t * kv.x + b * kv.y + n * kv.z) * radius;
+    let s = project(q);
+    if (s.w <= 0.0) { continue; }
+    let sp = vec2<i32>(s.xy * dims());
+    let sd = depthAt(sp);
+    if (sd >= 1.0) { continue; }
+    let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
+    let range = smoothstep(0.0, 1.0, radius / max(abs(p.z - sz), 1e-3));
+    occ += select(0.0, 1.0, sz > q.z + 0.03) * range;
+  }
+  return 1.0 - occ / 8.0;
+}
+
+// Screen-space sun shadow: march toward the light through the depth buffer.
+fn sunShadow(p: vec3<f32>, l: vec3<f32>, n: vec3<f32>, jitter: f32, steps: i32) -> f32 {
+  var t = 0.05 + jitter * 0.10;
+  let start = p + n * (0.03 + 0.002 * abs(p.z));
+  for (var k = 0; k < steps; k = k + 1) {
+    let q = start + l * t;
+    let s = project(q);
+    if (s.w <= 0.0 || s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0) { break; }
+    let sp = vec2<i32>(s.xy * dims());
+    let sd = depthAt(sp);
+    if (sd < 1.0) {
+      let sz = viewPos((vec2<f32>(sp) + 0.5) / dims(), sd).z;
+      let diff = sz - q.z;
+      let thick = 0.45 + 0.012 * abs(q.z) + t * 0.12;
+      if (diff > 0.025 && diff < thick) { return 0.0; }
+    }
+    t = t * 1.22 + 0.05;
+  }
+  return 1.0;
+}
+
+fn godRays(uv: vec2<f32>, sunUV: vec2<f32>, jitter: f32, count: i32) -> vec3<f32> {
+  let delta = (sunUV - uv) * (0.92 / f32(count));
+  var q = uv + delta * jitter;
+  var acc = vec3<f32>(0.0);
+  var decay = 1.0;
+  for (var k = 0; k < count; k = k + 1) {
+    q += delta;
+    if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) { break; }
+    let sp = vec2<i32>(q * dims());
+    if (depthAt(sp) >= 1.0) {
+      acc += toLin(textureLoad(colorTex, sp, 0).rgb) * decay;
+    }
+    decay *= 0.965;
+  }
+  return acc / f32(count);
+}
+
+fn bright(c: vec3<f32>) -> vec3<f32> {
+  return c * smoothstep(0.45, 1.0, max(c.r, max(c.g, c.b)));
+}
+
+fn aces(x: vec3<f32>) -> vec3<f32> {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment fn fs(i: VO) -> @location(0) vec4<f32> {
+  let px = vec2<i32>(i.pos.xy);
+  let uv = (vec2<f32>(px) + 0.5) / dims();
+  let base = textureLoad(colorTex, px, 0).rgb;
+  let baseLin = toLin(base);
+  let d = depthAt(px);
+  let sky = d >= 1.0;
+  let dim = i32(u.params.x + 0.5);
+  let rain = u.params.y;
+  let time = u.params.w;
+  let hq = u.screen.w > 0.5;
+  let jitter = ign(i.pos.xy + vec2<f32>(fract(time * 7.0) * 37.0, 0.0));
+
+  let p = viewPos(uv, select(d, 0.99999, sky));
+  let viewDir = normalize(p);
+  let wdir = normalize((u.invView * vec4<f32>(viewDir, 0.0)).xyz);
+  let haveSun = u.sun.w > 0.5 && dim == 0;
+  let l = normalize(u.sun.xyz + vec3<f32>(0.0, 1e-6, 0.0));
+  let lw = normalize((u.invView * vec4<f32>(l, 0.0)).xyz);
+  let sunUp = select(0.6, lw.y, haveSun);
+  let dayAmt = smoothstep(-0.03, 0.10, sunUp);
+  let setF = 1.0 - smoothstep(0.0, 0.34, abs(sunUp + 0.02));
+  let sunLin = sunColor(sunUp);
+  let fogLin = toLin(u.fog.rgb);
+  let rd = max(u.params.z, 32.0);
+
+  var col = baseLin;
+
+  if (sky) {
+    if (dim == 2) {
+      col = endSky(wdir, time) + baseLin * 0.25;
+    } else if (dim == 0) {
+      let grad = overworldSky(wdir, lw, rain);
+      let k = mix(0.45, 0.80, setF) * (1.0 - 0.5 * rain) * select(0.3, 1.0, haveSun);
+      col = mix(baseLin, grad, k) + baseLin * k * smoothstep(0.70, 0.95, luma(base));
+      if (haveSun) {
+        let mu = max(dot(wdir, lw), 0.0);
+        let vis = (1.0 - rain) * smoothstep(-0.12, 0.02, sunUp);
+        col += sunLin * (pow(mu, 9.0) * (0.10 + 0.35 * setF) + pow(mu, 380.0) * 1.6) * vis;
+      }
+    }
+  } else {
+    let n = normalAt(px, p, viewDir);
+    let dist = length(p);
+    var cloud = false;
+    if (dim == 0) {
+      let wpos = (u.invView * vec4<f32>(p, 0.0)).xyz;
+      let worldY = select(wpos.y + 64.0, wpos.y + u.screen.z, u.screen.z > -1e8);
+      cloud = worldY > 175.0 && dist > 24.0;
+    }
+    if (cloud) {
+      let tint = mix(vec3<f32>(1.0), vec3<f32>(1.25, 0.72, 0.86), setF * (1.0 - rain));
+      col = baseLin * tint;
+      if (haveSun) { col += sunLin * pow(max(dot(viewDir, l), 0.0), 6.0) * 0.25 * dayAmt * (1.0 - rain); }
+    } else {
+      var ao = 1.0;
+      if (dist < rd * 0.75) {
+        ao = mix(1.0, ambientOcclusion(px, p, n, jitter), u.tune.w * (1.0 - smoothstep(rd * 0.35, rd * 0.75, dist)));
+      }
+      if (haveSun || dim == 0) {
+        var lsel = l;
+        var lightCol = sunLin;
+        var amt = dayAmt;
+        if (sunUp < -0.03) {
+          lsel = -l;
+          lightCol = vec3<f32>(0.42, 0.52, 0.85);
+          amt = smoothstep(0.0, 0.2, -sunUp) * 0.35;
+        }
+        amt *= (1.0 - 0.75 * rain) * select(0.0, 1.0, haveSun);
+        let ndl = clamp(dot(n, lsel) * 1.4, 0.0, 1.0);
+        var sh = 1.0;
+        if (ndl > 0.0 && amt > 0.01 && dist < rd * 0.9) {
+          sh = sunShadow(p, lsel, n, jitter, select(14, 24, hq));
+        }
+        let direct = ndl * sh;
+        let outdoor = smoothstep(0.012, 0.10, luma(baseLin));
+        let shade = mix(vec3<f32>(0.70, 0.78, 1.0) * u.tune.x, lightCol * u.tune.y, direct);
+        col = mix(baseLin, baseLin * shade, amt * outdoor);
+      }
+      col *= ao;
+    }
+    // Aerial perspective: distant terrain fades into the sky, warm toward the sun.
+    var haze = (1.0 - exp(-dist / (rd * 1.35))) * 0.62;
+    var hazeCol = fogLin;
+    if (dim == 0) {
+      let sky2 = overworldSky(normalize(vec3<f32>(wdir.x, max(wdir.y, 0.02), wdir.z)), lw, rain);
+      hazeCol = mix(fogLin, sky2, 0.6);
+      if (haveSun) { hazeCol += sunLin * pow(max(dot(viewDir, l), 0.0), 5.0) * (0.15 + 0.5 * setF) * dayAmt; }
+    } else if (dim == 2) {
+      hazeCol = endSky(normalize(vec3<f32>(wdir.x, 0.05, wdir.z)), time) * 1.4;
+      haze *= 0.8;
+    } else if (dim == 1) {
+      haze *= 1.15;
+    }
+    if (!cloud) { col = mix(col, hazeCol, clamp(haze, 0.0, 0.85)); }
+  }
+
+  // God rays from the sun (or moon) through gaps in the scenery.
+  if (haveSun && u.tune.z > 0.0) {
+    var lray = l;
+    var rayCol = sunLin;
+    var rayAmt = dayAmt * (0.55 + 1.1 * setF);
+    if (sunUp < -0.03) { lray = -l; rayCol = vec3<f32>(0.35, 0.45, 0.80); rayAmt = smoothstep(0.0, 0.2, -sunUp) * 0.35; }
+    let s = project(lray * 1000.0);
+    if (s.w > 0.0) {
+      let facing = pow(max(dot(viewDir, lray), 0.0), 1.5);
+      let rays = godRays(uv, s.xy, jitter, select(24, 40, hq));
+      col += rays * rayCol * (rayAmt * facing * u.tune.z * (1.0 - 0.8 * rain) * 1.4);
+    }
+  }
+
+  // Bloom from bright light sources.
+  var glow = vec3<f32>(0.0);
+  let r = dims().y * 0.010;
+  for (var k = 0; k < 12; k = k + 1) {
+    let a = f32(k) * 0.5235988 + jitter * 0.52;
+    let o = vec2<f32>(cos(a), sin(a)) * r / dims();
+    glow += bright(toLin(textureSampleLevel(colorTex, linSamp, uv + o, 0.0).rgb)) * 0.6;
+    glow += bright(toLin(textureSampleLevel(colorTex, linSamp, uv + o * 2.6, 0.0).rgb)) * 0.4;
+  }
+  col += glow * (select(0.55, 0.9, dim == 1) / 12.0);
+
+  if (dim == 3) {
+    col = mix(col, col * vec3<f32>(0.55, 0.85, 1.1), 0.5);
+  }
+
+  // Filmic tone curve, gentle saturation and a soft vignette.
+  var o = toSrgb(aces(col * 0.82));
+  let lo = luma(o);
+  o = mix(vec3<f32>(lo), o, 1.10);
+  let v = uv - vec2<f32>(0.5);
+  o *= 1.0 - 0.20 * pow(clamp(length(v * vec2<f32>(dims().x / dims().y, 1.0)) * 1.05, 0.0, 1.0), 2.6);
+  return vec4<f32>(clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+`;
+  const WFX = {
+    layouts: new Map(), proj: new Float32Array(16), view: new Float32Array(16), sun: [0, 1, 0],
+    fog: [0.7, 0.8, 1.0, 1.0], renderDist: 192, camY: -1e9, rain: 0,
+    camFrame: -1, sunFrame: -100, skyFrame: -100, endFrame: -100, worldFrame: -1, ranFrame: -1, triedFrame: -1,
+    colorView: -1, depthView: -1, pipes: new Map(), pending: false, failed: false,
+    ubo: null, u: new Float32Array(72), tmp: null, tmpView: null, tmpKey: '', bg: null, bgDeps: [],
+    sampler: null, tune: [0.62, 1.22, 1.0, 0.85], quality: 1, logged: 0, lastLog: 0,
+  };
+  G.wfx = WFX;
+
+  function wgslLayout(t) {
+    if (t === 'f32' || t === 'i32' || t === 'u32') return { size: 4, align: 4 };
+    let m = /^vec([234])(?:<(?:f32|i32|u32)>|[fiu])$/.exec(t);
+    if (m) { const n = +m[1]; return { size: n * 4, align: n === 2 ? 8 : 16 }; }
+    m = /^mat([234])x([234])(?:<f32>|f)$/.exec(t);
+    if (m) { const ca = +m[2] === 2 ? 8 : 16; return { size: +m[1] * ca, align: ca }; }
+    return null;
+  }
+  /** Member offsets of every host-shareable struct in a translated shader (uniform layout rules). */
+  function wfxStructs(code) {
+    for (const m of code.matchAll(/struct\s+(\w+)\s*\{([^}]*)\}/g)) {
+      if (WFX.layouts.has(m[1])) continue;
+      const members = new Map();
+      let off = 0, ok = true;
+      for (const mm of m[2].matchAll(/(?:\/\*\s*@offset\((\d+)\)\s*\*\/)?\s*((?:@\w+(?:\([^)]*\))?\s*)*)(\w+)\s*:\s*([^,]+?)\s*(?:,|$)/g)) {
+        const type = mm[4].replace(/\s+/g, '');
+        const lay = wgslLayout(type);
+        if (!lay) { ok = false; break; }
+        const al = (mm[2].match(/@align\((\d+)\)/) || [])[1];
+        const sz = (mm[2].match(/@size\((\d+)\)/) || [])[1];
+        const align = al ? +al : lay.align;
+        off = mm[1] != null ? +mm[1] : Math.ceil(off / align) * align;
+        members.set(mm[3], { off, type });
+        off += sz ? +sz : lay.size;
+      }
+      if (ok && members.size) WFX.layouts.set(m[1], members);
+    }
+  }
+  /** Tags the pipelines the world shader reads from and maps their uniform bindings to struct names. */
+  function wfxLearn(p) {
+    const name = (p.desc && p.desc.name) || '';
+    p.wfxKind = /\/(solid|cutout)_terrain$/.test(name) ? 1 : /\/celestial$/.test(name) ? 2
+      : /end_sky/.test(name) ? 3 : /\/sky$/.test(name) ? 4 : 0;
+    if (!p.wfxKind) return;
+    p.wfxUbo = new Map();
+    for (const stage of ['vertex', 'fragment']) {
+      const code = p.modules[stage] && p.modules[stage].code;
+      if (!code) continue;
+      wfxStructs(code);
+      for (const m of code.matchAll(/@binding\((\d+)\)\s*var<uniform>\s*\w+\s*:\s*(\w+)/g)) p.wfxUbo.set(Number(m[1]), m[2]);
+    }
+  }
+  /** Heap address of a uniform member as bound for the current draw (CPU copies of uniform buffers). */
+  function wfxField(p, member) {
+    if (!p.wfxUbo) return null;
+    for (const [binding, struct] of p.wfxUbo) {
+      const f = WFX.layouts.has(struct) && WFX.layouts.get(struct).get(member);
+      if (!f) continue;
+      if (binding >= MAX_UNIFORMS || uniformKind[binding] !== 1) return null;
+      const b = G.obj[uniformA[binding]];
+      if (!b || !b.shadow) return null;
+      return b.shadow + uniformB[binding] + f.off;
+    }
+    return null;
+  }
+  function wfxRead(addr, n, out) {
+    const dv = H().dv;
+    for (let k = 0; k < n; k++) out[k] = dv.getFloat32(addr + k * 4, true);
+    return out;
+  }
+  function wfxNote(s) {
+    const p = s.pipeline, f = G.frame;
+    if (p.wfxKind === 1) {
+      WFX.worldFrame = f;
+      if (WFX.camFrame !== f) wfxCamera(p, s);
+    } else if (p.wfxKind === 2) {
+      if (WFX.sunFrame !== f) wfxSun(p);
+    } else if (p.wfxKind === 3) {
+      WFX.endFrame = f;
+    } else if (p.wfxKind === 4) {
+      WFX.skyFrame = f;
+    }
+  }
+  function wfxCamera(p, s) {
+    const pm = wfxField(p, 'ProjMat'), mv = wfxField(p, 'ModelViewMat');
+    if (!pm || !mv) {
+      if (!(WFX.logged & 1)) {
+        WFX.logged |= 1;
+        console.log('[WFX] camera uniforms not found: ' + JSON.stringify([...p.wfxUbo].map(([b, n]) =>
+          [b, n, uniformKind[b], [...(WFX.layouts.get(n) || new Map()).keys()]])));
+      }
+      return;
+    }
+    wfxRead(pm, 16, WFX.proj);
+    wfxRead(mv, 16, WFX.view);
+    WFX.camFrame = G.frame;
+    const fc = wfxField(p, 'FogColor');
+    if (fc) wfxRead(fc, 4, WFX.fog);
+    const fe = wfxField(p, 'FogRenderDistanceEnd');
+    if (fe) { const v = H().dv.getFloat32(fe, true); if (v > 8 && v < 4096) WFX.renderDist = v; }
+    const cb = wfxField(p, 'CameraBlockPos'), co = wfxField(p, 'CameraOffset');
+    if (cb) WFX.camY = H().dv.getInt32(cb + 4, true) - (co ? H().dv.getFloat32(co + 4, true) : -0.5);
+    const d = s.desc;
+    if (d && d.colors && d.colors[0]) WFX.colorView = d.colors[0][0];
+    if (d && d.depth) WFX.depthView = d.depth[0];
+  }
+  function wfxSun(p) {
+    const mv = wfxField(p, 'ModelViewMat');
+    if (!mv) return;
+    const m = wfxRead(mv, 16, new Float32Array(16));
+    const len = Math.hypot(m[4], m[5], m[6]);
+    if (!(len > 1e-6)) return;
+    WFX.sun = [m[4] / len, m[5] / len, m[6] / len];
+    WFX.sunFrame = G.frame;
+    const cm = wfxField(p, 'ColorModulator');
+    if (cm) { const a = H().dv.getFloat32(cm + 12, true); if (a >= 0 && a <= 1) WFX.rain = 1 - a; }
+  }
+  function mat4Invert(a, out) {
+    const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
+    const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11], a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+    const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10;
+    const b03 = a01 * a12 - a02 * a11, b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12;
+    const b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30;
+    const b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if (!det || !isFinite(det)) return false;
+    det = 1 / det;
+    out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det; out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+    out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det; out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+    out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det; out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+    out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det; out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+    out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det; out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+    out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det; out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+    out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det; out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+    out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det; out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+    return true;
+  }
+  /** Runs the world shader over the main color target (no pass may be open). */
+  function wfxRun() {
+    WFX.triedFrame = G.frame;
+    const cv = G.obj[WFX.colorView], dv = G.obj[WFX.depthView];
+    if (WFX.failed || !cv || !dv || cv.kind !== 'view' || dv.kind !== 'view') return false;
+    const ct = cv.tex, w = Math.max(1, ct.w >> cv.baseMip), h = Math.max(1, ct.h >> cv.baseMip);
+    const pipe = WFX.pipes.get(ct.format);
+    if (!pipe) {
+      if (!WFX.pending) {
+        WFX.pending = true;
+        const module = G.device.createShaderModule({ code: WORLD_WGSL, label: 'world shader' });
+        G.device.createRenderPipelineAsync({ layout: 'auto', label: 'world shader', vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'fs', targets: [{ format: ct.format }] }, primitive: { topology: 'triangle-list' } })
+          .then((pl) => { WFX.pipes.set(ct.format, pl); WFX.pending = false; console.log('[WFX] world shader ready (' + ct.format + ')'); },
+            (e) => { WFX.failed = true; console.warn('[WFX] world shader unavailable: ' + (e && e.message || e)); });
+      }
+      return false;
+    }
+    const key = w + 'x' + h + ':' + ct.format;
+    if (WFX.tmpKey !== key) {
+      if (WFX.tmp) { const old = WFX.tmp; G.deferred.push(() => old.destroy()); }
+      WFX.tmp = G.device.createTexture({ label: 'world shader input', size: { width: w, height: h }, format: ct.format,
+        usage: TU.COPY_DST | TU.TEXTURE_BINDING });
+      WFX.tmpView = WFX.tmp.createView();
+      WFX.tmpKey = key;
+    }
+    if (!WFX.ubo) WFX.ubo = G.device.createBuffer({ label: 'world shader uniforms', size: 288, usage: GU.UNIFORM | GU.COPY_DST });
+    if (!WFX.sampler) WFX.sampler = G.device.createSampler({ minFilter: 'linear', magFilter: 'linear',
+      addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+    const deps = WFX.bgDeps;
+    if (deps[0] !== pipe || deps[1] !== WFX.tmpView || deps[2] !== dv.view) {
+      WFX.bg = G.device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: WFX.tmpView }, { binding: 1, resource: dv.view },
+        { binding: 2, resource: WFX.sampler }, { binding: 3, resource: { buffer: WFX.ubo } }] });
+      WFX.bgDeps = [pipe, WFX.tmpView, dv.view];
+    }
+    const U = WFX.u;
+    const m = new Float32Array(16);
+    if (!mat4Invert(WFX.proj, m)) return false;
+    U.set(m, 0);
+    U.set(WFX.proj, 16);
+    if (!mat4Invert(WFX.view, m)) return false;
+    U.set(m, 32);
+    const f = G.frame, sunOk = f - WFX.sunFrame <= 2;
+    U[48] = WFX.sun[0]; U[49] = WFX.sun[1]; U[50] = WFX.sun[2]; U[51] = sunOk ? 1 : 0;
+    U.set(WFX.fog, 52);
+    const dim = f - WFX.endFrame <= 2 ? 2 : f - WFX.skyFrame <= 2 ? 0 : (WFX.fog[2] > WFX.fog[0] * 1.2 ? 3 : 1);
+    U[56] = dim; U[57] = sunOk ? WFX.rain : 0; U[58] = WFX.renderDist; U[59] = (performance.now() / 1000) % 3600;
+    U[60] = w; U[61] = h; U[62] = WFX.camY; U[63] = WFX.quality;
+    U.set(WFX.tune, 64);
+    G.queue.writeBuffer(WFX.ubo, 0, U);
+    encoder().copyTextureToTexture({ texture: ct.tex, mipLevel: cv.baseMip }, { texture: WFX.tmp }, { width: w, height: h });
+    const pass = encoder().beginRenderPass({ colorAttachments: [{ view: attachmentView(cv, 0), loadOp: 'load', storeOp: 'store' }] });
+    pass.setPipeline(pipe);
+    pass.setBindGroup(0, WFX.bg);
+    pass.draw(3);
+    pass.end();
+    WFX.ranFrame = f;
+    const now = performance.now();
+    if (now - WFX.lastLog > 5000) {
+      WFX.lastLog = now;
+      const iv = m;  // inverse view (world from view)
+      const sx = WFX.sun[0], sy = WFX.sun[1], sz = WFX.sun[2];
+      const sunUp = iv[1] * sx + iv[5] * sy + iv[9] * sz;
+      console.log('[WFX] ' + JSON.stringify({ frame: f, dim, sun: sunOk, sunUp: +sunUp.toFixed(3),
+        rain: +U[57].toFixed(2), fog: WFX.fog.map((v) => +v.toFixed(2)), rd: Math.round(WFX.renderDist),
+        camY: Math.round(WFX.camY), size: [w, h], format: ct.format }));
+    }
+    return true;
+  }
+
   /**
    * Browser shaders (off by default): the final blit runs a post-processing
    * pass instead of a plain copy. Bloom from a bright-pass on two tap rings,
@@ -2090,7 +2672,11 @@
         entries: [{ binding: 0, resource: v.blitView }, { binding: 1, resource: blitSampler }] });
     }
     let pipeline = blitPipeline, bindGroup = v.blitBindGroup;
-    if (G.shaders) {
+    if (G.shaders && WFX.worldFrame === G.frame && WFX.triedFrame !== G.frame && !(WFX.logged & 2)) {
+      WFX.logged |= 2;
+      console.log('[WFX] hook missed: the main depth buffer was not cleared after the level (depth view ' + WFX.depthView + ')');
+    }
+    if (G.shaders && WFX.ranFrame !== G.frame) {
       if (!postPipeline) {
         try {
           const module = G.device.createShaderModule({ code: POST_WGSL });

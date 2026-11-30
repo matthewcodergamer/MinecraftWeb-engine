@@ -1514,24 +1514,72 @@ def main():
                 ws.call("Input.dispatchKeyEvent", dict(base, type="keyUp"), pump=pump, timeout_sec=20)
                 time.sleep(0.02)
 
-            def run_command(text):
+            brain_js = ("(function(){ var f = document.getElementById('mc-brain'); var w = f && f.contentWindow;"
+                        " return w || window; })()")
+
+            def in_game(expr, timeout_sec=20):
+                """Evaluates `expr` with `w` bound to the game frame's window."""
+                return js_value("(function(w){ return (" + expr + "); })(" + brain_js + ")", timeout_sec=timeout_sec)
+
+            def screen_name():
+                state = in_game("String((w.__mc || {})['boot-state'] || '')", timeout_sec=10)
+                hit = re.search(r"screen=(\S+)", state if isinstance(state, str) else "")
+                return hit.group(1) if hit else ""
+
+            def wait_screen(pred, timeout):
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if pred(screen_name()):
+                        return True
+                    pump_for(0.25)
+                return False
+
+            def run_command(text, verify=True):
+                """Types a chat command. Waits for the chat screen to really open before
+                typing (at a few fps, letters typed too early fired keybinds or were lost)
+                and checks the chat log: a "<Player> ..." line means it went out as chat."""
                 text = text.strip()
                 if not text.startswith("/"):
                     text = "/" + text
-                type_char("/")          # opens chat with the slash already typed
-                time.sleep(0.9)
-                for ch in text[1:]:
-                    type_char(ch)
-                time.sleep(0.15)
-                press("Enter")
-                time.sleep(0.4)
+                for attempt in range(3):
+                    if "ChatScreen" not in screen_name():
+                        wait_screen(lambda n: n == "null", 20)
+                        type_char("/")          # opens chat with the slash already typed
+                        if not wait_screen(lambda n: "ChatScreen" in n, 15):
+                            print("CMD chat did not open (try {}): {}".format(attempt + 1, text), flush=True)
+                            continue
+                        time.sleep(0.3)
+                    mark = len(chat_feed)
+                    for ch in text[1:]:
+                        type_char(ch)
+                    time.sleep(0.3)
+                    press("Enter")
+                    wait_screen(lambda n: "ChatScreen" not in n, 15)
+                    if not verify:
+                        return True
+                    deadline = time.time() + 8
+                    as_chat = False
+                    while time.time() < deadline:
+                        pump_for(0.3)
+                        lines = chat_feed[mark:]
+                        if any(re.search(r"\[CHAT\]\s*<[^>]+>", line) for line in lines):
+                            as_chat = True
+                            break
+                        if lines:
+                            return True
+                    if not as_chat:
+                        return True             # silent commands still count
+                    print("CMD went out as chat, retrying: " + text, flush=True)
+                return False
 
             def go_to(spec):
-                """goto=structure:#minecraft:village@back=60,ystruct=105,yaw=45,pitch=32 (or biome:...).
+                """goto=structure:#minecraft:village@back=60,dy=30,yaw=45 (or biome:...).
 
-                Runs /locate, reads "is at [x, y, z]" from the chat log, then teleports the
-                (spectator) camera `back` blocks behind the spot along `yaw`, at y = dy above a
-                located biome height, or `ystruct` for structures (their y is "~"), or `y`.
+                Runs /locate, reads "is at [x, y, z]" from the chat log, flies there and puts
+                the spectator camera `back` blocks from the spot along `yaw` and `dy` above
+                its surface (positioned over world_surface), facing a point `fy` above the
+                surface. abs=1 (the Nether, where the surface is the roof) uses the located
+                y + dy instead.
                 """
                 what, _, opts = spec.partition("@")
                 kind_, _, ident = what.partition(":")
@@ -1541,9 +1589,9 @@ def main():
                     if k.strip():
                         o[k.strip()] = v.strip()
                 mark = len(chat_feed)
-                run_command("/locate {} {}".format(kind_, ident))
+                run_command("/locate {} {}".format(kind_, ident), verify=False)
                 found = None
-                deadline = time.time() + float(o.get("timeout", 40))
+                deadline = time.time() + float(o.get("timeout", 60))
                 while time.time() < deadline and found is None:
                     pump_for(0.5)
                     for line in chat_feed[mark:]:
@@ -1559,19 +1607,23 @@ def main():
                           flush=True)
                     return False
                 x, y, z = int(found[0]), found[1], int(found[2])
-                yaw, pitch = float(o.get("yaw", 45)), float(o.get("pitch", 30))
-                back = float(o.get("back", 0))
-                if "y" in o:
-                    ty = float(o["y"])
-                elif y != "~":
-                    ty = int(y) + float(o.get("dy", 20))
+                yaw = float(o.get("yaw", 45))
+                back = float(o.get("back", 40))
+                dy = float(o.get("dy", 24))
+                fy = float(o.get("fy", 4))
+                dx = back * math.sin(math.radians(yaw))
+                dz = -back * math.cos(math.radians(yaw))
+                if o.get("abs") == "1":
+                    ty = (int(y) if y != "~" else 70) + dy
+                    pitch = float(o.get("pitch", 12))
+                    run_command("/tp @s {:.1f} {:.1f} {:.1f} {:.0f} {:.0f}".format(x + dx, ty, z + dz, yaw, pitch))
                 else:
-                    ty = float(o.get("ystruct", 105))
-                cx = x + back * math.sin(math.radians(yaw))
-                cz = z - back * math.cos(math.radians(yaw))
-                run_command("/tp @s {:.1f} {:.1f} {:.1f} {:.0f} {:.0f}".format(cx, ty, cz, yaw, pitch))
-                print("GOTO {} at {} {} {} -> camera {:.0f} {:.0f} {:.0f} yaw {:.0f} pitch {:.0f}".format(
-                    what, x, y, z, cx, ty, cz, yaw, pitch), flush=True)
+                    run_command("/tp @s {} 220 {}".format(x, z))
+                    pump_for(float(o.get("preload", 6)))
+                    run_command("/execute positioned {} 0 {} positioned over world_surface run tp @s ~{:.1f} ~{:.1f} ~{:.1f}"
+                                " facing ~ ~{:.1f} ~".format(x, z, dx, dy, dz, fy))
+                print("GOTO {} at {} {} {} -> offset {:.0f} {:.0f} {:.0f} yaw {:.0f}".format(
+                    what, x, y, z, dx, dy, dz, yaw), flush=True)
                 return True
 
             os.makedirs(os.path.join("build", "shots"), exist_ok=True)
@@ -1584,6 +1636,15 @@ def main():
                         run_command(value)
                     elif kind == "goto" and value:
                         go_to(value)
+                    elif kind == "fx" and value:
+                        r = in_game("(function(g){ if (!g || !g.setShaders) return 'no gpu'; g.setShaders(%s);"
+                                    " return 'shaders ' + g.shaders; })(w.__mcWebGPU)" % ("true" if value == "1" else "false"))
+                        print("FX {}".format(r), flush=True)
+                    elif kind == "tune" and value:
+                        vals = [float(v) for v in value.split(",")][:4]
+                        in_game("(function(g){ if (g && g.wfx) g.wfx.tune = %s; return 1; })(w.__mcWebGPU)" % json.dumps(vals))
+                    elif kind == "js" and value:
+                        print("JS {} => {}".format(value[:60], in_game(value)), flush=True)
                     elif kind == "key" and value:
                         press(value)
                     elif kind == "wait" and value:
