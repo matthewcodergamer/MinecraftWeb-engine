@@ -174,8 +174,8 @@ jobs:
             SHOTS="${SHOTS};goto=biome:minecraft:${NETHER}@abs=1,back=12,dy=6,yaw=120,pitch=12;wait=30$(pair nether-${NETHER})"
             fi
             if [ "${END:-0}" = "1" ]; then
-              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 40 100 40 135 20;wait=60$(pair end-pillars)"
-              SHOTS="${SHOTS};cmd=/tp @s 30 66 -30 300 -18;wait=8$(pair end-sky)"
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 62 88 62 135 6;wait=90$(pair end-pillars)"
+              SHOTS="${SHOTS};cmd=/tp @s 0 72 -78 0 -22;wait=10$(pair end-sky)"
             fi
             if [ "${VIEWS:-all}" != "quick" ]; then
             # F3 last: the debug screen's memory line can still trip a formatter bug in this build,

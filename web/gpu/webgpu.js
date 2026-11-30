@@ -2161,43 +2161,73 @@ fn sunGlow(mu: f32, sunUp: f32, setF: f32, rain: f32, tint: vec3<f32>) -> vec3<f
   return g;
 }
 
-// Cloud cells: vanilla-sized (12 blocks), grouped in clumps.
+// 2D value noise (4 hashes).
+fn vnoise2(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let w = f * f * (3.0 - 2.0 * f);
+  let a = hash13(vec3<f32>(i, 5.0));
+  let b = hash13(vec3<f32>(i + vec2<f32>(1.0, 0.0), 5.0));
+  let c = hash13(vec3<f32>(i + vec2<f32>(0.0, 1.0), 5.0));
+  let d = hash13(vec3<f32>(i + vec2<f32>(1.0, 1.0), 5.0));
+  return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+// Cloud cells: vanilla-sized (12 blocks), grouped into separate clouds with open sky between.
 fn cloudCell(c: vec2<f32>) -> bool {
-  let n = noise3(vec3<f32>(c * 0.11, 3.7)) * 0.90 + hash13(vec3<f32>(c, 11.0)) * 0.10;
+  let n = vnoise2(c * 0.11 + vec2<f32>(3.7, 1.3)) * 0.90 + hash13(vec3<f32>(c, 11.0)) * 0.10;
   return n > 0.62;
 }
-// 1 inside the union of occupied cells, falling off over a third of a cell outside it, so outer
-// corners come out rounded like soft blocks.
-fn cloudField(q: vec2<f32>) -> f32 {
+// Horizontal distance, in cells, from q to the union of occupied cells (0 inside).
+fn cloudDist(q: vec2<f32>) -> f32 {
   let c0 = floor(q);
-  var f = 0.0;
+  if (cloudCell(c0)) { return 0.0; }
+  var dm = 2.0;
   for (var j = -1; j <= 1; j = j + 1) {
     for (var i = -1; i <= 1; i = i + 1) {
+      if (i == 0 && j == 0) { continue; }
       let c = c0 + vec2<f32>(f32(i), f32(j));
       if (cloudCell(c)) {
         let e = max(abs(q - (c + vec2<f32>(0.5))) - vec2<f32>(0.5), vec2<f32>(0.0));
-        f = max(f, 1.0 - smoothstep(0.0, 0.48, length(e)));
+        dm = min(dm, length(e));
       }
     }
   }
-  return f;
+  return dm;
 }
-// Cloud layer seen from below: (bottom face amount, side face amount, unused, alpha).
-fn skyClouds(d: vec3<f32>, t: f32, rain: f32) -> vec4<f32> {
+// Volumetric block clouds: rounded 12x4x12 cells marched through the cloud slab (y 192-196).
+// Returns (light: 0 underside shadow .. 1 lit top and thin edges, 0, 0, alpha).
+fn skyClouds(d: vec3<f32>, t: f32, rain: f32, hq: bool) -> vec4<f32> {
   if (d.y < 0.02) { return vec4<f32>(0.0); }
   let camY = select(80.0, u.screen.z, u.screen.z > -1e8);
   if (camY > 186.0) { return vec4<f32>(0.0); }
-  let h0 = max(192.0 - camY, 10.0);
+  let yb = max(192.0 - camY, 10.0);
+  let thick = 4.0;
+  let soft = 0.22;
+  let softY = 2.6;
+  let t0 = (yb - softY) / d.y;
+  let t1 = (yb + thick + softY) / d.y;
+  let n = select(5, 10, hq);
+  let dt = (t1 - t0) / f32(n);
   let drift = vec2<f32>(t * 0.35, 0.0);
-  let qb = (d.xz * (h0 / d.y) + drift) / 12.0;
-  let qt = (d.xz * ((h0 + 4.0) / d.y) + drift) / 12.0;
-  let lo = mix(0.30, 0.18, rain);
-  let fb = cloudField(qb);
-  let ft = cloudField(qt);
-  let ab = smoothstep(lo, lo + 0.55, fb);
-  let at = smoothstep(lo, lo + 0.55, ft);
-  let a = max(ab, at) * smoothstep(0.02, 0.20, d.y);
-  return vec4<f32>(ab, at * (1.0 - ab), fb, a);
+  let grow = 0.08 * rain;
+  var A = 0.0;
+  var L = 0.0;
+  for (var k = 0; k < n; k = k + 1) {
+    let p = d * (t0 + (f32(k) + 0.5) * dt);
+    let dh = max(cloudDist((p.xz + drift) / 12.0) - grow, 0.0);
+    let dv = max(abs(p.y - (yb + thick * 0.5)) - thick * 0.5, 0.0) / 12.0;
+    let dist = length(vec2<f32>(dh, dv));
+    let dens = 1.0 - smoothstep(0.0, soft, dist);
+    if (dens > 0.001) {
+      let a = dens * (1.0 - exp(-dt * 0.46));
+      let hgt = clamp((p.y - yb) / thick, 0.0, 1.0);
+      let lit = clamp(0.20 + 0.80 * hgt + 0.40 * (dist / soft), 0.0, 1.0);
+      L += (1.0 - A) * a * lit;
+      A += (1.0 - A) * a;
+      if (A > 0.97) { break; }
+    }
+  }
+  return vec4<f32>(L / max(A, 1e-3), 0.0, 0.0, A * smoothstep(0.02, 0.18, d.y));
 }
 
 // End sky: violet gradient, nebula, vertical light beams, square stars (linear).
@@ -2384,7 +2414,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       col = mix(mix(baseLin, grad, k), baseLin, celestial);
       var cloudA = 0.0;
       if (u.misc.x > 0.5) {
-        let cl = skyClouds(wdir, time, rain);
+        let cl = skyClouds(wdir, time, rain, hq);
         cloudA = cl.a * (1.0 - select(0.0, smoothstep(0.975, 0.995, mu), haveSun));
         if (cloudA > 0.001) {
           let dh2 = normalize(vec2<f32>(wdir.x, wdir.z) + vec2<f32>(1e-5, 0.0));
@@ -2396,10 +2426,9 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
           let shDay = mix(vec3<f32>(0.72, 0.76, 0.86), vec3<f32>(0.70, 0.60, 0.76), setF);
           let litC = mix(vec3<f32>(0.17, 0.18, 0.25), litDay, dayL);
           let shC = mix(vec3<f32>(0.09, 0.10, 0.15), shDay, dayL);
-          // Bottoms are shaded (lighter near thin edges); sides facing away from the sun are lit.
-          let bottom = mix(shC, litC, (1.0 - cl.z) * 0.45);
-          let side = mix(litC, mix(shC, litC, 0.45), toward2 * 0.7);
-          var cc = mix(bottom, side, clamp(cl.y / max(cl.x + cl.y, 1e-3), 0.0, 1.0));
+          // Undersides in soft shadow, lit tops and thin edges; sides facing the sun are backlit.
+          var cc = mix(shC, litC, cl.x);
+          cc = mix(cc, mix(shC, litC, 0.55), toward2 * 0.35 * (1.0 - cl.x));
           // Aerial perspective: low clouds fade toward the sky behind them.
           cc = mix(toSrgb(grad), cc, smoothstep(0.03, 0.45, wdir.y) * 0.55 + 0.45);
           var cLin = toLin(cc);
@@ -2493,7 +2522,7 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
       if (haveSun) {
         hazeCol += sunGlow(hmu, sunUp, setF, rain, tint);
         // Warm sunset haze in the air toward the sun.
-        haze = max(haze, setF * dayAmt * (1.0 - rain) * 0.45 * pow(max(dot(viewDir, l), 0.0), 4.0)
+        haze = max(haze, setF * dayAmt * (1.0 - rain) * 0.30 * pow(max(dot(viewDir, l), 0.0), 4.0)
           * smoothstep(rd * 0.05, rd * 0.6, dist));
       }
     } else if (dim == 2) {
@@ -2810,7 +2839,10 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
     const f = G.frame, sunOk = f - WFX.sunFrame <= 2;
     U[48] = WFX.sun[0]; U[49] = WFX.sun[1]; U[50] = WFX.sun[2]; U[51] = sunOk ? 1 : 0;
     U.set(WFX.fog, 52);
-    const dim = f - WFX.endFrame <= 2 ? 2 : f - WFX.skyFrame <= 2 ? 0 : (WFX.fog[2] > WFX.fog[0] * 1.2 ? 3 : 1);
+    const fg = WFX.fog;
+    const endFog = fg[0] < 0.2 && Math.abs(fg[0] - fg[2]) < 0.03 && fg[1] > fg[0] * 0.55 && fg[1] < fg[0] * 0.98;
+    const dim = f - WFX.endFrame <= 2 ? 2 : f - WFX.skyFrame <= 2 ? 0
+      : endFog && f - WFX.sunFrame > 2 ? 2 : (fg[2] > fg[0] * 1.2 ? 3 : 1);
     U[56] = dim; U[57] = sunOk ? WFX.rain : 0; U[58] = WFX.renderDist; U[59] = (performance.now() / 1000) % 3600;
     U[60] = w; U[61] = h; U[62] = WFX.camY; U[63] = WFX.quality;
     U.set(WFX.tune, 64);
