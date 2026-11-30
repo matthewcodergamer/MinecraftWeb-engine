@@ -16,32 +16,29 @@ JAR = sys.argv[1]
 
 # Classes whose member lists (signatures only) are printed.
 SIGNATURE_CLASSES = [
-    "net.minecraft.util.datafix.DataFixers",
-    "net.minecraft.world.level.chunk.ChunkGeneratorStructureState",
-    "net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement",
-    "net.minecraft.world.level.levelgen.structure.placement.StructurePlacement",
-    "net.minecraft.world.level.biome.BiomeSource",
+    "net.minecraft.network.Connection",
+    "net.minecraft.client.gui.screens.ConnectScreen",
+    "net.minecraft.client.multiplayer.resolver.ServerNameResolver",
+    "net.minecraft.client.multiplayer.resolver.ServerAddress",
+    "net.minecraft.client.multiplayer.resolver.ResolvedServerAddress",
+    "net.minecraft.client.multiplayer.ServerStatusPinger",
 ]
 SIGNATURE_PATTERNS = [
-    r"^net/minecraft/world/level/chunk/ChunkGeneratorStructureState\$[A-Za-z0-9]+\.class$",
+    r"^net/minecraft/.*EventLoopGroupHolder.*\.class$",
+    r"^net/minecraft/client/gui/screens/ConnectScreen\$[A-Za-z0-9]+\.class$",
+    r"^net/minecraft/network/Connection\$[A-Za-z0-9]+\.class$",
 ]
 CALL_GRAPHS = [
-    ("net.minecraft.util.datafix.DataFixers", r"(?i)optimize|getDataFixer|createFixerUpper|<clinit>"),
-    ("net.minecraft.client.main.Main", r"^main$|lambda"),
-    ("net.minecraft.world.level.chunk.ChunkGeneratorStructureState", r".*"),
-    ("net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement", r".*"),
-    ("net.minecraft.world.level.levelgen.structure.placement.StructurePlacement", r"(?i)isStructureChunk|isPlacementChunk|applyAdditionalChunkRestrictions|applyInteractionsWithOtherStructures"),
-    ("net.minecraft.world.level.biome.BiomeSource", r"(?i)findBiomeHorizontal|findClosestBiome3d"),
+    ("net.minecraft.network.Connection", r"(?i)connect|configureSerialization|configurePacketHandler|configureInMemoryPipeline|setupCompression|setEncryptionKey|channelActive|initChannel|lambda"),
+    ("net.minecraft.client.gui.screens.ConnectScreen", r".*"),
+    ("net.minecraft.client.multiplayer.resolver.ServerNameResolver", r".*"),
+    ("net.minecraft.client.multiplayer.ServerStatusPinger", r"(?i)pingServer|lambda"),
 ]
-
-# Members whose callers are listed (classes under these package prefixes are scanned).
 CALLERS_OF = [
-    "optimize",
-    "ensureStructuresGenerated",
-    "getRingPositionsFor",
-    "generateRingPositions",
+    "connectToServer",
+    "connect",
 ]
-CALLER_SCAN = ("net/minecraft/",)
+CALLER_SCAN = ("net/minecraft/network/", "net/minecraft/client/gui/screens/", "net/minecraft/client/multiplayer/")
 
 MEMBER_REF = re.compile(r"//\s*(Method|InterfaceMethod|Field)\s+(\S+)")
 OPS = ("invokevirtual", "invokeinterface", "invokestatic", "invokespecial", "invokedynamic",
