@@ -328,6 +328,9 @@ jobs:
             fi
             if [ "${VIEWS:-all}" != "quick" ]; then
             # The Nether: land on solid ground, then look out from a few blocks up.
+            # Spectator and resistance first: a survival player left over from the views above
+            # fell to death on some seeds ("You Died!" shots).
+            SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/effect give @s resistance infinite 255 true"
             SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;cmd=/tp @s ~ ~3 ~ 45 8$(move 90)$(pair nether)"
             SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@abs=1,dy=3,yaw=60,pitch=8$(move 60)$(pair nether-crimson)"
             SHOTS="${SHOTS};here;goto=biome:minecraft:${NETHER}@abs=1,dy=4,yaw=120,pitch=10$(move 60)$(pair nether-${NETHER})"
