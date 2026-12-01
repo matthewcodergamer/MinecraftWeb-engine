@@ -197,7 +197,7 @@ jobs:
           # move SECONDS: after a long teleport, let the chunks stream in.
           move() { printf ';wait=6;settle=%s' "$1"; }
           # The Shader Packs screen over the pause menu (HTML, so a page capture).
-          PACKS=";js=(w.document.getElementById('shaders-btn').click(), 1);wait=2;page=${TAG}-shader-packs-screen;js=(w.document.getElementById('sp-done').click(), 1);wait=1"
+          PACKS=";js=(w.__mcShaderPacks ? w.__mcShaderPacks.open() : w.document.getElementById('shaders-btn').click(), 1);wait=2;page=${TAG}-shader-packs-screen;js=(w.document.getElementById('sp-done').click(), 1);wait=1"
           # A different inventory per seed: items given in creative and survival, the slot held,
           # and the armor worn in survival.
           KITS=(
