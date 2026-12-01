@@ -147,7 +147,8 @@ jobs:
           # hold KEY SECONDS: keep a key down for SECONDS of clip.
           hold() { printf 'down=%s;wait=%s;up=%s' "$1" "$(sc "$2")" "$1"; }
           ITEMS="cmd=/item replace entity @s weapon.mainhand with minecraft:diamond_sword;cmd=/item replace entity @s weapon.offhand with minecraft:shield"
-          SURV="cmd=/gamemode survival;cmd=/effect give @s resistance infinite 255 true;cmd=/effect give @s saturation infinite 0 true"
+          # Effects before survival mode: a teleport leaves the player in the air, and the fall must not hurt.
+          SURV="cmd=/effect give @s resistance infinite 255 true;cmd=/effect give @s saturation infinite 0 true;cmd=/effect give @s slow_falling 6 0 true;cmd=/gamemode survival"
           BASE="${HOST}/game.html?wasm=1&adaptive=0&tier=2&rd=8&clouds=off&tutorial=0&scale=1&shaders=0"
           URL="${BASE}&seed=${SEED}&name=Clips${JOB}&type=normal&mode=creative&commands=1"
           ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
@@ -232,7 +233,7 @@ jobs:
               SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 200 12;wait=3$(still wide-noon)"
               SHOTS="${SHOTS};cmd=/time set 11800;cmd=/tp @s ~ ~ ~ 88 6;wait=3$(still wide-golden-hour)"
               SHOTS="${SHOTS};cmd=/time set 12350;cmd=/tp @s ~ ~ ~ 92 5;wait=3$(still wide-sunset)"
-              SHOTS="${SHOTS};goto=biome:minecraft:cherry_grove@back=30,dy=20,yaw=40,fy=6;wait=6;settle=60;cmd=/time set 4500$(still wide-cherry-grove)"
+              SHOTS="${SHOTS};goto=biome:minecraft:cherry_grove@back=30,dy=20,yaw=40,fy=6;wait=6;cmd=/execute positioned over motion_blocking run tp @s ~ ~9 ~ ~ 8;wait=3;settle=60;cmd=/time set 4500$(still wide-cherry-grove)"
               SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(still wide-cherry-grove-sunset)${QUIET}"
               SHOTS="${SHOTS}$(clip wide-cherry-sunset-pan-shaders-31s 31 1 "$(pan 5 0 31)")"
               SHOTS="${SHOTS};cmd=/time set 5000;wait=3$(clip wide-cherry-day-pan-vanilla-22s 22 0 "$(pan -5 0 22)")"
