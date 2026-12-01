@@ -16,29 +16,20 @@ JAR = sys.argv[1]
 
 # Classes whose member lists (signatures only) are printed.
 SIGNATURE_CLASSES = [
-    "net.minecraft.network.Connection",
-    "net.minecraft.client.gui.screens.ConnectScreen",
-    "net.minecraft.client.multiplayer.resolver.ServerNameResolver",
-    "net.minecraft.client.multiplayer.resolver.ServerAddress",
-    "net.minecraft.client.multiplayer.resolver.ResolvedServerAddress",
-    "net.minecraft.client.multiplayer.ServerStatusPinger",
+    "net.minecraft.client.gui.screens.options.OptionsScreen",
+    "net.minecraft.client.gui.layouts.GridLayout$RowHelper",
+    "net.minecraft.client.gui.screens.options.VideoSettingsScreen",
 ]
 SIGNATURE_PATTERNS = [
-    r"^net/minecraft/.*EventLoopGroupHolder.*\.class$",
-    r"^net/minecraft/client/gui/screens/ConnectScreen\$[A-Za-z0-9]+\.class$",
-    r"^net/minecraft/network/Connection\$[A-Za-z0-9]+\.class$",
+    r"^net/minecraft/client/gui/screens/options/OptionsScreen\$[A-Za-z0-9]+\.class$",
 ]
 CALL_GRAPHS = [
-    ("net.minecraft.network.Connection", r"(?i)connect|configureSerialization|configurePacketHandler|configureInMemoryPipeline|setupCompression|setEncryptionKey|channelActive|initChannel|lambda"),
-    ("net.minecraft.client.gui.screens.ConnectScreen", r".*"),
-    ("net.minecraft.client.multiplayer.resolver.ServerNameResolver", r".*"),
-    ("net.minecraft.client.multiplayer.ServerStatusPinger", r"(?i)pingServer|lambda"),
+    ("net.minecraft.client.gui.screens.options.OptionsScreen", r".*"),
 ]
 CALLERS_OF = [
-    "connectToServer",
-    "connect",
+    "openScreenButton",
 ]
-CALLER_SCAN = ("net/minecraft/network/", "net/minecraft/client/gui/screens/", "net/minecraft/client/multiplayer/")
+CALLER_SCAN = ("net/minecraft/client/gui/screens/options/",)
 
 MEMBER_REF = re.compile(r"//\s*(Method|InterfaceMethod|Field)\s+(\S+)")
 OPS = ("invokevirtual", "invokeinterface", "invokestatic", "invokespecial", "invokedynamic",
