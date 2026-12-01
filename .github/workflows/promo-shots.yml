@@ -235,7 +235,7 @@ jobs:
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
             CREATE_READY="wait=(function(w){ var b = String(((w || {}).__mc || {})['boot-state'] || ''); if (b.indexOf('CreateWorldScreen') < 0) { window.__mcCreateAt = 0; return false; } if (!window.__mcCreateAt) window.__mcCreateAt = performance.now(); return performance.now() - window.__mcCreateAt > 2500; })(document.getElementById('mc-brain').contentWindow)"
-            ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title-vanilla.png;click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
+            ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title-vanilla.png;click=Options...@TitleScreen;wait=4;shot=build/shots/${TAG}-options-screen.png;key=Escape;${TITLE_READY};click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
             SHOTS="wait=12$(pair new-world-hud)${F3_SHOT};key=Escape;wait=2;shot=${TAG}-pause-menu${PACKS};key=Escape"
           elif [[ "$SEED" == browser-* ]]; then
             # The cherry grove valley village seed, in creative.
@@ -328,6 +328,9 @@ jobs:
             fi
             if [ "${VIEWS:-all}" != "quick" ]; then
             # The Nether: land on solid ground, then look out from a few blocks up.
+            # Spectator and resistance first: a survival player left over from the views above
+            # fell to death on some seeds ("You Died!" shots).
+            SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/effect give @s resistance infinite 255 true"
             SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;cmd=/tp @s ~ ~3 ~ 45 8$(move 90)$(pair nether)"
             SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@abs=1,dy=3,yaw=60,pitch=8$(move 60)$(pair nether-crimson)"
             SHOTS="${SHOTS};here;goto=biome:minecraft:${NETHER}@abs=1,dy=4,yaw=120,pitch=10$(move 60)$(pair nether-${NETHER})"

@@ -2198,6 +2198,7 @@ struct U {
   cloud: vec4<f32>,   // x, y: camera x, z wrapped to the cloud texture period, z: cloud wind, w: synced time (s)
   world: vec4<f32>,   // x: wetness, y: moon phase (0 full .. 7), z: screen brightness, w: flags (1 nebula, 2 force aurora)
   biome: vec4<f32>,   // x: inSnowy, y: inDry, z: inRainy, w: blindness
+  eye: vec4<f32>,     // x: sky light at the eyes 0..1 (eyeBrightnessSmooth.y / 240), y: 1 if known, z: block light 0..1
 };
 @group(0) @binding(0) var colorTex: texture_2d<f32>;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
@@ -3260,6 +3261,8 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
     }
   }
   A.eyeBrightnessM = select(clamp(skyCnt / 16.0 * 4.0, 0.0, 1.0), 1.0, u.cam.y >= OCEAN_ALTITUDE);
+  // The real sky light at the eyes when Java reports it (superflat worlds, valleys, caves).
+  if (u.eye.y > 0.5) { A.eyeBrightnessM = clamp(u.eye.x, 0.0, 1.0); }
   A.caveFactor = select(0.0, GetCaveFactor(), dim == 0 && u.cam.w > 0.5);
 
   let p0 = viewPos(uv, select(d, farDepth(), sky));
@@ -3371,14 +3374,14 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
       var amt = mix(outdoorNight, outdoorDay, A.sunVisibility2);
       if (dim == 2) { amt = smoothstep(0.03, 0.15, lb); }
       // Underground with no open sky in view: cave and block light only.
-      let indoor = select(0.0, 1.0 - A.eyeBrightnessM, dim == 0 && u.cam.y < OCEAN_ALTITUDE - 8.0);
+      let indoor = select(0.0, 1.0 - A.eyeBrightnessM, dim == 0 && (u.eye.y > 0.5 || u.cam.y < OCEAN_ALTITUDE - 8.0));
       amt *= 1.0 - indoor;
       col = mix(col, lit, amt);
     }
     // blocklight_colors.glsl: block light (torches, lanterns) toward blocklightCol.
     if (dim == 0) {
       let lb2 = luma(col);
-      let indoor2 = select(0.0, 1.0 - A.eyeBrightnessM, u.cam.y < OCEAN_ALTITUDE - 8.0);
+      let indoor2 = select(0.0, 1.0 - A.eyeBrightnessM, u.eye.y > 0.5 || u.cam.y < OCEAN_ALTITUDE - 8.0);
       let blockMask = max(smoothstep(0.20, 0.45, lb2) * (1.0 - A.sunVisibility2), smoothstep(0.15, 0.40, lb2) * indoor2);
       col *= mix(vec3<f32>(1.0), BLOCKLIGHT_TINT, 0.35 * blockMask);
     }
@@ -3507,7 +3510,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
     fog: [0.7, 0.8, 1.0, 1.0], renderDist: 192, camY: -1e9, rain: 0,
     camFrame: -1, sunFrame: -100, skyFrame: -100, endFrame: -100, worldFrame: -1, ranFrame: -1, triedFrame: -1,
     colorView: -1, depthView: -1, pipes: new Map(), pending: false, failed: false,
-    ubo: null, u: new Float32Array(96), cloudFrame: -100, tmp: null, tmpView: null, tmpKey: '', bg: null, bgDeps: [],
+    ubo: null, u: new Float32Array(100), eyeSky: 1, eyeBlock: 0, eyeAt: 0, cloudFrame: -100, tmp: null, tmpView: null, tmpKey: '', bg: null, bgDeps: [],
     sampler: null, tune: [1.0, 1.0, 1.0, 0.55], quality: 1, logged: 0, lastLog: 0,
     debug: 0, water: 1.0, haze: 0.15, fogStart: 0, opaque: null, opaqueView: null, opaqueKey: '', opaqueFrame: -1,
     opaqueOk: -1, copyPipe: null, copyPending: false, copyBg: null, copyDeps: null, layout: null,
@@ -3803,7 +3806,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
       WFX.tmpView = WFX.tmp.createView();
       WFX.tmpKey = key;
     }
-    if (!WFX.ubo) WFX.ubo = G.device.createBuffer({ label: 'world shader uniforms', size: 384, usage: GU.UNIFORM | GU.COPY_DST });
+    if (!WFX.ubo) WFX.ubo = G.device.createBuffer({ label: 'world shader uniforms', size: 400, usage: GU.UNIFORM | GU.COPY_DST });
     if (!WFX.sampler) WFX.sampler = G.device.createSampler({ minFilter: 'linear', magFilter: 'linear',
       addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
     wfxEnsureOpaque(w, h);
@@ -3860,6 +3863,16 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
     U[84] = wrap(WFX.camX); U[85] = wrap(WFX.camZ); U[86] = synced % (256 / 0.07); U[87] = synced;
     U[88] = WFX.wetness; U[89] = WFX.moonPhase; U[90] = WFX.brightness; U[91] = (WFX.nebula ? 1 : 0) + (WFX.aurora ? 2 : 0);
     U[92] = WFX.inSnowy; U[93] = WFX.inDry; U[94] = WFX.inRainy; U[95] = WFX.blindness;
+    // Eye light from Java (ChunkBridge), smoothed over ~0.6 s like eyeBrightnessSmooth.
+    const eye = globalThis.__mcEye, nowMs = performance.now();
+    const eyeOk = !!(eye && nowMs - eye.t < 2000);
+    if (eyeOk) {
+      const k = 1 - Math.exp(-Math.min(0.25, (nowMs - (WFX.eyeAt || nowMs)) / 1000) / 0.6);
+      WFX.eyeSky += (eye.sky / 15 - WFX.eyeSky) * (WFX.eyeAt ? k : 1);
+      WFX.eyeBlock += (eye.block / 15 - WFX.eyeBlock) * (WFX.eyeAt ? k : 1);
+    }
+    WFX.eyeAt = nowMs;
+    U[96] = WFX.eyeSky; U[97] = eyeOk ? 1 : 0; U[98] = WFX.eyeBlock; U[99] = 0;
     G.queue.writeBuffer(WFX.ubo, 0, U);
     encoder().copyTextureToTexture({ texture: ct.tex, mipLevel: cv.baseMip }, { texture: WFX.tmp }, { width: w, height: h });
     const pass = encoder().beginRenderPass({ colorAttachments: [{ view: attachmentView(cv, 0), loadOp: 'load', storeOp: 'store' }] });

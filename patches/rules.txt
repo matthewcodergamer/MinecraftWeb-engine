@@ -498,3 +498,9 @@ REDIRECT java.lang.Runtime freeMemory()J -> mcport.rt.jdk.JdkExt runtimeFreeMemo
 # reflective constructor metadata in the browser build, so entering the End crashed the world.
 # Construct the same phase classes directly.
 BODY net.minecraft.world.entity.boss.enderdragon.phases.EnderDragonPhase createInstance(Lnet/minecraft/world/entity/boss/enderdragon/EnderDragon;)Lnet/minecraft/world/entity/boss/enderdragon/phases/DragonPhaseInstance; -> mcport.rt.patch.DragonPhasePatches createInstance
+
+# --- Options screen: "Shader Packs..." under "Resource Packs..." ------------------------------
+# Every RowHelper.addChild(T) call still adds its element unchanged; only the Options grid
+# (Accessibility right after Resource Packs) gets one extra vanilla Button cell, which opens
+# the browser page's shader pack screen. See mcport.rt.patch.OptionsScreenPatches.
+REDIRECT net.minecraft.client.gui.layouts.GridLayout$RowHelper addChild(Lnet/minecraft/client/gui/layouts/LayoutElement;)Lnet/minecraft/client/gui/layouts/LayoutElement; -> mcport.rt.patch.OptionsScreenPatches addChild

@@ -213,6 +213,19 @@ public final class ChunkBridge {
             BrowserRuntime.report("stage", "world-level-created");
         }
         frameCounter++;
+        // Sky and block light at the player's eyes for the browser shaders (the shader
+        // library's eyeBrightness): without it the shader had to guess "underground" from
+        // the camera height, so superflat worlds and low valleys got cave fog and cave
+        // lighting whenever the view held no sky. Every fourth frame is plenty; the page
+        // smooths it like eyeBrightnessSmooth.
+        if ((frameCounter & 3) == 0 && minecraft.level != null && minecraft.player != null) {
+            try {
+                BlockPos eye = BlockPos.containing(minecraft.player.getEyePosition());
+                publishEyeLight(minecraft.level.getBrightness(LightLayer.SKY, eye),
+                        minecraft.level.getBrightness(LightLayer.BLOCK, eye));
+            } catch (Throwable ignored) {
+            }
+        }
         // Java's own renderer is ready for input as soon as the client has
         // finished loading, not only after the first chunk is packed for the
         // Rust body. Emitting this separately keeps title-screen clicks and
@@ -303,6 +316,10 @@ public final class ChunkBridge {
      * test only sees the iframe's {@code __mc.stage}; this heartbeat distinguishes
      * "still reloading" from "reload finished but an onboarding screen is up".
      */
+    @JSBody(params = {"sky", "block"}, script = "var e = window.__mcEye || (window.__mcEye = {});"
+            + " e.sky = sky; e.block = block; e.t = performance.now();")
+    private static native void publishEyeLight(int sky, int block);
+
     private static void reportBootState(Minecraft minecraft) {
         long now = System.currentTimeMillis();
         // Build the diagnostic string at most four times a second. This used

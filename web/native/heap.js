@@ -260,16 +260,27 @@
   }
 
   // ?heapMB=N: a fixed N MB heap (the old behaviour, for debugging). ?heapGrow=0: the old fixed
-  // default. Otherwise start at 160 MB (128 on phones) and grow on demand up to just under 2 GB
-  // (1 GB on phones); Java addresses are signed 32-bit ints, so the heap must stay below 2^31.
-  // Browsers without resizable ArrayBuffers get the old fixed size.
+  // default. Otherwise start small and grow on demand: desktop 160 MB up to just under 2 GB
+  // (Java addresses are signed 32-bit ints, so the heap stays below 2^31), Android 128 MB up to
+  // 1 GB, Safari on a Mac 128 MB up to 1.5 GB, iPhone and iPad 96 MB up to 768 MB. Browsers
+  // without resizable ArrayBuffers get the old fixed size.
+  // Device profile, shared with the rest of the page (audio cache, defaults). iPadOS reports a
+  // Mac user agent, so a "Mac" with a touch screen is an iPad. Safari (iOS and macOS) gets the
+  // low-memory profile: WebKit kills a tab well before Chrome would (around 1.5 GB on many
+  // iPhones), so every reservation starts small there.
+  const ua = navigator.userAgent || '';
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+  const safari = /Safari\//.test(ua) && !/Chrome\/|Chromium\/|CriOS\/|FxiOS\/|EdgiOS\/|Edg\/|OPR\/|Android/.test(ua);
+  const mobile = ios || /Android/i.test(ua);
+  globalThis.__mcDevice = { ios, safari, mobile, lowMemory: mobile || safari };
   const params = new URLSearchParams(location.search);
-  const mobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
   const fixedMB = +(params.get('heapMB') || 0);
   const legacy = (mobile ? 384 : 768) * MB;
+  const initialMB = ios ? 96 : mobile || safari ? 128 : 160;
+  const maxMB = ios ? 768 : mobile ? 1024 : safari ? 1536 : 2032;
   let buffer;
   if (fixedMB > 0) buffer = new ArrayBuffer(fixedMB * MB);
   else if (params.get('heapGrow') === '0') buffer = new ArrayBuffer(legacy);
-  else buffer = resizableBuffer((mobile ? 128 : 160) * MB, (mobile ? 1024 : 2032) * MB) || new ArrayBuffer(legacy);
+  else buffer = resizableBuffer(initialMB * MB, maxMB * MB) || new ArrayBuffer(legacy);
   globalThis.__mcHeap = create(buffer);
 })();

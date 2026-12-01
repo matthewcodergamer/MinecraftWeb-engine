@@ -294,8 +294,15 @@ def main() -> int:
         ("ui/gui/button.png", "ui/gui/button.png"),
         ("ui/gui/button_highlighted.png", "ui/gui/button_highlighted.png"),
         ("ui/shaderpacks/complementary_reimagined.png", "ui/shaderpacks/complementary_reimagined.png"),
-        ("game.html", "index.html"),
+        ("touch.js", "touch.js"),
     ]
+    # Bedrock touch-control textures (Mojang/bedrock-samples) used by touch.js and input.js.
+    touch_dir = os.path.join(web, "ui", "touch")
+    if os.path.isdir(touch_dir):
+        for name in sorted(os.listdir(touch_dir)):
+            if name.endswith(".png"):
+                shell.append((f"ui/touch/{name}", f"ui/touch/{name}"))
+    shell.append(("game.html", "index.html"))
     # One commit for the whole shell: with a commit per file, a visitor loading
     # mid-deploy could get the new play.html with the old gpu/webgpu.js, and the
     # CDN would then keep that old script cached under the new ?v= build URL.
