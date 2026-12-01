@@ -290,6 +290,10 @@ def main() -> int:
         ("site.webmanifest", "site.webmanifest"),
         ("ui/grass_block_icon.svg", "ui/grass_block_icon.svg"),
         ("ui/bmc.svg", "ui/bmc.svg"),
+        ("ui/font/minecraft.woff", "ui/font/minecraft.woff"),
+        ("ui/gui/button.png", "ui/gui/button.png"),
+        ("ui/gui/button_highlighted.png", "ui/gui/button_highlighted.png"),
+        ("ui/shaderpacks/complementary_reimagined.png", "ui/shaderpacks/complementary_reimagined.png"),
         ("game.html", "index.html"),
     ]
     # One commit for the whole shell: with a commit per file, a visitor loading

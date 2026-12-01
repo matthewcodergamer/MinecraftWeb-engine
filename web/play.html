@@ -49,65 +49,150 @@
      the pause menu. The post-processing pass switches instantly; the warmer
      lightmap is compiled at start-up, so it follows on the next load. */
   @font-face { font-family: 'Minecraft'; src: url('ui/font/minecraft.woff') format('woff'); font-display: swap; }
+  /* Shader packs: a Minecraft-style "Shader Packs..." button on the title screen and in the
+     pause menu opens the shader pack screen, like Iris's Video Settings > Shader Packs. */
+  .mc-btn {
+    font: 400 16px/1 'Minecraft', monospace; color: #fff; text-shadow: 2px 2px 0 #3f3f3f;
+    height: 40px; padding: 0 16px; min-width: 200px; cursor: pointer; image-rendering: pixelated;
+    background: transparent; border-style: solid; border-width: 6px;
+    border-image: url('ui/gui/button.png') 3 fill / 6px stretch;
+  }
+  .mc-btn:hover, .mc-btn:focus-visible { border-image-source: url('ui/gui/button_highlighted.png'); color: #ffffa0; outline: none; }
   #shaders-btn {
-    position: fixed;
+    position: fixed; z-index: 60;
     top: max(10px, env(safe-area-inset-top));
     right: calc(max(10px, env(safe-area-inset-right)) + 56px);
-    z-index: 60;
-    height: 46px;
-    padding: 0 14px;
-    border-radius: 10px;
-    font: 400 16px/1 'Minecraft', monospace;
-    color: #fff;
-    text-shadow: 2px 2px 0 #3f3f3f;
-    background: #6f6f6f;
-    border: 2px solid rgba(0, 0, 0, .55);
-    box-shadow: inset 0 2px #a5a5a5, inset 0 -3px #4a4a4a, 0 3px 12px rgba(0, 0, 0, .45);
-    cursor: pointer;
-    transition: transform .15s ease, filter .15s ease;
-  }
-  #shaders-btn:hover { transform: translateY(-2px); filter: brightness(1.08); }
-  #shaders-btn[aria-pressed="true"] {
-    background: #3c8a3c;
-    box-shadow: inset 0 2px #74c374, inset 0 -3px #275c27, 0 3px 12px rgba(0, 0, 0, .45);
+    min-width: 0; height: 46px;
   }
   #shaders-btn[hidden] { display: none; }
+  #shaderpacks {
+    position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; align-items: center;
+    background: rgba(0, 0, 0, .45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    font: 400 16px/1.25 'Minecraft', monospace; color: #fff; text-shadow: 2px 2px 0 #3f3f3f;
+    user-select: none;
+  }
+  #shaderpacks[hidden] { display: none; }
+  #shaderpacks h1 { font: inherit; font-size: 20px; margin: 22px 0 6px; }
+  #shaderpacks .sp-sub { color: #a0a0a0; font-size: 14px; margin-bottom: 14px; }
+  #shaderpacks .sp-list {
+    width: min(620px, 92vw); flex: 1 1 auto; max-height: 60vh; overflow-y: auto; padding: 8px 0;
+    background: rgba(0, 0, 0, .55); border-top: 2px solid rgba(255, 255, 255, .25); border-bottom: 2px solid rgba(255, 255, 255, .25);
+  }
+  #shaderpacks .sp-entry {
+    display: flex; align-items: center; gap: 12px; margin: 4px 10px; padding: 6px; cursor: pointer;
+    border: 2px solid transparent; background: none; width: calc(100% - 20px); text-align: left;
+    font: inherit; color: inherit; text-shadow: inherit;
+  }
+  #shaderpacks .sp-entry:hover { background: rgba(255, 255, 255, .08); }
+  #shaderpacks .sp-entry[aria-selected="true"] { border-color: #fff; background: rgba(0, 0, 0, .5); }
+  #shaderpacks .sp-entry img { width: 64px; height: 64px; image-rendering: pixelated; flex: none; }
+  #shaderpacks .sp-off { width: 64px; height: 64px; flex: none; display: grid; place-items: center;
+    background: #3a3a3a; border: 2px solid #1e1e1e; color: #a0a0a0; font-size: 13px; }
+  #shaderpacks .sp-name { display: block; }
+  #shaderpacks .sp-desc { display: block; color: #a0a0a0; font-size: 14px; }
+  #shaderpacks .sp-active { color: #55ff55; }
+  #shaderpacks .sp-buttons { display: flex; gap: 8px; margin: 14px 0 20px; flex-wrap: wrap; justify-content: center; }
 </style>
 </head>
 <body>
 <a id="bmc" href="https://buymeacoffee.com/gamerstripd" target="_blank" rel="noopener"
    aria-label="Buy me a coffee" title="Buy me a coffee"><img src="ui/bmc.svg?v=20261129b" alt=""></a>
-<button id="shaders-btn" type="button" hidden aria-pressed="false"
-   title="Browser shaders: bloom, warm color grade and Complementary-style torch light">Shaders: Off</button>
+<button id="shaders-btn" class="mc-btn" type="button" hidden title="Shader Packs">Shader Packs...</button>
+<div id="shaderpacks" role="dialog" aria-modal="true" aria-label="Shader Packs" hidden>
+  <h1>Shader Packs</h1>
+  <div class="sp-sub">Select a shader pack</div>
+  <div class="sp-list" role="listbox" aria-label="Shader pack list">
+    <button type="button" class="sp-entry" role="option" data-pack="off">
+      <span class="sp-off">OFF</span>
+      <span><span class="sp-name">(off)</span><span class="sp-desc">Vanilla look, no shader pack</span></span>
+    </button>
+    <button type="button" class="sp-entry" role="option" data-pack="complementary_reimagined">
+      <img src="ui/shaderpacks/complementary_reimagined.png" alt="">
+      <span><span class="sp-name">Complementary Shaders Reimagined</span>
+        <span class="sp-desc">by EminGT &middot; browser port</span>
+        <span class="sp-desc">Sky, block clouds, fog, light shafts, water reflections</span></span>
+    </button>
+  </div>
+  <div class="sp-buttons">
+    <button type="button" class="mc-btn" id="sp-toggle">Shaders: Enabled</button>
+    <button type="button" class="mc-btn" id="sp-apply">Apply</button>
+    <button type="button" class="mc-btn" id="sp-done">Done</button>
+  </div>
+</div>
 <script>
   // The badge belongs to the home screen, not the world HUD. Java publishes
   // its current screen in __mc['boot-state']; keep the icon only on TitleScreen.
-  // The shaders toggle shows on the title screen and in the pause menu.
+  // The "Shader Packs..." button shows on the title screen and in the pause menu
+  // and opens the shader pack screen (Iris-style): pick (off) or Complementary
+  // Shaders Reimagined, then Apply or Done. The choice is saved like before.
   (function () {
     var badge = document.getElementById('bmc');
     var shadersBtn = document.getElementById('shaders-btn');
+    var screen = document.getElementById('shaderpacks');
+    var entries = screen.querySelectorAll('.sp-entry');
+    var toggle = document.getElementById('sp-toggle');
     var title = 'screen=net.minecraft.client.gui.screens.TitleScreen';
     var pause = 'screen=net.minecraft.client.gui.screens.PauseScreen';
+    var selected = 'off';
     function shadersOn() {
       var g = window.__mcWebGPU;
       if (g && typeof g.shaders === 'boolean') return g.shaders;
       try { return localStorage.getItem('mw_shaders') === '1'; } catch (e) { return false; }
     }
+    function setShaders(on) {
+      var g = window.__mcWebGPU;
+      if (g && g.setShaders) g.setShaders(on);
+      else { try { localStorage.setItem('mw_shaders', on ? '1' : '0'); } catch (err) {} }
+    }
+    function render() {
+      var on = shadersOn();
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i], pack = e.getAttribute('data-pack');
+        e.setAttribute('aria-selected', pack === selected ? 'true' : 'false');
+        var name = e.querySelector('.sp-name');
+        name.classList.toggle('sp-active', on && pack === 'complementary_reimagined');
+      }
+      toggle.textContent = selected === 'off' ? 'Shaders: Disabled' : 'Shaders: Enabled';
+    }
+    function open() {
+      selected = shadersOn() ? 'complementary_reimagined' : 'off';
+      screen.hidden = false;
+      render();
+      var current = screen.querySelector('.sp-entry[aria-selected="true"]');
+      if (current) current.focus();
+    }
+    function apply() { setShaders(selected !== 'off'); render(); }
+    function close() { screen.hidden = true; syncBadge(); }
+    for (var i = 0; i < entries.length; i++) {
+      entries[i].addEventListener('click', function (e) {
+        e.preventDefault();
+        selected = this.getAttribute('data-pack');
+        render();
+      });
+      entries[i].addEventListener('dblclick', function (e) { e.preventDefault(); apply(); close(); });
+    }
+    toggle.addEventListener('click', function (e) {
+      e.preventDefault();
+      selected = selected === 'off' ? 'complementary_reimagined' : 'off';
+      render();
+    });
+    document.getElementById('sp-apply').addEventListener('click', function (e) { e.preventDefault(); apply(); });
+    document.getElementById('sp-done').addEventListener('click', function (e) { e.preventDefault(); apply(); close(); });
+    // While the screen is open its keys stay out of the game; Escape closes it.
+    window.addEventListener('keydown', function (e) {
+      if (screen.hidden) return;
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+    }, true);
+    window.addEventListener('keyup', function (e) { if (!screen.hidden) e.stopImmediatePropagation(); }, true);
     function syncBadge() {
       var boot = String((window.__mc && window.__mc['boot-state']) || '');
-      badge.hidden = boot.indexOf(title) < 0;
-      shadersBtn.hidden = boot.indexOf(title) < 0 && boot.indexOf(pause) < 0;
-      var on = shadersOn();
-      shadersBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      shadersBtn.textContent = on ? 'Shaders: On' : 'Shaders: Off';
+      var onMenu = boot.indexOf(title) >= 0 || boot.indexOf(pause) >= 0;
+      badge.hidden = boot.indexOf(title) < 0 || !screen.hidden;
+      shadersBtn.hidden = !onMenu || !screen.hidden;
+      if (!onMenu && !screen.hidden) screen.hidden = true;
     }
-    shadersBtn.addEventListener('click', function (e) {
-      e.preventDefault();
-      var g = window.__mcWebGPU, next = !shadersOn();
-      if (g && g.setShaders) g.setShaders(next);
-      else { try { localStorage.setItem('mw_shaders', next ? '1' : '0'); } catch (err) {} }
-      syncBadge();
-    });
+    shadersBtn.addEventListener('click', function (e) { e.preventDefault(); open(); });
     syncBadge();
     setInterval(syncBadge, 500);
   })();
@@ -121,7 +206,7 @@
 <script src="native/sdl.js?v=20261129a"></script>
 <script src="native/shaders.js?v=20261129c"></script>
 <script src="native/stb.js?v=20261129a"></script>
-<script src="gpu/webgpu.js?v=20261130atmo"></script>
+<script src="gpu/webgpu.js?v=20261130c"></script>
 <script src="bridge.js"></script>
 <script src="native/audio.js?v=20261129a"></script>
 <script>
@@ -142,7 +227,7 @@ const WASM_BASE = 'https://huggingface.co/matthewcodergamer/minecraft-web-client
 // Bumped on every deployed client build. The Space CDN caches the module and
 // its runtime for a long time, so an unversioned URL can keep serving an old
 // wasm build after a deployment.
-const MC_BUILD = '20261129a';
+const MC_BUILD = '20261130c';
 // Cache Storage bucket for the two large client artifacts. bridge.js adds the
 // `mc-client-` prefix; bumping MC_BUILD changes the bucket, so a new client
 // never runs against stale bytes.

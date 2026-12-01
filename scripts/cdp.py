@@ -11,6 +11,7 @@ import argparse
 import base64
 import re
 import json
+import shlex
 import math
 import os
 import shutil
@@ -536,7 +537,8 @@ def main():
             "--disable-vulkan-surface",
             "--use-angle=swiftshader",
         ]
-    extra_flags = os.environ.get("CHROME_FLAGS", "").split()
+    # shlex: a flag value may hold spaces, e.g. --host-resolver-rules="MAP host 127.0.0.1".
+    extra_flags = shlex.split(os.environ.get("CHROME_FLAGS", ""))
     if extra_flags:
         args[1:1] = extra_flags
     chrome = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1775,60 +1777,114 @@ def main():
                     print("CMD went out as chat, retrying: " + text, flush=True)
                 return False
 
+            def tp_reply(text):
+                """Runs a teleport command and returns the (x, y, z) the server reports, or None."""
+                mark = len(chat_feed)
+                run_command(text)
+                deadline = time.time() + 15
+                while time.time() < deadline:
+                    for line in chat_feed[mark:]:
+                        hit = re.search(r"Teleported .+? to (-?[\d.]+), (-?[\d.]+), (-?[\d.]+)", line)
+                        if hit:
+                            return tuple(float(v) for v in hit.groups())
+                    pump_for(0.3)
+                return None
+
+            def surface_y(x, z, heightmap="world_surface"):
+                """Height of the top block at x, z (trees and water included for world_surface)."""
+                got = tp_reply("/execute positioned {:.1f} 0 {:.1f} positioned over {} run tp @s ~ ~ ~".format(x, z, heightmap))
+                return got[1] if got else None
+
+            def place_camera(x, z, o, ty_hint=None):
+                """Spectator camera `back` blocks from (x, z) along `yaw`, `dy` above the target's
+                surface and always clear of the ground: at least 6 blocks over its own column and
+                4 over the column halfway to the target, so it never sits inside terrain or trees.
+                It looks at the target `fy` above its surface. Under water (dy < 0) the camera stays
+                between the sea floor and the surface."""
+                yaw = float(o.get("yaw", 45))
+                back = float(o.get("back", 40))
+                dy = float(o.get("dy", 24))
+                fy = float(o.get("fy", 4))
+                cx = x + back * math.sin(math.radians(yaw))
+                cz = z - back * math.cos(math.radians(yaw))
+                run_command("/tp @s {:.1f} 230 {:.1f}".format(cx, cz))
+                pump_for(float(o.get("preload", 6)))
+                ty = surface_y(x, z)
+                cy = surface_y(cx, cz)
+                if ty is None or cy is None:
+                    # No height answer: fall back to the old relative placement, high up.
+                    run_command("/execute positioned {:.1f} 0 {:.1f} positioned over world_surface run tp @s ~ ~{:.1f} ~"
+                                " facing {} ~{:.1f} {}".format(cx, cz, max(dy, 12.0), x, fy, z))
+                    return True
+                if dy < 0:
+                    floor = surface_y(cx, cz, "ocean_floor")
+                    camy = cy + dy
+                    if floor is not None:
+                        camy = max(min(camy, cy - 1.5), floor + 2.5)
+                else:
+                    my = surface_y((x + cx) / 2, (z + cz) / 2)
+                    camy = max(ty + dy, cy + max(6.0, 0.4 * dy), (my if my is not None else cy) + 4.0)
+                run_command("/tp @s {:.1f} {:.1f} {:.1f} facing {} {:.1f} {}".format(cx, camy, cz, x, ty + fy, z))
+                print("CAMERA at {:.0f} {:.0f} {:.0f} (ground {:.0f}, target ground {:.0f}) -> {} {}".format(
+                    cx, camy, cz, cy, ty, x, z), flush=True)
+                return True
+
             def go_to(spec):
                 """goto=structure:#minecraft:village@back=60,dy=30,yaw=45 (or biome:...).
+                Several targets may be given as a|b|c: the first one found is used.
 
-                Runs /locate, reads "is at [x, y, z]" from the chat log, flies there and puts
-                the spectator camera `back` blocks from the spot along `yaw` and `dy` above
-                its surface (positioned over world_surface), facing a point `fy` above the
-                surface. abs=1 (the Nether, where the surface is the roof) uses the located
-                y + dy instead.
+                Runs /locate, reads "is at [x, y, z]" from the chat log and places the camera
+                with place_camera. abs=1 (the Nether, where the surface is the roof) lands on
+                solid ground there with /spreadplayers instead and looks out from `dy` above it.
                 """
                 what, _, opts = spec.partition("@")
-                kind_, _, ident = what.partition(":")
                 o = {}
                 for part in opts.split(","):
                     k, _, v = part.partition("=")
                     if k.strip():
                         o[k.strip()] = v.strip()
-                mark = len(chat_feed)
-                run_command("/locate {} {}".format(kind_, ident), verify=False)
                 found = None
-                deadline = time.time() + float(o.get("timeout", 60))
-                while time.time() < deadline and found is None:
-                    pump_for(0.5)
-                    for line in chat_feed[mark:]:
-                        hit = re.search(r"is at \[(-?\d+), (~|-?\d+), (-?\d+)\]", line)
-                        if hit:
-                            found = hit.groups()
-                            break
-                        if "Could not find" in line or "There is no" in line or "Unknown" in line:
-                            found = ()
-                            break
+                used = None
+                for cand in what.split("|"):
+                    kind_, _, ident = cand.strip().partition(":")
+                    mark = len(chat_feed)
+                    run_command("/locate {} {}".format(kind_, ident), verify=False)
+                    deadline = time.time() + float(o.get("timeout", 60))
+                    found = None
+                    while time.time() < deadline and found is None:
+                        pump_for(0.5)
+                        for line in chat_feed[mark:]:
+                            hit = re.search(r"is at \[(-?\d+), (~|-?\d+), (-?\d+)\]", line)
+                            if hit:
+                                found = hit.groups()
+                                break
+                            if "Could not find" in line or "There is no" in line or "Unknown" in line or "Incorrect" in line:
+                                found = ()
+                                break
+                    if found:
+                        used = cand.strip()
+                        break
                 if not found:
-                    print("GOTO {} failed: {}".format(what, "not found" if found == () else "no chat answer"),
-                          flush=True)
+                    print("GOTO {} failed: {}".format(what, "not found" if found == () else "no chat answer"), flush=True)
                     return False
                 x, y, z = int(found[0]), found[1], int(found[2])
-                yaw = float(o.get("yaw", 45))
-                back = float(o.get("back", 40))
-                dy = float(o.get("dy", 24))
-                fy = float(o.get("fy", 4))
-                dx = back * math.sin(math.radians(yaw))
-                dz = -back * math.cos(math.radians(yaw))
                 if o.get("abs") == "1":
-                    ty = (int(y) if y != "~" else 70) + dy
+                    yaw = float(o.get("yaw", 45))
                     pitch = float(o.get("pitch", 12))
-                    run_command("/tp @s {:.1f} {:.1f} {:.1f} {:.0f} {:.0f}".format(x + dx, ty, z + dz, yaw, pitch))
+                    mark = len(chat_feed)
+                    run_command("/spreadplayers {} {} 0 24 under 100 false @s".format(x, z))
+                    spread = any("Spread" in line for line in chat_feed[mark:])
+                    if spread:
+                        run_command("/tp @s ~ ~{:.1f} ~ {:.0f} {:.0f}".format(float(o.get("dy", 3)), yaw, pitch))
+                    else:
+                        ty = (int(y) if y != "~" else 70) + float(o.get("dy", 4))
+                        run_command("/tp @s {} {:.1f} {} {:.0f} {:.0f}".format(x, ty, z, yaw, pitch))
                 else:
-                    run_command("/tp @s {} 220 {}".format(x, z))
-                    pump_for(float(o.get("preload", 6)))
-                    run_command("/execute positioned {} 0 {} positioned over world_surface run tp @s ~{:.1f} ~{:.1f} ~{:.1f}"
-                                " facing ~ ~{:.1f} ~".format(x, z, dx, dy, dz, fy))
-                print("GOTO {} at {} {} {} -> offset {:.0f} {:.0f} {:.0f} yaw {:.0f}".format(
-                    what, x, y, z, dx, dy, dz, yaw), flush=True)
+                    place_camera(x, z, o)
+                print("GOTO {} at {} {} {}".format(used, x, y, z), flush=True)
                 return True
 
+            lost = [False]   # a goto failed: skip shots until the camera is placed again
             os.makedirs(os.path.join("build", "shots"), exist_ok=True)
             taken = 0
             for raw in a.shots.split(";"):
@@ -1838,9 +1894,29 @@ def main():
                     if kind == "cmd" and value:
                         run_command(value)
                     elif kind == "goto" and value:
-                        go_to(value)
+                        lost[0] = not go_to(value)
+                    elif kind == "here":
+                        lost[0] = False
+                    elif kind == "settle":
+                        # Wait for the visible chunks to finish building: the number of chunk
+                        # sections drawn per frame must hold still for 3 s (and 20 frames).
+                        limit = float(value or 30)
+                        t_start = time.time()
+                        last, since, frames0, draws = None, None, 0, 0
+                        while time.time() - t_start < limit:
+                            v = in_game("(function(g){ return g ? [g.terrainDraws || 0, g.frame || 0] : null; })(w.__mcWebGPU)",
+                                        timeout_sec=10)
+                            now = time.time()
+                            if isinstance(v, list) and len(v) == 2:
+                                draws = v[0]
+                                if v[0] != last:
+                                    last, since, frames0 = v[0], now, v[1]
+                                elif now - since >= 3.0 and v[1] - frames0 >= 20:
+                                    break
+                            pump_for(0.5)
+                        print("SETTLE {:.1f}s ({} sections)".format(time.time() - t_start, draws), flush=True)
                     elif kind == "at" and value:
-                        # at=X,Z@back=40,dy=24,yaw=45,fy=4: camera relative to the surface at X,Z (no /locate)
+                        # at=X,Z@back=40,dy=24,yaw=45,fy=4: camera placed like goto, around X,Z (no /locate)
                         where, _, opts = value.partition("@")
                         xs, _, zs = where.partition(",")
                         o = {}
@@ -1848,15 +1924,8 @@ def main():
                             k, _, v = part.partition("=")
                             if k.strip():
                                 o[k.strip()] = v.strip()
-                        x, z = int(float(xs)), int(float(zs))
-                        yaw = float(o.get("yaw", 45))
-                        back = float(o.get("back", 40))
-                        dx = back * math.sin(math.radians(yaw))
-                        dz = -back * math.cos(math.radians(yaw))
-                        run_command("/tp @s {} 220 {}".format(x, z))
-                        pump_for(float(o.get("preload", 8)))
-                        run_command("/execute positioned {} 0 {} positioned over world_surface run tp @s ~{:.1f} ~{:.1f} ~{:.1f}"
-                                    " facing ~ ~{:.1f} ~".format(x, z, dx, float(o.get("dy", 24)), dz, float(o.get("fy", 4))))
+                        place_camera(int(float(xs)), int(float(zs)), o)
+                        lost[0] = False
                     elif kind == "fx" and value:
                         r = in_game("(function(g){ if (!g || !g.setShaders) return 'no gpu'; g.setShaders(%s);"
                                     " return 'shaders ' + g.shaders; })(w.__mcWebGPU)" % ("true" if value == "1" else "false"))
@@ -1868,8 +1937,44 @@ def main():
                         print("JS {} => {}".format(value[:60], in_game(value)), flush=True)
                     elif kind == "key" and value:
                         press(value)
+                    elif kind == "char" and value:
+                        # A typed key with its real code (e opens the inventory).
+                        for ch in value:
+                            type_char(ch)
+                    elif kind in ("os", "page") and value and not lost[0]:
+                        # os: the whole screen, so a visible (CHROME_HEADLESS=0) browser window is
+                        # captured with its tab strip and address bar. page: the full page through
+                        # CDP, with the HTML shell on top of the game canvas.
+                        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", value)[:80]
+                        path = os.path.join("build", "shots", safe + ".jpg")
+                        data = None
+                        if kind == "os":
+                            if sys.platform == "darwin":
+                                subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'],
+                                               timeout=15, capture_output=True)
+                                time.sleep(0.8)
+                                subprocess.run(["screencapture", "-x", "-t", "jpg", path], timeout=60, check=True)
+                            else:
+                                subprocess.run(["import", "-window", "root", "-quality", "90", path], timeout=60, check=True)
+                            with open(path, "rb") as handle:
+                                data = handle.read()
+                        else:
+                            r = ws.call("Page.captureScreenshot", {"format": "jpeg", "quality": 92}, pump=pump, timeout_sec=60)
+                            b64 = r.get("result", {}).get("data")
+                            if b64:
+                                data = base64.b64decode(b64)
+                                with open(path, "wb") as handle:
+                                    handle.write(data)
+                        if data:
+                            emit_image(path, data)
+                            print("SHOT {} ({} bytes, {})".format(safe, len(data), kind), flush=True)
+                            taken += 1
+                        else:
+                            print("SHOT {} failed: no {} image".format(safe, kind), flush=True)
                     elif kind == "wait" and value:
                         time.sleep(float(value))
+                    elif kind in ("shot", "os", "page") and value and lost[0]:
+                        print("SHOT {} skipped: the camera is not at its target".format(value), flush=True)
                     elif kind == "shot" and value:
                         # JPEG (q 0.92) straight from the game canvas: a 1080p PNG
                         # is 3-5 MB, too big to echo many of them into a job log.
