@@ -2,11 +2,17 @@ name: Promo screenshots (real GPU)
 
 # Real screenshots of the browser build for promotion: each job boots the
 # client on an M1 runner (Metal), creates a fixed-seed world with commands
-# on, flies a spectator camera through sunrise / morning / noon / golden hour /
-# sunset / dusk / night / aerial views, a village, a landmark biome, the
-# Nether and the End, then shoots a few views in creative with the HUD and a
-# filled hotbar. Every view is shot twice in the same spot: vanilla look, then
-# browser shaders. A menus job grabs the title screen and world screens.
+# on, and shoots every view twice in the same spot: vanilla look, then the
+# Complementary Shaders Reimagined pack. Per seed: sunrise / morning / noon /
+# golden hour / sunset / dusk / night / aerial views, creative with the HUD,
+# a per-seed inventory and the pause menu (with the Shader Packs screen), survival
+# with hearts, hunger and armor, under water, a village (day, sunset, night), the
+# Dappled Forest and its Abandoned Camp, two structures, a river, a landmark biome,
+# the Nether, and on four seeds the End with the Ender Dragon. Before each pair the
+# job waits until the visible chunks are built. The camera is always placed clear of
+# the ground (never inside terrain). A menus job grabs the title and world screens,
+# and the browser jobs shoot a visible Chrome window (tab strip and address bar) on
+# matthewcodergamer.github.io, mapped to the build under test on the runner.
 # Images are echoed into the job log (MWIMG lines) and uploaded as artifacts.
 on:
   workflow_dispatch:
@@ -15,13 +21,17 @@ on:
         description: Run id of a passing "Verify real Minecraft client in browser" run (the wasm build)
         required: true
       f3:
-        description: "Include F3 debug screenshots (1 only for builds with the F3 fix)"
+        description: "Include extra F3 debug screenshots (1 only for builds with the F3 fix)"
         required: false
         default: "0"
       seeds:
         description: Space-separated world seeds
         required: false
         default: "34970160616342911 2048000174977238449 4833034338 314159268636552365 8888892703877335828 -2731590204247878605 -6885509182056127924 6889192652397090698 4531747349467873992 8667245532688270355"
+      random_seeds:
+        description: Extra random world seeds, shot like the seeds above
+        required: false
+        default: "5624768843049070482 1240873973403594937 6717740045279274252 -2688871361108137398"
       debug:
         description: "Also shoot the shader's shadow and ambient-occlusion masks (1 for tuning)"
         required: false
@@ -34,6 +44,10 @@ on:
         description: "macos-latest (real GPU), or ubuntu-latest (SwiftShader at 1280x720) when Mac runners are busy"
         required: false
         default: "macos-latest"
+      browser:
+        description: "1: also shoot a visible Chrome window on matthewcodergamer.github.io (Mac and Linux jobs)"
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -48,33 +62,53 @@ jobs:
       - id: m
         env:
           SEEDS: ${{ github.event.inputs.seeds }}
+          RANDOM_SEEDS: ${{ github.event.inputs.random_seeds }}
+          RUNNER: ${{ github.event.inputs.runner || 'macos-latest' }}
+          BROWSER: ${{ github.event.inputs.browser || '1' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
-          seeds = os.environ.get("SEEDS", "").split()
+          seeds = os.environ.get("SEEDS", "").split() + os.environ.get("RANDOM_SEEDS", "").split()
+          runner = os.environ.get("RUNNER") or "macos-latest"
           # A different landmark biome per seed, so the set covers the whole game.
           biomes = ["cherry_grove", "ice_spikes", "badlands", "bamboo_jungle", "mangrove_swamp",
-                    "mushroom_fields", "jagged_peaks", "pale_garden", "desert", "flower_forest"]
-          nether = ["soul_sand_valley", "basalt_deltas"]
+                    "mushroom_fields", "jagged_peaks", "pale_garden", "desert", "flower_forest",
+                    "meadow", "dark_forest", "snowy_taiga", "sunflower_plains"]
+          nether = ["soul_sand_valley", "basalt_deltas", "warped_forest"]
+          # Two structures per seed; the desert seed gets the desert ones.
+          structs = ["structure:minecraft:desert_pyramid", "structure:minecraft:pillager_outpost",
+                     "structure:minecraft:jungle_pyramid", "structure:minecraft:igloo",
+                     "structure:minecraft:trail_ruins", "structure:#minecraft:ruined_portal",
+                     "structure:minecraft:swamp_hut", "structure:minecraft:village_snowy",
+                     "structure:minecraft:village_savanna", "structure:minecraft:shipwreck_beached|structure:minecraft:shipwreck",
+                     "structure:minecraft:village_taiga", "structure:minecraft:village_desert"]
           # Landmarks with known coordinates (x,z) shown in the seed showcases.
           # 4531747349467873992: cherry grove over a valley village (CurseForge seed list).
           features = {"4833034338": "-997,238", "4531747349467873992": "25,575"}
           include = []
           for i, seed in enumerate(seeds):
-              include.append({"seed": seed, "biome": biomes[i % len(biomes)],
-                              "nether": nether[i % len(nether)], "end": "1" if i < 4 else "0",
-                              "feature": features.get(seed, "")})
-          include.append({"seed": "menus", "biome": "", "nether": "", "end": "0", "feature": ""})
+              biome = biomes[i % len(biomes)]
+              a, b = structs[i % len(structs)], structs[(i + 5) % len(structs)]
+              if biome == "desert":
+                  a, b = "structure:minecraft:desert_pyramid", "structure:minecraft:village_desert"
+              include.append({"seed": seed, "biome": biome, "nether": nether[i % len(nether)],
+                              "end": "1" if i < 4 else "0", "feature": features.get(seed, ""),
+                              "kit": str(i % 6), "structa": a, "structb": b, "os": runner})
+          blank = {"biome": "", "nether": "", "end": "0", "feature": "", "kit": "3", "structa": "", "structb": ""}
+          include.append(dict(blank, seed="menus", os=runner))
+          if os.environ.get("BROWSER", "1") == "1":
+              for name, osname in (("browser-mac", "macos-latest"), ("browser-linux", "ubuntu-latest")):
+                  include.append(dict(blank, seed=name, os=osname))
           print("matrix=" + json.dumps({"include": include}))
           PY
 
   shoot:
     needs: plan
-    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
-    timeout-minutes: 110
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 20
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     name: seed ${{ matrix.seed }}
     steps:
@@ -108,101 +142,219 @@ jobs:
           NETHER: ${{ matrix.nether }}
           END: ${{ matrix.end }}
           FEATURE: ${{ matrix.feature }}
+          KIT: ${{ matrix.kit }}
+          STRUCTA: ${{ matrix.structa }}
+          STRUCTB: ${{ matrix.structb }}
           DEBUG: ${{ github.event.inputs.debug }}
           F3: ${{ github.event.inputs.f3 }}
           VIEWS: ${{ github.event.inputs.views }}
-          RUNNER_KIND: ${{ github.event.inputs.runner || 'macos-latest' }}
+          RUNNER_KIND: ${{ matrix.os }}
         run: |
           set -euo pipefail
           mkdir -p build/shots
-          GPU_FLAG="--gpu"; WIN="1920,1080"; VIEWPORT="1920x1080"
+          GPU_FLAG="--gpu"; WIN="1920,1080"; VIEWPORT="--viewport 1920x1080"
           if [ "${RUNNER_KIND}" = "ubuntu-latest" ]; then
-            GPU_FLAG=""; WIN="1280,720"; VIEWPORT="1280x720"
+            GPU_FLAG=""; WIN="1280,720"; VIEWPORT="--viewport 1280x720"
             export CHROME="$(command -v google-chrome || command -v google-chrome-stable)"
           fi
-          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
-          trap "kill $!" EXIT
-          for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
+          HOST="http://127.0.0.1:8766"
+          case "${SEED}" in
+            browser-*)
+              # A visible Chrome window on https://matthewcodergamer.github.io/: the name maps to
+              # this machine, which serves the build under test with a certificate Chrome accepts
+              # through its SPKI hash (--test-type hides the flag warning bar).
+              python3 -m pip install --quiet cryptography
+              SPKI="$(python3 scripts/promo_tls.py gen build/tls matthewcodergamer.github.io)"
+              sudo -E "$(command -v python3)" scripts/promo_tls.py serve build/web 443 build/tls > build/https.log 2>&1 &
+              for i in $(seq 1 30); do curl -fsSk --resolve matthewcodergamer.github.io:443:127.0.0.1 -o /dev/null https://matthewcodergamer.github.io/game.html && break; sleep 1; done
+              export CHROME_HEADLESS=0
+              FLAGS="--host-resolver-rules='MAP matthewcodergamer.github.io 127.0.0.1' --ignore-certificate-errors-spki-list=${SPKI} --test-type --no-default-browser-check --disable-session-crashed-bubble --hide-crash-restore-bubble"
+              if [ "${RUNNER_KIND}" = "ubuntu-latest" ]; then
+                sudo apt-get install -y -qq xvfb imagemagick > /dev/null
+                Xvfb :99 -screen 0 1920x1080x24 > /dev/null 2>&1 &
+                export DISPLAY=:99
+                sleep 2
+                WIN="1920,1080"
+                FLAGS="${FLAGS} --window-position=0,0"
+              else
+                FLAGS="${FLAGS} --start-maximized"
+              fi
+              export CHROME_FLAGS="${FLAGS}"
+              VIEWPORT=""
+              HOST="https://matthewcodergamer.github.io"
+              ;;
+            *)
+              python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
+              trap "kill $!" EXIT
+              for i in $(seq 1 30); do curl -fsS -o /dev/null "${HOST}/game.html" && break; sleep 1; done
+              ;;
+          esac
           TAG="s${SEED}"
-          # pair NAME: the same view twice, vanilla look then browser shaders
-          pair() { printf ';fx=0;wait=2;shot=%s-%s-vanilla;fx=1;wait=5;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
+          # pair NAME: the same view twice once the chunks are built, vanilla look then shaders.
+          pair() { printf ';settle=45;fx=0;wait=1;shot=%s-%s-vanilla;fx=1;wait=4;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
+          # ospair NAME: the same, as whole-screen captures of the browser window.
+          ospair() { printf ';settle=60;fx=0;wait=2;os=%s-%s-vanilla;fx=1;wait=5;os=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
+          # move SECONDS: after a long teleport, let the chunks stream in.
+          move() { printf ';wait=6;settle=%s' "$1"; }
+          # The Shader Packs screen over the pause menu (HTML, so a page capture).
+          PACKS=";js=(w.document.getElementById('shaders-btn').click(), 1);wait=2;page=${TAG}-shader-packs-screen;js=(w.document.getElementById('sp-done').click(), 1);wait=1"
+          # A different inventory per seed: items given in creative and survival, the slot held,
+          # and the armor worn in survival.
+          KITS=(
+            "diamond_sword diamond_pickaxe torch*64 cherry_log*64 lantern*16 golden_apple*8 bread*16 map"
+            "netherite_sword bow arrow*64 shield cooked_beef*32 oak_log*64 crafting_table torch*64"
+            "trident fishing_rod spyglass compass bread*24 birch_planks*64 lantern*32 water_bucket"
+            "iron_axe crossbow firework_rocket*32 poplar_log*64 red_poplar_leaves*32 shelf_mushroom*16 campfire golden_carrot*16"
+            "diamond_shovel clock ender_pearl*16 glass*64 stone_bricks*64 sea_lantern*16 cake honey_bottle*8"
+            "netherite_pickaxe flint_and_steel obsidian*32 blaze_rod*8 mangrove_planks*64 soul_lantern*16 totem_of_undying cooked_salmon*24"
+          )
+          ARMORS=(iron diamond chainmail leather golden netherite)
+          SLOTS=(1 3 2 4 1 2)
+          SURV_SLOTS=(3 1 5 7 6 8)
+          K="${KIT:-0}"
+          kit() {
+            local it name count
+            for it in ${KITS[$K]}; do
+              name="${it%%\**}"; count="1"
+              [ "${it}" != "${name}" ] && count="${it#*\*}"
+              printf ';cmd=/give @s minecraft:%s %s' "${name}" "${count}"
+            done
+          }
+          armor() {
+            local a="${ARMORS[$K]}" s
+            for s in head:helmet chest:chestplate legs:leggings feet:boots; do
+              printf ';cmd=/item replace entity @s armor.%s with minecraft:%s_%s' "${s%%:*}" "${a}" "${s#*:}"
+            done
+          }
+          # Stand on the ground (not on leaves) where the camera is.
+          GROUND="/execute positioned over motion_blocking_no_leaves run tp @s ~ ~ ~"
+          BASE="${HOST}/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=off&tutorial=0&scale=1&shaders=0"
+          TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           F3_SHOT=""
           if [ "${F3:-0}" = "1" ]; then F3_SHOT=";key=F3;wait=3;fx=0;wait=3;shot=${TAG}-f3-vanilla;fx=1;wait=6;shot=${TAG}-f3-shaders;key=F3"; fi
-          BASE="http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tier=2&rd=12&clouds=off&tutorial=0&scale=1&shaders=0"
-          TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 6000; })(document.getElementById('mc-brain').contentWindow)"
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
             CREATE_READY="wait=(function(w){ var b = String(((w || {}).__mc || {})['boot-state'] || ''); if (b.indexOf('CreateWorldScreen') < 0) { window.__mcCreateAt = 0; return false; } if (!window.__mcCreateAt) window.__mcCreateAt = performance.now(); return performance.now() - window.__mcCreateAt > 2500; })(document.getElementById('mc-brain').contentWindow)"
             ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title-vanilla.png;click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
-            SHOTS="wait=12$(pair new-world-hud)${F3_SHOT};key=Escape;wait=2;shot=${TAG}-pause-menu;key=Escape"
+            SHOTS="wait=12$(pair new-world-hud)${F3_SHOT};key=Escape;wait=2;shot=${TAG}-pause-menu${PACKS};key=Escape"
+          elif [[ "$SEED" == browser-* ]]; then
+            # The cherry grove valley village seed, in creative.
+            URL="${BASE}&seed=4531747349467873992&name=MinecraftWeb&type=normal&mode=creative&commands=1"
+            ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
+            SHOTS="wait=10;js=(w.top.history.replaceState(null, '', '/'), 1);wait=1"
+            SHOTS="${SHOTS};cmd=/difficulty peaceful;cmd=/weather clear 999999$(kit);char=${SLOTS[$K]}"
+            SHOTS="${SHOTS};cmd=/time set 5000;cmd=${GROUND} 40 4$(ospair hud-world)"
+            SHOTS="${SHOTS};key=Escape;wait=2;os=${TAG}-pause-menu-shaders"
+            SHOTS="${SHOTS};js=(w.document.getElementById('shaders-btn').click(), 1);wait=2;os=${TAG}-shader-packs-screen;js=(w.document.getElementById('sp-done').click(), 1);wait=1;key=Escape;wait=1"
+            SHOTS="${SHOTS};char=e;wait=3$(ospair inventory);key=Escape;wait=1"
+            SHOTS="${SHOTS};cmd=/gamemode spectator;key=F1"
+            SHOTS="${SHOTS};cmd=/time set 4500;at=25,575@back=30,dy=22,yaw=30,fy=6$(move 90)$(ospair village)"
+            SHOTS="${SHOTS};cmd=/time set 11800;wait=3$(ospair village-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(ospair village-sunset)"
+            SHOTS="${SHOTS};cmd=/time set 18000;wait=3$(ospair village-night)"
+            SHOTS="${SHOTS};cmd=/time set 5000;goto=biome:minecraft:dappled_forest@back=36,dy=18,yaw=50,fy=6$(move 90)$(ospair dappled-forest)"
+            SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(ospair dappled-forest-sunset)"
+            SHOTS="${SHOTS};cmd=/time set 3000;key=F1;cmd=/gamemode survival;cmd=/clear @s$(kit)$(armor);char=${SURV_SLOTS[$K]};cmd=${GROUND} ~ 4$(ospair survival-dappled-forest);key=F1;cmd=/gamemode spectator"
+            SHOTS="${SHOTS};cmd=/time set 6000;cmd=/execute in minecraft:the_end run tp @s 62 88 62 135 6$(move 120)$(ospair end-pillars)"
+            DRAGON="/execute at @e[type=minecraft:ender_dragon,limit=1] run tp @s ~ ~8 ~38 facing entity @e[type=minecraft:ender_dragon,limit=1]"
+            SHOTS="${SHOTS};cmd=${DRAGON};wait=2;fx=0;wait=1;os=${TAG}-ender-dragon-vanilla;cmd=${DRAGON};wait=2;fx=1;wait=2;os=${TAG}-ender-dragon-shaders"
+            SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;cmd=/tp @s ~ ~3 ~ 45 8$(move 90)$(ospair nether)"
           else
             URL="${BASE}&seed=${SEED}&name=Promo${SEED}&type=normal&mode=creative&commands=1"
             ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
             SHOTS="wait=10"
-            SHOTS="${SHOTS};wait=4;cmd=/gamemode spectator;cmd=/weather clear 999999;key=F1;cmd=/tp @s ~ ~14 ~ 30 14;wait=8"
-            SHOTS="${SHOTS};cmd=/time set 600;cmd=/tp @s ~ ~ ~ 262 6;wait=5$(pair sunrise-glow)"
+            # Spectator camera 14 blocks over the top block at spawn (trees included): clear of everything.
+            SHOTS="${SHOTS};wait=4;cmd=/gamemode spectator;cmd=/weather clear 999999;cmd=/difficulty peaceful;key=F1"
+            SHOTS="${SHOTS};cmd=/execute positioned over world_surface run tp @s ~ ~14 ~ 30 14$(move 60)"
+            SHOTS="${SHOTS};cmd=/time set 600;cmd=/tp @s ~ ~ ~ 262 6;wait=3$(pair sunrise-glow)"
             if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-sunrise-glow-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
-            SHOTS="${SHOTS};cmd=/time set 1600;cmd=/tp @s ~ ~ ~ 95 12;wait=4$(pair morning-light)"
-            SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 16;wait=4$(pair noon)"
-            SHOTS="${SHOTS};cmd=/time set 3500;cmd=/tp @s ~ ~22 ~ 315 30;wait=10$(pair aerial)"
-            SHOTS="${SHOTS};cmd=/time set 11700;cmd=/tp @s ~ ~-22 ~ 88 8;wait=6$(pair golden-hour)"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 175 10;wait=4$(pair golden-side)"
+            SHOTS="${SHOTS};cmd=/time set 1600;cmd=/tp @s ~ ~ ~ 95 12;wait=3$(pair morning-light)"
+            SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 210 16;wait=3$(pair noon)"
+            # With a menu: the pause menu over the same view, then the Shader Packs screen.
+            SHOTS="${SHOTS};key=Escape;wait=2$(pair noon-pause-menu)${PACKS};key=Escape;wait=1"
+            SHOTS="${SHOTS};cmd=/time set 3500;cmd=/tp @s ~ ~22 ~ 315 30$(move 40)$(pair aerial)"
+            SHOTS="${SHOTS};cmd=/time set 11700;cmd=/tp @s ~ ~-22 ~ 88 8;wait=3$(pair golden-hour)"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 175 10;wait=3$(pair golden-side)"
             if [ "${DEBUG:-0}" = "1" ]; then
               SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 1);wait=4;shot=${TAG}-golden-side-debug-shadow;js=(w.__mcWebGPU.wfx.debug = 2);wait=4;shot=${TAG}-golden-side-debug-ao;js=(w.__mcWebGPU.wfx.debug = 0)"
             fi
-            SHOTS="${SHOTS};cmd=/time set 12350;cmd=/tp @s ~ ~ ~ 92 5;wait=4$(pair sunset)"
-            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 272 8;wait=4$(pair sunset-pink-sky)"
-            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-sunset-pink-sky-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
-            SHOTS="${SHOTS};cmd=/time set 13100;cmd=/tp @s ~ ~ ~ 95 4;wait=4$(pair dusk)"
-            SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 180 -20;wait=4$(pair night-sky)"
-            if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-night-sky-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
-            # In creative with the HUD: hotbar, hand and crosshair, standing on the ground at spawn.
-            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/give @s minecraft:diamond_sword;cmd=/give @s minecraft:diamond_pickaxe"
-            SHOTS="${SHOTS};cmd=/give @s minecraft:torch 64;cmd=/give @s minecraft:cherry_log 64;cmd=/give @s minecraft:lantern 16;cmd=/give @s minecraft:golden_apple 8"
-            SHOTS="${SHOTS};cmd=/time set 5000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15$(pair hud-day)"
+            SHOTS="${SHOTS};cmd=/time set 12350;cmd=/tp @s ~ ~ ~ 92 5;wait=3$(pair sunset)"
+            SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 272 8;wait=3$(pair sunset-pink-sky)"
+            SHOTS="${SHOTS};cmd=/time set 13100;cmd=/tp @s ~ ~ ~ 95 4;wait=3$(pair dusk)"
+            SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 180 -20;wait=3$(pair night-sky)"
+            # Creative with the HUD and this seed's inventory, standing on the ground at spawn.
+            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1$(kit);char=${SLOTS[$K]}"
+            SHOTS="${SHOTS};cmd=/time set 5000;cmd=${GROUND} 40 6$(move 30)$(pair hud-day)"
+            SHOTS="${SHOTS};char=e;wait=3$(pair hud-inventory);key=Escape;wait=1"
             if [ "${DEBUG:-0}" = "1" ]; then SHOTS="${SHOTS};js=(w.__mcWebGPU.wfx.debug = 3);wait=4;shot=${TAG}-hud-day-debug-depth;js=(w.__mcWebGPU.wfx.debug = 0)"; fi
-            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=15$(pair hud-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 92 2;wait=3$(pair hud-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 12500;wait=3$(pair hud-sunset)"
+            SHOTS="${SHOTS};cmd=/time set 18000;cmd=/tp @s ~ ~ ~ 200 4;wait=3$(pair hud-night)"
+            SHOTS="${SHOTS};key=Escape;wait=2$(pair hud-night-pause-menu);key=Escape;wait=1"
+            # Survival: hearts, hunger, armor and an XP bar, peaceful so nothing attacks.
+            SHOTS="${SHOTS};cmd=/gamemode survival;cmd=/clear @s$(kit)$(armor);cmd=/xp add @s 27 levels;char=${SURV_SLOTS[$K]}"
+            SHOTS="${SHOTS};cmd=/time set 2500;cmd=${GROUND} 130 3;wait=3$(pair survival-morning)"
+            SHOTS="${SHOTS};cmd=/time set 11900;cmd=/tp @s ~ ~ ~ 88 1;wait=3$(pair survival-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 18500;wait=3$(pair survival-night)"
             SHOTS="${SHOTS};key=F1;cmd=/gamemode spectator"
             # Under water over a coral reef at midday.
-            SHOTS="${SHOTS};cmd=/time set 6000;goto=biome:minecraft:warm_ocean@back=12,dy=-5,yaw=30,fy=-14;wait=30$(pair underwater)"
+            SHOTS="${SHOTS};cmd=/time set 6000;goto=biome:minecraft:warm_ocean@back=12,dy=-5,yaw=30,fy=-14$(move 90)$(pair underwater)"
             if [ "${VIEWS:-all}" != "quick" ]; then
-            SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=46,dy=24,yaw=40,fy=3;wait=35$(pair village)"
-            SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ ~-50 ~;wait=4$(pair village-sunset)"
-            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/time set 6000;cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ ~50 4;wait=15$(pair hud-village);key=F1;cmd=/gamemode spectator"
+            SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:village@back=46,dy=24,yaw=40,fy=3$(move 90)$(pair village)"
+            SHOTS="${SHOTS};cmd=/time set 12300;cmd=/tp @s ~ ~ ~ ~-50 ~;wait=3$(pair village-sunset)"
+            SHOTS="${SHOTS};cmd=/time set 18000;wait=3$(pair village-night)"
+            SHOTS="${SHOTS};cmd=/gamemode creative;key=F1;cmd=/time set 6000;cmd=${GROUND} ~50 4$(move 30)$(pair hud-village);key=F1;cmd=/gamemode spectator"
             if [ -n "${FEATURE}" ]; then
-              SHOTS="${SHOTS};cmd=/time set 4500;at=${FEATURE}@back=30,dy=22,yaw=30,fy=6;wait=35$(pair landmark)"
+              SHOTS="${SHOTS};cmd=/time set 4500;at=${FEATURE}@back=30,dy=22,yaw=30,fy=6$(move 90)$(pair landmark)"
               SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(pair landmark-sunset)"
             fi
-            SHOTS="${SHOTS};cmd=/time set 11800;goto=biome:minecraft:river@back=34,dy=12,yaw=95,fy=1;wait=30$(pair river-golden-hour)"
-            SHOTS="${SHOTS};cmd=/time set 5500;cmd=/tp @s ~ ~ ~ ~180 ~;wait=4$(pair river-day)"
-            SHOTS="${SHOTS};cmd=/time set 4000;goto=biome:minecraft:${BIOME}@back=30,dy=26,yaw=30,fy=6;wait=35$(pair ${BIOME})"
+            # The Dappled Forest (26.3): poplars, fallen logs, shelf mushrooms; its Abandoned Camp.
+            SHOTS="${SHOTS};cmd=/time set 5000;goto=biome:minecraft:dappled_forest@back=36,dy=18,yaw=50,fy=6$(move 90)$(pair dappled-forest)"
+            SHOTS="${SHOTS};cmd=/time set 11800;cmd=/tp @s ~ ~ ~ ~120 ~;wait=3$(pair dappled-forest-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(pair dappled-forest-sunset)"
+            SHOTS="${SHOTS};cmd=/time set 3500;key=F1;cmd=/gamemode survival;char=${SLOTS[$K]};cmd=${GROUND} ~ 3$(move 30)$(pair survival-dappled-forest);key=F1;cmd=/gamemode spectator"
+            SHOTS="${SHOTS};cmd=/time set 5000;goto=structure:#minecraft:abandoned_camp|structure:minecraft:abandoned_camp_dappled_forest|structure:minecraft:abandoned_camp@back=22,dy=12,yaw=140,fy=2$(move 90)$(pair abandoned-camp)"
+            SHOTS="${SHOTS};here"
+            # Two structures: the first at day and sunset, the second at golden hour.
+            SHOTS="${SHOTS};cmd=/time set 4500;goto=${STRUCTA}@back=34,dy=18,yaw=35,fy=4$(move 90)$(pair structure-$(echo "${STRUCTA}" | sed 's/.*://; s/|.*//'))"
+            SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(pair structure-$(echo "${STRUCTA}" | sed 's/.*://; s/|.*//')-sunset)"
+            SHOTS="${SHOTS};here;cmd=/time set 11700;goto=${STRUCTB}@back=34,dy=18,yaw=210,fy=4$(move 90)$(pair structure-$(echo "${STRUCTB}" | sed 's/.*://; s/|.*//'))"
+            SHOTS="${SHOTS};here"
+            SHOTS="${SHOTS};cmd=/time set 11800;goto=biome:minecraft:river@back=34,dy=12,yaw=95,fy=1$(move 90)$(pair river-golden-hour)"
+            SHOTS="${SHOTS};cmd=/time set 5500;cmd=/tp @s ~ ~ ~ ~180 ~;wait=3$(pair river-day)"
+            SHOTS="${SHOTS};here;cmd=/time set 4000;goto=biome:minecraft:${BIOME}@back=30,dy=26,yaw=30,fy=6$(move 90)$(pair ${BIOME})"
             SHOTS="${SHOTS};cmd=/time set 12300;wait=3$(pair ${BIOME}-sunset)"
+            SHOTS="${SHOTS};here"
             fi
             if [ "${VIEWS:-all}" != "quick" ]; then
-            SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run tp @s 0 80 0 45 10;wait=30$(pair nether)"
-            SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@abs=1,back=10,dy=4,yaw=60,pitch=8;wait=30$(pair nether-crimson)"
-            SHOTS="${SHOTS};goto=biome:minecraft:${NETHER}@abs=1,back=12,dy=6,yaw=120,pitch=12;wait=30$(pair nether-${NETHER})"
+            # The Nether: land on solid ground, then look out from a few blocks up.
+            SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;cmd=/tp @s ~ ~3 ~ 45 8$(move 90)$(pair nether)"
+            SHOTS="${SHOTS};goto=biome:minecraft:crimson_forest@abs=1,dy=3,yaw=60,pitch=8$(move 60)$(pair nether-crimson)"
+            SHOTS="${SHOTS};here;goto=biome:minecraft:${NETHER}@abs=1,dy=4,yaw=120,pitch=10$(move 60)$(pair nether-${NETHER})"
+            SHOTS="${SHOTS};here"
             fi
             if [ "${END:-0}" = "1" ]; then
-              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 62 88 62 135 6;wait=90$(pair end-pillars)"
-              SHOTS="${SHOTS};cmd=/tp @s 0 72 -78 0 -22;wait=10$(pair end-sky)"
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_end run tp @s 62 88 62 135 6;wait=60$(move 60)$(pair end-pillars)"
+              SHOTS="${SHOTS};cmd=/tp @s 0 76 -78 0 -22$(move 30)$(pair end-sky)"
+              # The Ender Dragon, from beside and above it (re-aimed before each shot: it moves).
+              DRAGON="/execute at @e[type=minecraft:ender_dragon,limit=1] run tp @s ~ ~8 ~38 facing entity @e[type=minecraft:ender_dragon,limit=1]"
+              DRAGON2="/execute at @e[type=minecraft:ender_dragon,limit=1] run tp @s ~-30 ~26 ~-30 facing entity @e[type=minecraft:ender_dragon,limit=1]"
+              SHOTS="${SHOTS};cmd=${DRAGON};wait=2;fx=0;wait=1;shot=${TAG}-ender-dragon-vanilla;cmd=${DRAGON};wait=2;fx=1;wait=2;shot=${TAG}-ender-dragon-shaders"
+              SHOTS="${SHOTS};cmd=${DRAGON2};wait=2;fx=0;wait=1;shot=${TAG}-ender-dragon-above-vanilla;cmd=${DRAGON2};wait=2;fx=1;wait=2;shot=${TAG}-ender-dragon-above-shaders"
             fi
             if [ "${VIEWS:-all}" != "quick" ]; then
             # F3 last: the debug screen's memory line can still trip a formatter bug in this build,
             # which stops the client; nothing after it would be usable.
-            SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 140 0;cmd=/gamemode creative;key=F1;cmd=/time set 6000"
-            SHOTS="${SHOTS};cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 40 6;wait=15;key=F3;wait=4$(pair hud-f3)"
+            SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 200 0$(move 60);cmd=/gamemode creative;key=F1;cmd=/time set 6000"
+            SHOTS="${SHOTS};cmd=${GROUND} 40 6$(move 30);key=F3;wait=4$(pair hud-f3)"
             if [ -n "${F3_SHOT}" ]; then
-              # F3 last, back at spawn in creative with the HUD at golden hour and at noon.
-              SHOTS="${SHOTS};cmd=/execute in minecraft:overworld run tp @s 0 200 0;wait=20;cmd=/gamemode creative;key=F1"
-              SHOTS="${SHOTS};cmd=/execute positioned ~ 0 ~ positioned over world_surface run tp @s ~ ~ ~ 92 4;cmd=/time set 11900;wait=20${F3_SHOT}"
-              SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 200 8;wait=15$(echo "${F3_SHOT}" | sed "s/-f3-/-f3-noon-/g");key=F1"
+              SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ 92 4;cmd=/time set 11900;wait=8${F3_SHOT}"
             fi
             fi
             SHOTS="${SHOTS};js=JSON.stringify({wfx: (function(x){ return x && {ran: x.ranFrame, tried: x.triedFrame, world: x.worldFrame, cam: x.camFrame, sun: x.sunFrame, failed: x.failed, layouts: [...x.layouts.keys()]}; })((w.__mcWebGPU || {}).wfx)})"
           fi
           python3 scripts/cdp.py "${URL}" \
-            ${GPU_FLAG} --emulate-focus --cpu-throttle 1 --window-size "${WIN}" --viewport "${VIEWPORT}" --dpr 1 --timeout 2400 \
+            ${GPU_FLAG} --emulate-focus --cpu-throttle 1 --window-size "${WIN}" ${VIEWPORT} --dpr 1 --timeout 2400 \
             --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --actions "${ACTIONS}" --actions-timeout 1500 \
@@ -217,4 +369,3 @@ jobs:
           name: promo-shots-${{ matrix.seed }}
           path: build/shots/
           if-no-files-found: warn
-          retention-days: 14

@@ -29,6 +29,8 @@
     pendingReadbacks: [],        // completed async readbacks to report to Java: callback ids
     readbacksInFlight: 0,
     frame: 0,
+    terrainDraws: 0,
+    terrainDrawsCur: 0,
     errors: [],
     stats: { draws: 0, passes: 0, submits: 0, bindGroups: 0, pipelines: 0,
       liveBuffers: 0, liveTextures: 0, liveViews: 0, liveSamplers: 0, livePipelines: 0,
@@ -1796,6 +1798,7 @@
   G.draw = function (vertexCount, instanceCount, firstVertex, firstInstance) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass++; return; }
+    if (s.pipeline && s.pipeline.wfxKind === 1) G.terrainDrawsCur++;
     if (G.shaders && s.pipeline && s.pipeline.wfxKind && wfxNote(s)) return;
     s.drawIndexed = false;
     if (!bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
@@ -1827,6 +1830,7 @@
   G.drawIndexed = function (indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass++; return; }
+    if (s.pipeline && s.pipeline.wfxKind === 1) G.terrainDrawsCur++;
     if (G.shaders && s.pipeline && s.pipeline.wfxKind && wfxNote(s)) return;
     s.drawIndexed = true;
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid++; return; }
@@ -1842,6 +1846,7 @@
   G.multiDrawIndexed = function (addr, drawCount) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
+    if (s.pipeline && s.pipeline.wfxKind === 1) G.terrainDrawsCur++;
     if (G.shaders && s.pipeline && s.pipeline.wfxKind && wfxNote(s)) return;
     s.drawIndexed = true;
     if (!s.index || !bindAndValidate()) { if (CHECK.on) pipeStats(s.pipeline).invalid += drawCount; return; }
@@ -1866,6 +1871,7 @@
   G.drawIndexedIndirect = function (bufId, offset, drawCount) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
+    if (s.pipeline && s.pipeline.wfxKind === 1) G.terrainDrawsCur++;
     if (G.shaders && s.pipeline && s.pipeline.wfxKind && wfxNote(s)) return;
     s.drawIndexed = true;
     if (BV.on) bindVertexBuffers(s, 0);
@@ -1889,6 +1895,7 @@
   G.drawIndirect = function (bufId, offset, drawCount) {
     const s = G.passState;
     if (!s) { if (CHECK.on) SUB.noPass += drawCount; return; }
+    if (s.pipeline && s.pipeline.wfxKind === 1) G.terrainDrawsCur++;
     if (G.shaders && s.pipeline && s.pipeline.wfxKind && wfxNote(s)) return;
     s.drawIndexed = false;
     if (BV.on) bindVertexBuffers(s, 0);
@@ -2995,11 +3002,6 @@ fn reflection(p: vec3<f32>, r: vec3<f32>, jitter: f32) -> vec4<f32> {
   }
   return vec4<f32>(0.0);
 }
-fn bright(c: vec3<f32>) -> vec3<f32> {
-  let m = max(c.r, max(c.g, c.b));
-  let sat = (m - min(c.r, min(c.g, c.b))) / max(m, 1e-4);
-  return c * smoothstep(0.62, 0.95, m) * (0.25 + 0.75 * smoothstep(0.25, 0.6, sat));
-}
 // Vanilla bakes a per-face shade into block vertex colors (up 1.0, down 0.5, north/south 0.8,
 // east/west 0.6); the library lights blocks with N.L instead, so that shade is divided out.
 fn vanillaFaceShade(wn: vec3<f32>) -> f32 {
@@ -3008,33 +3010,70 @@ fn vanillaFaceShade(wn: vec3<f32>) -> f32 {
   return clamp(s / max(w.x + w.y + w.z, 1e-4), 0.5, 1.0);
 }
 
-// Tonemap with the TM_* / T_* settings (linear in, display out): exposure, a white curve that
-// rolls highlights off instead of clipping (TM_WHITE_PATH), contrast around mid grey, dark
-// desaturation, the display gamma, then the BSL saturation and vibrance step.
-fn tonemap(c0: vec3<f32>) -> vec3<f32> {
-  var c = max(c0 * TM_EXPOSURE, vec3<f32>(0.0));
-  let wc = c / TM_WHITE_PATH;
-  c = c / pow(wc * wc + vec3<f32>(1.0), vec3<f32>(0.5));
-  c = 0.18 * pow(c / 0.18 + 1e-7, vec3<f32>(TM_CONTRAST));
-  let l = GetLuminance(c);
-  c = mix(c, vec3<f32>(l), TM_DARK_DESATURATION * (1.0 - smoothstep(0.0, 0.05, l)));
-  c = toSrgb(c);
-  let grayVibrance = (c.r + c.g + c.b) / 3.0;
+// composite5_tonemap.glsl: LinearToRGB, DoCompTonemap (Lottes 2016, modified for Complementary)
+// and DoBSLColorSaturation, verbatim apart from WGSL syntax. Falling-edge smoothsteps are
+// written as 1 - smoothstep (WGSL leaves edge0 > edge1 undefined).
+fn LinearToRGB(c0: vec3<f32>) -> vec3<f32> {
+  let c = max(c0, vec3<f32>(0.0));
+  let k = vec3<f32>(0.055);
+  return select((vec3<f32>(1.0) + k) * pow(c, vec3<f32>(1.0 / 2.4)) - k, 12.92 * c, c < vec3<f32>(0.0031308));
+}
+fn DoCompTonemap(c0: vec3<f32>) -> vec3<f32> {
+  let color = max(TM_EXPOSURE * c0, vec3<f32>(0.0));
+  let initialLuminance = GetLuminance(color);
+  let a = TM_CONTRAST;      // General Contrast
+  let d = 1.0;              // Roll-off control
+  let hdrMax = 8.0;         // Maximum input brightness
+  let midIn = 0.25;         // Input middle gray
+  let midOut = 0.25;        // Output middle gray
+  let a_d = a * d;
+  let hdrMaxA = pow(hdrMax, a);
+  let hdrMaxAD = pow(hdrMax, a_d);
+  let midInA = pow(midIn, a);
+  let midInAD = pow(midIn, a_d);
+  let HM1 = hdrMaxA * midOut;
+  let HM2 = hdrMaxAD - midInAD;
+  let b = (-midInA + HM1) / (HM2 * midOut);
+  let c = (hdrMaxAD * midInA - HM1 * midInAD) / (HM2 * midOut);
+  var colorOut = pow(color, vec3<f32>(a)) / (pow(color, vec3<f32>(a_d)) * b + c);
+  colorOut = LinearToRGB(colorOut);
+  // Remove tonemapping from darker colors for better readability
+  let darkLiftStart = 0.1;
+  let darkLiftMix = 0.75;
+  let darkLift = 1.0 - smoothstep(0.0, darkLiftStart, initialLuminance);
+  let smoothColor = pow(color, vec3<f32>(1.0 / 2.2));
+  colorOut = mix(colorOut, smoothColor, darkLift * darkLiftMix * max0(0.55 - abs(1.05 - TM_CONTRAST)) / 0.55);
+  // Path to White
+  let wpInputCurveStart = 0.0;
+  let wpInputCurveMax = 16.0;
+  let modifiedLuminance = pow(initialLuminance / wpInputCurveMax, 2.0 - TM_WHITE_PATH) * wpInputCurveMax;
+  let whitePath = smoothstep(wpInputCurveStart, wpInputCurveMax, modifiedLuminance);
+  colorOut = mix(colorOut, vec3<f32>(1.0), whitePath);
+  // Desaturate dark colors
+  let dpInputCurveStart = 0.1;
+  let desaturatePath = 1.0 - smoothstep(0.0, dpInputCurveStart, initialLuminance);
+  colorOut = mix(colorOut, vec3<f32>(GetLuminance(colorOut)), desaturatePath * TM_DARK_DESATURATION);
+  return clamp(colorOut, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
+  var color = c0;
+  let saturationFactor = T_SATURATION + 0.07;
+  let grayVibrance = (color.r + color.g + color.b) / 3.0;
   var graySaturation = grayVibrance;
-  if (T_SATURATION < 1.0) { graySaturation = GetLuminance(c); }
-  let mn = min(c.r, min(c.g, c.b));
-  let mx = max(c.r, max(c.g, c.b));
+  if (saturationFactor < 1.0) { graySaturation = dot(color, vec3<f32>(0.299, 0.587, 0.114)); }
+  let mn = min(color.r, min(color.g, color.b));
+  let mx = max(color.r, max(color.g, color.b));
   let sat = (1.0 - (mx - mn)) * (1.0 - mx) * grayVibrance * 5.0;
   let lightness = vec3<f32>((mn + mx) * 0.5);
-  c = mix(c, mix(c, lightness, 1.0 - T_VIBRANCE), sat);
-  c = mix(c, lightness, (1.0 - lightness) * (2.0 - T_VIBRANCE) / 2.0 * abs(T_VIBRANCE - 1.0));
-  c = c * T_SATURATION - graySaturation * (T_SATURATION - 1.0);
-  return c;
+  color = mix(color, mix(color, lightness, 1.0 - T_VIBRANCE), sat);
+  color = mix(color, lightness, (1.0 - lightness) * (2.0 - T_VIBRANCE) / 2.0 * abs(T_VIBRANCE - 1.0));
+  color = color * saturationFactor - graySaturation * (saturationFactor - 1.0);
+  return color;
 }
 
 // Color stages follow the library's pipeline: the deferred work (lighting, sky, stars,
 // clouds, fog) is in display space like its color constants; composite1 converts to linear
-// before volumetric light, the Nether storm and rainbows; bloom and the tonemap run on linear.
+// before volumetric light, the Nether storm and rainbows; bloom and composite5's tonemap run on linear.
 @fragment fn fs(i: VO) -> @location(0) vec4<f32> {
   let px = vec2<i32>(i.pos.xy);
   let uv = (vec2<f32>(px) + 0.5) / dims();
@@ -3272,31 +3311,30 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     lin += GetRainbow(wdir, select(length(p), 1e9, sky), sky, VdotU, jitter) * (1.0 - cloudA);
   }
 
-  // Bloom from light sources, and bloom fog (mist in rain, at night, in caves and water).
-  var glow = vec3<f32>(0.0);
+  // composite5 bloom: color = mix(color, blur, BLOOM_STRENGTH). With BLOOM_FOG, composite1
+  // multiplies the scene by GetBloomFog before the bloom pyramid is built and composite5
+  // divides it back out, so the blur carries the fog glow while the sharp image does not.
+  // The blur is two wide tap rings of the scene, carried through this pass's relighting.
   var blur = vec3<f32>(0.0);
-  let r = dims().y * 0.006;
+  let r = dims().y * 0.012;
   for (var k = 0; k < 12; k = k + 1) {
     let a = f32(k) * 0.5235988 + jitter * 0.52;
     let o = vec2<f32>(cos(a), sin(a)) * r / dims();
-    let s1 = toLin(textureSampleLevel(colorTex, linSamp, uv + o, 0.0).rgb);
-    let s2 = toLin(textureSampleLevel(colorTex, linSamp, uv + o * 2.4, 0.0).rgb);
-    glow += bright(s1) * 0.6 + bright(s2) * 0.4;
-    blur += s1 * 0.5 + s2 * 0.5;
+    blur += toLin(textureSampleLevel(colorTex, linSamp, uv + o, 0.0).rgb) * 0.5;
+    blur += toLin(textureSampleLevel(colorTex, linSamp, uv + o * 2.5, 0.0).rgb) * 0.5;
   }
-  lin += glow * (select(0.30, 0.55, dim == 1) * (BLOOM_STRENGTH / 0.12) / 12.0);
+  let baseL = max(toLin(base), vec3<f32>(1e-3));
+  let ratio = clamp(lin / baseL, vec3<f32>(0.0), vec3<f32>(8.0));
+  let bloomFog = GetBloomFog(select(length(p), 4096.0, sky), dim);
+  let bloomStrength = BLOOM_STRENGTH + 0.2 * u.biome.w;
   if (!sky) {
-    let baseL = max(toLin(base), vec3<f32>(1e-3));
-    let ratio = clamp(lin / baseL, vec3<f32>(0.0), vec3<f32>(4.0));
-    let bfog = GetBloomFog(length(p), dim);
-    let mist = clamp((bfog - 1.0) / bfog, 0.0, 0.6) * 0.5;
-    lin = mix(lin, max(lin, blur / 12.0 * ratio), mist);
     // IMAGE_SHARPENING on the scene's own detail.
     let nb = toLin(textureLoad(colorTex, px + vec2<i32>(1, 0), 0).rgb) + toLin(textureLoad(colorTex, px - vec2<i32>(1, 0), 0).rgb)
            + toLin(textureLoad(colorTex, px + vec2<i32>(0, 1), 0).rgb) + toLin(textureLoad(colorTex, px - vec2<i32>(0, 1), 0).rgb);
     let detail = (baseL - nb * 0.25) * (IMAGE_SHARPENING * 0.025);
     lin = max(lin + detail * ratio, vec3<f32>(0.0));
   }
+  lin = mix(lin, blur / 12.0 * ratio * bloomFog, bloomStrength);
 
   if (debug == 1) { return vec4<f32>(vec3<f32>(shadowOut), 1.0); }
   if (debug == 2) { return vec4<f32>(vec3<f32>(aoOut), 1.0); }
@@ -3305,7 +3343,7 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     return vec4<f32>(farD, clamp(length(viewPos(uv, d)) / 1024.0, 0.0, 1.0), clamp((1.0 - d) * 2000.0, 0.0, 1.0), 1.0);
   }
 
-  var o = tonemap(lin);
+  var o = DoBSLColorSaturation(DoCompTonemap(lin));
   // VIGNETTE_R
   let tcm = uv - vec2<f32>(0.5);
   o *= 1.0 - dot(tcm, tcm) * (1.0 - GetLuminance(o));
@@ -3912,6 +3950,9 @@ fn tonemap(c0: vec3<f32>) -> vec3<f32> {
     G.submit('present');
     const t1 = performance.now();
     G.frame++;
+    // Chunk sections drawn last frame: steady once the visible chunks are built (promo shots wait on it).
+    G.terrainDraws = G.terrainDrawsCur;
+    G.terrainDrawsCur = 0;
     G.presentMs = t1 - t0;
     G.presentAvg = G.presentAvg ? G.presentAvg * 0.9 + G.presentMs * 0.1 : G.presentMs;
     if (G.lastPresentAt) {
