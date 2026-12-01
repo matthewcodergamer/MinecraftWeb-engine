@@ -777,6 +777,23 @@ def main():
                         pump=pump, timeout_sec=timeout_sec)
             return r.get("result", {}).get("result", {}).get("value")
 
+        def js_await(expr, timeout_sec=30):
+            r = ws.call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True},
+                        pump=pump, timeout_sec=timeout_sec)
+            return r.get("result", {}).get("result", {}).get("value")
+
+        # The exact presented frame, copied out of the canvas texture by the WebGPU layer
+        # (G.captureImage). canvas.toDataURL can return parts of two frames on a WebGPU
+        # canvas, so it is only the fallback when the layer has no capture or times out.
+        frame_capture_js = """(async () => {
+            const f = document.getElementById('mc-brain');
+            const w = (f && f.contentWindow) || window;
+            const g = w.__mcWebGPU;
+            if (!g || !g.captureImage) return '';
+            const timeout = new Promise((resolve) => setTimeout(() => resolve(''), 8000));
+            try { return await Promise.race([g.captureImage('image/jpeg', 0.92), timeout]); } catch (e) { return ''; }
+        })()"""
+
         iframe_canvas_js = """(() => {
             const f = document.getElementById('mc-brain');
             const w = f && f.contentWindow;
@@ -1755,6 +1772,7 @@ def main():
                 return False
 
             cmd_sent = [None]
+            quiet_cmds = [False]   # command feedback is off: do not wait for replies
 
             def server_replies():
                 """Command feedback lines so far (every command used here prints exactly one)."""
@@ -1783,6 +1801,18 @@ def main():
                     time.sleep(0.3)
                     press("Enter")
                     wait_screen(lambda n: "ChatScreen" not in n, 15)
+                    # With command feedback turned off (clips: no chat lines in the picture) the
+                    # server sends no replies to wait for.
+                    if re.search(r"send_?[cC]ommand_?[fF]eedback\s+false", text):
+                        quiet_cmds[0] = True
+                    elif re.search(r"send_?[cC]ommand_?[fF]eedback\s+true", text):
+                        quiet_cmds[0] = False
+                        time.sleep(1.0)
+                        cmd_sent[0] = server_replies()
+                        return True
+                    if quiet_cmds[0]:
+                        time.sleep(0.4)
+                        return True
                     # The integrated server can answer many seconds later when the client
                     # runs at a few fps; wait until every command sent so far has been
                     # answered so a reply to an earlier command is never taken for this one.
@@ -1912,6 +1942,7 @@ def main():
                 return True
 
             lost = [False]   # a goto failed: skip shots until the camera is placed again
+            rec_name = [None]  # the clip being recorded (rec= ... recstop)
             os.makedirs(os.path.join("build", "shots"), exist_ok=True)
             taken = 0
             for raw in a.shots.split(";"):
@@ -1964,6 +1995,68 @@ def main():
                         print("JS {} => {}".format(value[:60], in_game(value)), flush=True)
                     elif kind == "key" and value:
                         press(value)
+                    elif kind in ("down", "up") and value:
+                        # Hold or release a key through the SDL shim (walking, sprinting, gliding).
+                        in_game("(w.__mcSDL && w.__mcSDL.injectKey(%s, %s), 1)" % (json.dumps(value), "true" if kind == "down" else "false"))
+                    elif kind == "tap" and value:
+                        in_game("(w.__mcSDL && (w.__mcSDL.injectKey(%s, true), w.setTimeout(function(){ w.__mcSDL.injectKey(%s, false); }, 90)), 1)"
+                                % (json.dumps(value), json.dumps(value)))
+                    elif kind == "btn" and value:
+                        # Mouse button click in the game: left (attack) or right (use: fireworks, shields).
+                        # btn=right800 holds it for 800 ms (raising a shield).
+                        b = 2 if value.startswith("r") else 0
+                        hold = int(re.sub(r"\D", "", value) or 90)
+                        in_game("(w.__mcSDL && (w.__mcSDL.injectButton(%d, true), w.setTimeout(function(){ w.__mcSDL.injectButton(%d, false); }, %d)), 1)"
+                                % (b, b, hold))
+                    elif kind == "pan" and value:
+                        # pan=yaw_deg_per_s,pitch_deg_per_s,seconds: a smooth camera turn driven from the
+                        # page's animation frames (0.15 degrees per mouse unit at default sensitivity),
+                        # running while the next steps (recording, waits) go on.
+                        yaw, pitch, secs = ([float(v) for v in value.split(",")] + [0, 0, 0])[:3]
+                        in_game("""(function(w){
+                            if (w.__mwPan) w.cancelAnimationFrame(w.__mwPan.id);
+                            var st = { id: 0, t: performance.now(), end: performance.now() + %f, ax: 0, ay: 0 };
+                            function f() {
+                              var now = performance.now(), dt = Math.min(now - st.t, 100) / 1000;
+                              st.t = now;
+                              if (now > st.end) { w.__mwPan = null; return; }
+                              st.ax += %f / 0.15 * dt; st.ay += %f / 0.15 * dt;
+                              var dx = Math.trunc(st.ax), dy = Math.trunc(st.ay);
+                              st.ax -= dx; st.ay -= dy;
+                              if ((dx || dy) && w.__mcSDL) w.__mcSDL.injectMouse(dx, dy);
+                              st.id = w.requestAnimationFrame(f);
+                            }
+                            st.id = w.requestAnimationFrame(f);
+                            w.__mwPan = st;
+                            return 1;
+                        })(w)""" % (secs * 1000.0, yaw, pitch))
+                    elif kind == "rec" and value:
+                        r = in_game("JSON.stringify(w.__mcWebGPU && w.__mcWebGPU.startRecording ? w.__mcWebGPU.startRecording({ fps: 60 }) : { ok: false, error: 'no recorder' })")
+                        rec_name[0] = re.sub(r"[^A-Za-z0-9_.-]+", "-", value)[:80]
+                        print("REC start {} {}".format(rec_name[0], r), flush=True)
+                    elif kind == "recstop":
+                        name = rec_name[0] or "clip"
+                        rec_name[0] = None
+                        brain = "(document.getElementById('mc-brain') && document.getElementById('mc-brain').contentWindow) || window"
+                        info = js_await("(async () => { const w = %s; return JSON.stringify(await w.__mcWebGPU.stopRecording()); })()" % brain,
+                                        timeout_sec=60)
+                        meta = json.loads(info) if isinstance(info, str) else {}
+                        size = int(meta.get("size") or 0)
+                        if not meta.get("ok") or not size:
+                            print("VIDEO {} failed: {}".format(name, info), flush=True)
+                        else:
+                            ext = ".mp4" if "mp4" in str(meta.get("mime")) else ".webm"
+                            os.makedirs(os.path.join("build", "videos"), exist_ok=True)
+                            vpath = os.path.join("build", "videos", name + ext)
+                            step = 3 * 1048576
+                            with open(vpath, "wb") as handle:
+                                for off in range(0, size, step):
+                                    b64 = js_await("(async () => { const w = %s; return await w.__mcWebGPU.recordingChunk(%d, %d); })()"
+                                                   % (brain, off, step), timeout_sec=60)
+                                    handle.write(base64.b64decode(b64 or ""))
+                            js_value("(function(){ const w = %s; return w.__mcWebGPU.dropRecording(); })()" % brain)
+                            print("VIDEO {} {} bytes {}s {} {}".format(vpath, os.path.getsize(vpath), meta.get("seconds"),
+                                  meta.get("mime"), meta.get("error") or "ok"), flush=True)
                     elif kind == "char" and value:
                         # A typed key with its real code (e opens the inventory).
                         for ch in value:
@@ -2007,9 +2100,12 @@ def main():
                         # is 3-5 MB, too big to echo many of them into a job log.
                         safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", value)[:80]
                         path = os.path.join("build", "shots", safe + ".jpg")
-                        url = js_value(iframe_canvas_js.replace("toDataURL('image/png')",
-                                                                "toDataURL('image/jpeg', 0.92)"),
-                                       timeout_sec=60)
+                        url = js_await(frame_capture_js, timeout_sec=30)
+                        if not (isinstance(url, str) and url.startswith("data:image/jpeg;base64,")):
+                            print("SHOT {}: exact-frame capture unavailable, using canvas.toDataURL".format(safe), flush=True)
+                            url = js_value(iframe_canvas_js.replace("toDataURL('image/png')",
+                                                                    "toDataURL('image/jpeg', 0.92)"),
+                                           timeout_sec=60)
                         if isinstance(url, str) and url.startswith("data:image/jpeg;base64,"):
                             data = base64.b64decode(url.split(",", 1)[1])
                             with open(path, "wb") as handle:
