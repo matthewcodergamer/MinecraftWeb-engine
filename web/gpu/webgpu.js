@@ -2019,10 +2019,143 @@
       G.context = canvas.getContext('webgpu');
       G.canvasFormat = navigator.gpu.getPreferredCanvasFormat();
     }
-    G.context.configure({ device: G.device, format: G.canvasFormat, alphaMode: 'opaque' });
+    G.context.configure(surfaceConfig());
     G.vsync = vsync;
     return true;
   };
+  function surfaceConfig() {
+    const c = { device: G.device, format: G.canvasFormat, alphaMode: 'opaque' };
+    if (CAP.copySrc) c.usage = TU.RENDER_ATTACHMENT | TU.COPY_SRC;
+    return c;
+  }
+
+  // ------------------------------------------------------------------ exact-frame capture
+  // Screenshots and video frames are copied out of the canvas texture in the same command
+  // buffer that draws the frame, so the image is exactly the frame that was presented.
+  // canvas.toDataURL on a WebGPU canvas reads whatever buffer the compositor last handed
+  // back and can return parts of two different frames (promo shots showed vanilla-looking
+  // rectangles inside shader frames). The canvas only gets COPY_SRC once a capture is asked
+  // for, so normal play keeps the default surface.
+  const CAP = { copySrc: false, want: [], pending: null };
+  G.captureFrame = function () {
+    return new Promise((resolve, reject) => {
+      if (!G.device || G.lost) { reject(new Error('no GPU device')); return; }
+      CAP.want.push({ resolve, reject });
+    });
+  };
+  /** JPEG (or PNG) data URL of the next presented frame. */
+  G.captureImage = async function (type, quality) {
+    const f = await G.captureFrame();
+    const oc = new OffscreenCanvas(f.width, f.height);
+    oc.getContext('2d').putImageData(new ImageData(f.data, f.width, f.height), 0, 0);
+    const blob = await oc.convertToBlob({ type: type || 'image/jpeg', quality: quality == null ? 0.92 : quality });
+    return await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+  };
+  // ------------------------------------------------------------------ clip recording (promo videos)
+  // The game canvas and the game's own sound (the Web Audio master bus, so footsteps, wind,
+  // mobs and blocks; streamed music is a cross-origin <audio> element and is not included)
+  // go to one MediaRecorder. MP4 (H.264/AAC) where Chrome records it, WebM otherwise.
+  const REC = { rec: null, chunks: [], blob: null, mime: '', audio: null, started: 0, error: '' };
+  G.startRecording = function (opts) {
+    opts = opts || {};
+    if (REC.rec) return { ok: false, error: 'already recording' };
+    const canvas = globalThis.__mcSDL && globalThis.__mcSDL.canvas;
+    if (!canvas || !canvas.captureStream || typeof MediaRecorder === 'undefined') return { ok: false, error: 'no MediaRecorder' };
+    const stream = canvas.captureStream(opts.fps || 60);
+    const a = globalThis.mcAudio;
+    REC.audio = null;
+    try {
+      if (a && a.unlock) a.unlock();
+      if (a && a.ctx && a.master && a.ctx.createMediaStreamDestination) {
+        const dest = a.ctx.createMediaStreamDestination();
+        a.master.connect(dest);
+        REC.audio = { master: a.master, dest };
+        for (const t of dest.stream.getAudioTracks()) stream.addTrack(t);
+      }
+    } catch (e) { REC.audio = null; }
+    const types = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4',
+      'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    REC.mime = types.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    REC.chunks = [];
+    REC.blob = null;
+    REC.error = '';
+    const rec = new MediaRecorder(stream, { mimeType: REC.mime || undefined, videoBitsPerSecond: opts.vbps || 16000000,
+      audioBitsPerSecond: opts.abps || 192000 });
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) REC.chunks.push(e.data); };
+    rec.onerror = (e) => { REC.error = String((e && e.error && e.error.message) || e); };
+    rec.start(1000);
+    REC.rec = rec;
+    REC.started = performance.now();
+    return { ok: true, mime: REC.mime, audio: !!REC.audio };
+  };
+  /** Stops the clip; resolves with its size and type. The bytes stay in memory for recordingChunk(). */
+  G.stopRecording = function () {
+    const rec = REC.rec;
+    if (!rec) return Promise.resolve({ ok: false, error: 'not recording' });
+    return new Promise((resolve) => {
+      rec.onstop = () => {
+        for (const t of rec.stream.getTracks()) t.stop();
+        if (REC.audio) { try { REC.audio.master.disconnect(REC.audio.dest); } catch (e) { /* already gone */ } }
+        REC.audio = null;
+        REC.rec = null;
+        REC.blob = new Blob(REC.chunks, { type: (REC.mime || 'video/webm').split(';')[0] });
+        REC.chunks = [];
+        resolve({ ok: true, size: REC.blob.size, mime: REC.blob.type, seconds: +((performance.now() - REC.started) / 1000).toFixed(2), error: REC.error });
+      };
+      rec.stop();
+    });
+  };
+  /** Base64 of bytes [offset, offset+length) of the last clip (read out over CDP in slices). */
+  G.recordingChunk = async function (offset, length) {
+    if (!REC.blob) return '';
+    const buf = new Uint8Array(await REC.blob.slice(offset, offset + length).arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
+    return btoa(bin);
+  };
+  G.dropRecording = function () { REC.blob = null; return true; };
+
+  function captureEnsureUsage() {
+    if (CAP.copySrc || !G.context) return;
+    CAP.copySrc = true;
+    G.context.configure(surfaceConfig());
+  }
+  function captureEncode(target) {
+    const w = target.width, h = target.height, bpr = Math.ceil(w * 4 / 256) * 256;
+    const buf = G.device.createBuffer({ size: bpr * h, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, label: 'frame capture' });
+    encoder().copyTextureToBuffer({ texture: target }, { buffer: buf, bytesPerRow: bpr }, { width: w, height: h });
+    CAP.pending = { buf, w, h, bpr, bgra: /^bgra/.test(String(target.format || G.canvasFormat)), reqs: CAP.want.splice(0) };
+  }
+  function captureCollect() {
+    const c = CAP.pending;
+    CAP.pending = null;
+    c.buf.mapAsync(GPUMapMode.READ).then(() => {
+      const src = new Uint8Array(c.buf.getMappedRange());
+      const out = new Uint8ClampedArray(c.w * c.h * 4);
+      for (let y = 0; y < c.h; y++) {
+        let si = y * c.bpr, di = y * c.w * 4;
+        if (c.bgra) {
+          for (let x = 0; x < c.w; x++, si += 4, di += 4) {
+            out[di] = src[si + 2]; out[di + 1] = src[si + 1]; out[di + 2] = src[si]; out[di + 3] = 255;
+          }
+        } else {
+          out.set(src.subarray(si, si + c.w * 4), di);
+          for (let x = 3; x < c.w * 4; x += 4) out[di + x] = 255;
+        }
+      }
+      c.buf.unmap();
+      c.buf.destroy();
+      for (const r of c.reqs) r.resolve({ width: c.w, height: c.h, data: out });
+    }, (e) => {
+      c.buf.destroy();
+      for (const r of c.reqs) r.reject(e);
+    });
+  }
 
   let blitPipeline = null, blitSampler = null;
   // ------------------------------------------------------------------ world shader (browser shaders)
@@ -3883,12 +4016,14 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
         bindGroup = v.postBindGroup;
       }
     }
+    if (CAP.want.length) captureEnsureUsage();
     const target = G.context.getCurrentTexture();
     const pass = encoder().beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bindGroup);
     pass.draw(3);
     pass.end();
+    if (CAP.want.length && CAP.copySrc && !CAP.pending) captureEncode(target);
   };
 
   G.snapshot = function () {
@@ -3968,6 +4103,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
   G.present = function () {
     const t0 = performance.now();
     G.submit('present');
+    if (CAP.pending) captureCollect();
     const t1 = performance.now();
     G.frame++;
     // Chunk sections drawn last frame: steady once the visible chunks are built (promo shots wait on it).
