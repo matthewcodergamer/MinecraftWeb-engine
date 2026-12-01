@@ -222,7 +222,7 @@ public final class ChunkBridge {
             try {
                 BlockPos eye = BlockPos.containing(minecraft.player.getEyePosition());
                 publishEyeLight(minecraft.level.getBrightness(LightLayer.SKY, eye),
-                        minecraft.level.getBrightness(LightLayer.BLOCK, eye));
+                        minecraft.level.getBrightness(LightLayer.BLOCK, eye), playerFlags(minecraft));
             } catch (Throwable ignored) {
             }
         }
@@ -316,9 +316,33 @@ public final class ChunkBridge {
      * test only sees the iframe's {@code __mc.stage}; this heartbeat distinguishes
      * "still reloading" from "reload finished but an onboarding screen is up".
      */
-    @JSBody(params = {"sky", "block"}, script = "var e = window.__mcEye || (window.__mcEye = {});"
-            + " e.sky = sky; e.block = block; e.t = performance.now();")
-    private static native void publishEyeLight(int sky, int block);
+    @JSBody(params = {"sky", "block", "flags"}, script = "var e = window.__mcEye || (window.__mcEye = {});"
+            + " e.sky = sky; e.block = block; e.flags = flags; e.t = performance.now();")
+    private static native void publishEyeLight(int sky, int block, int flags);
+
+    /**
+     * Player state for the Bedrock touch controls (web/touch.js), which swap buttons the way
+     * Bedrock does: fly up/down while flying, swim up/down in water, dismount while riding,
+     * the shield button only with a shield, the sprint button lit while sprinting.
+     * 1 flying, 2 may fly, 4 in water, 8 eyes under water, 16 riding, 32 sprinting,
+     * 64 crouching, 128 holding a shield, 256 something in the off hand, 512 using an item.
+     */
+    private static int playerFlags(Minecraft minecraft) {
+        net.minecraft.client.player.LocalPlayer p = minecraft.player;
+        int f = 0;
+        if (p.getAbilities().flying) f |= 1;
+        if (p.getAbilities().mayfly) f |= 2;
+        if (p.isInWater()) f |= 4;
+        if (p.isUnderWater()) f |= 8;
+        if (p.isPassenger()) f |= 16;
+        if (p.isSprinting()) f |= 32;
+        if (p.isCrouching()) f |= 64;
+        if (p.getMainHandItem().is(net.minecraft.world.item.Items.SHIELD)
+                || p.getOffhandItem().is(net.minecraft.world.item.Items.SHIELD)) f |= 128;
+        if (!p.getOffhandItem().isEmpty()) f |= 256;
+        if (p.isUsingItem()) f |= 512;
+        return f;
+    }
 
     private static void reportBootState(Minecraft minecraft) {
         long now = System.currentTimeMillis();
