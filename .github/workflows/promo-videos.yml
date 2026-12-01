@@ -167,7 +167,7 @@ jobs:
               ;;
             walk)
               # Open country, survival, sword and shield: first and third person, item stills.
-              SHOTS="${SHOTS};cmd=/time set 2500;goto=biome:minecraft:meadow|biome:minecraft:sunflower_plains|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
+              SHOTS="${SHOTS};cmd=/time set 2500;goto=biome:minecraft:cherry_grove|biome:minecraft:meadow@back=0,dy=2,yaw=60,fy=0"
               SHOTS="${SHOTS};${SURV};${ITEMS};cmd=${GROUND} ~ -2;wait=4;settle=60$(still sword-shield)"
               SHOTS="${SHOTS};btn=right5000;wait=0.6$(snap shield-raised)"
               SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:bow;cmd=/give @s minecraft:arrow 64;wait=1$(snap bow)"
@@ -215,7 +215,7 @@ jobs:
             nether-end)
               SHOTS="${SHOTS};${SURV};cmd=/effect give @s fire_resistance infinite 0 true"
               SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:netherite_sword;cmd=/item replace entity @s weapon.offhand with minecraft:shield"
-              SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;cmd=/tp @s ~ ~ ~ 45 4;wait=6;settle=60$(still nether-sword-shield)${QUIET}"
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;wait=20;cmd=/tp @s ~ ~ ~ 45 4;wait=6;settle=60;wait=12$(still nether-sword-shield)${QUIET}"
               SHOTS="${SHOTS}$(clip nether-walk-shaders-22s 22 1 "$(pan 9 0 22);$(sprintjump 20)")"
               SHOTS="${SHOTS}$(clip nether-third-vanilla-22s 22 0 "tap=F5;$(pan -9 0 22);$(sprintjump 20)");tap=F5;wait=0.3;tap=F5${LOUD}"
               SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/execute in minecraft:the_end run tp @s 40 90 40 135 8;wait=40;settle=60"
