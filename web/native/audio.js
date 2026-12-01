@@ -278,13 +278,35 @@
       };
     }
 
+    // Decoded sounds are kept in a least-recently-used cache with a byte budget.
+    // Unbounded, a long session kept every sound it ever played as raw PCM
+    // (about 190 KB per second of mono audio), which grew the page's memory for
+    // hours; Safari and phones get the smaller budget. A sound that is playing
+    // keeps its own buffer alive, so evicting it never cuts anything off.
+    bufferBudget() {
+      const d = window.__mcDevice;
+      return (d && d.lowMemory ? 24 : 64) * 1048576;
+    }
+
     bufferFor(def) {
       const key = def.fileKey;
-      if (this.buffers.has(key)) return Promise.resolve(this.buffers.get(key));
+      const hit = this.buffers.get(key);
+      if (hit) {
+        this.buffers.delete(key);
+        this.buffers.set(key, hit);
+        return Promise.resolve(hit);
+      }
       if (this.loading.has(key)) return this.loading.get(key);
       const pending = this.loadBuffer(def)
         .then((buffer) => {
           this.buffers.set(key, buffer);
+          this.bufferBytes = (this.bufferBytes || 0) + buffer.length * buffer.numberOfChannels * 4;
+          const budget = this.bufferBudget();
+          for (const [k, b] of this.buffers) {
+            if (this.bufferBytes <= budget || k === key) break;
+            this.buffers.delete(k);
+            this.bufferBytes -= b.length * b.numberOfChannels * 4;
+          }
           this.loading.delete(key);
           return buffer;
         })

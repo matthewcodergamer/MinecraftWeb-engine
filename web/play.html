@@ -35,15 +35,13 @@
     height: 46px;
     display: grid;
     place-items: center;
-    border-radius: 10px;
-    background: #8b5e3c;
-    border: 2px solid rgba(0, 0, 0, .35);
-    box-shadow: inset 0 2px #a9714b, 0 3px 12px rgba(0, 0, 0, .45);
+    background: none;
+    border: 0;
     text-decoration: none;
     transition: transform .15s ease, filter .15s ease;
   }
   #bmc:hover { transform: translateY(-2px) scale(1.04); filter: brightness(1.05); }
-  #bmc img { width: 28px; height: 28px; display: block; }
+  #bmc img { width: 34px; height: 34px; display: block; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .6)); }
   #bmc[hidden] { display: none; }
   /* Browser shaders toggle: next to the coffee badge on the title screen and
      the pause menu. The post-processing pass switches instantly; the warmer
@@ -102,7 +100,7 @@
 </head>
 <body>
 <a id="bmc" href="https://buymeacoffee.com/gamerstripd" target="_blank" rel="noopener"
-   aria-label="Buy me a coffee" title="Buy me a coffee"><img src="ui/bmc.svg?v=20261129b" alt=""></a>
+   aria-label="Buy me a coffee" title="Buy me a coffee"><img src="ui/bmc.svg?v=20261201a" alt=""></a>
 <button id="shaders-btn" class="mc-btn" type="button" hidden title="Shader Packs">Shader Packs...</button>
 <div id="shaderpacks" role="dialog" aria-modal="true" aria-label="Shader Packs" hidden>
   <h1>Shader Packs</h1>
@@ -128,10 +126,11 @@
 <script>
   // The badge belongs to the home screen, not the world HUD. Java publishes
   // its current screen in __mc['boot-state']; keep the icon only on TitleScreen.
-  // Shader packs work the way Iris does it in Java Edition: a "Shader Packs..."
-  // button in Options > Video Settings opens the shader pack screen (pick (off)
-  // or Complementary Shaders Reimagined, then Apply or Done), and in a world with
-  // no screen open O opens that screen and K toggles shaders. The choice is saved.
+  // Shader packs: a "Shader Packs..." button in the game's Options screen, under
+  // "Resource Packs..." (mcport.rt.patch.OptionsScreenPatches), opens the shader
+  // pack screen (pick (off) or Complementary Shaders Reimagined, then Apply or
+  // Done). In a world with no screen open O opens that screen and K toggles
+  // shaders, like Iris. The choice is saved.
   (function () {
     var badge = document.getElementById('bmc');
     var shadersBtn = document.getElementById('shaders-btn');
@@ -233,7 +232,8 @@
     function syncBadge() {
       var name = screenName(bootState());
       badge.hidden = name !== title || !screen.hidden;
-      shadersBtn.hidden = !/VideoSettingsScreen$/.test(name) || !screen.hidden;
+      // The game's own Options screen has the "Shader Packs..." button (under Resource Packs).
+      shadersBtn.hidden = true;
     }
     shadersBtn.addEventListener('click', function (e) { e.preventDefault(); open(); });
     window.__mcShaderPacks = { open: open, close: close, toggle: function () { setShaders(!shadersOn()); return shadersOn(); } };
@@ -245,14 +245,15 @@
 <div id="stats"></div>
 <script src="native/layout.js?v=20261129a"></script>
 <script src="native/layout-shaders.js?v=20261129a"></script>
-<script src="native/heap.js?v=20261201a"></script>
+<script src="native/heap.js?v=20261201b"></script>
 <script src="native/natives.js?v=20261129a"></script>
 <script src="native/sdl.js?v=20261129a"></script>
 <script src="native/shaders.js?v=20261129c"></script>
 <script src="native/stb.js?v=20261129a"></script>
-<script src="gpu/webgpu.js?v=20261201a"></script>
+<script src="gpu/webgpu.js?v=20261201b"></script>
 <script src="bridge.js"></script>
-<script src="native/audio.js?v=20261129a"></script>
+<script src="touch.js?v=20261201a"></script>
+<script src="native/audio.js?v=20261201a"></script>
 <script>
 // Host page of the browser port: loads the client jar's resources (packed from the user's own installation),
 // initialises the WebAssembly shader toolchain and the WebGPU device, then starts the real
