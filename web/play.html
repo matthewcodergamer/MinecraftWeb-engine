@@ -65,6 +65,12 @@
     min-width: 0; height: 46px;
   }
   #shaders-btn[hidden] { display: none; }
+  #sp-toast {
+    position: fixed; z-index: 70; top: max(14px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    font: 400 16px/1 'Minecraft', monospace; color: #fff; text-shadow: 2px 2px 0 #3f3f3f;
+    background: rgba(0, 0, 0, .6); border: 2px solid #555; padding: 10px 14px; pointer-events: none;
+  }
+  #sp-toast[hidden] { display: none; }
   #shaderpacks {
     position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; align-items: center;
     background: rgba(0, 0, 0, .45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
@@ -122,18 +128,34 @@
 <script>
   // The badge belongs to the home screen, not the world HUD. Java publishes
   // its current screen in __mc['boot-state']; keep the icon only on TitleScreen.
-  // The "Shader Packs..." button shows on the title screen and in the pause menu
-  // and opens the shader pack screen (Iris-style): pick (off) or Complementary
-  // Shaders Reimagined, then Apply or Done. The choice is saved like before.
+  // Shader packs work the way Iris does it in Java Edition: a "Shader Packs..."
+  // button in Options > Video Settings opens the shader pack screen (pick (off)
+  // or Complementary Shaders Reimagined, then Apply or Done), and in a world with
+  // no screen open O opens that screen and K toggles shaders. The choice is saved.
   (function () {
     var badge = document.getElementById('bmc');
     var shadersBtn = document.getElementById('shaders-btn');
     var screen = document.getElementById('shaderpacks');
     var entries = screen.querySelectorAll('.sp-entry');
     var toggle = document.getElementById('sp-toggle');
-    var title = 'screen=net.minecraft.client.gui.screens.TitleScreen';
-    var pause = 'screen=net.minecraft.client.gui.screens.PauseScreen';
+    var title = 'net.minecraft.client.gui.screens.TitleScreen';
     var selected = 'off';
+    function bootState() { return String((window.__mc && window.__mc['boot-state']) || ''); }
+    function screenName(boot) { var m = /(?:^| )screen=(\S+)/.exec(boot); return m ? m[1] : ''; }
+    function inWorldNoScreen() { var b = bootState(); return screenName(b) === 'null' && b.indexOf('level=true') >= 0; }
+    var toastEl = null, toastTimer = 0;
+    function toast(text) {
+      if (!toastEl) {
+        toastEl = document.createElement('div');
+        toastEl.id = 'sp-toast';
+        toastEl.setAttribute('role', 'status');
+        document.body.appendChild(toastEl);
+      }
+      toastEl.textContent = text;
+      toastEl.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toastEl.hidden = true; }, 1800);
+    }
     function shadersOn() {
       var g = window.__mcWebGPU;
       if (g && typeof g.shaders === 'boolean') return g.shaders;
@@ -179,20 +201,42 @@
     document.getElementById('sp-apply').addEventListener('click', function (e) { e.preventDefault(); apply(); });
     document.getElementById('sp-done').addEventListener('click', function (e) { e.preventDefault(); apply(); close(); });
     // While the screen is open its keys stay out of the game; Escape closes it.
+    // In a world with no screen open, Iris's default keys: O opens the shader
+    // pack screen, K toggles shaders on and off.
+    var swallowUp = '';
     window.addEventListener('keydown', function (e) {
-      if (screen.hidden) return;
+      if (!screen.hidden) {
+        e.stopImmediatePropagation();
+        if (e.key === 'Escape') { e.preventDefault(); close(); }
+        return;
+      }
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.code !== 'KeyO' && e.code !== 'KeyK')) return;
+      if (!inWorldNoScreen()) return;
+      e.preventDefault();
       e.stopImmediatePropagation();
-      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      swallowUp = e.code;
+      if (e.code === 'KeyO') {
+        if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+        open();
+      } else {
+        var on = !shadersOn();
+        setShaders(on);
+        toast('Shaders: ' + (on ? 'Enabled' : 'Disabled'));
+      }
     }, true);
-    window.addEventListener('keyup', function (e) { if (!screen.hidden) e.stopImmediatePropagation(); }, true);
+    window.addEventListener('keyup', function (e) {
+      if (!screen.hidden || e.code === swallowUp) {
+        if (e.code === swallowUp) swallowUp = '';
+        e.stopImmediatePropagation();
+      }
+    }, true);
     function syncBadge() {
-      var boot = String((window.__mc && window.__mc['boot-state']) || '');
-      var onMenu = boot.indexOf(title) >= 0 || boot.indexOf(pause) >= 0;
-      badge.hidden = boot.indexOf(title) < 0 || !screen.hidden;
-      shadersBtn.hidden = !onMenu || !screen.hidden;
-      if (!onMenu && !screen.hidden) screen.hidden = true;
+      var name = screenName(bootState());
+      badge.hidden = name !== title || !screen.hidden;
+      shadersBtn.hidden = !/VideoSettingsScreen$/.test(name) || !screen.hidden;
     }
     shadersBtn.addEventListener('click', function (e) { e.preventDefault(); open(); });
+    window.__mcShaderPacks = { open: open, close: close, toggle: function () { setShaders(!shadersOn()); return shadersOn(); } };
     syncBadge();
     setInterval(syncBadge, 500);
   })();

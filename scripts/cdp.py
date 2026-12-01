@@ -477,6 +477,9 @@ def main():
     ap.add_argument("--boot-heap-sample",
                     help="sample heap allocations over the same boot window and write the sampling profile here; "
                          "prints the live bytes per allocating function (HEAP lines)")
+    ap.add_argument("--alloc-profile",
+                    help="with --cpu-profile: also sample every allocation (collected or not) over the same window "
+                         "and write it here; the HEAP lines then rank functions by allocation volume")
     ap.add_argument("--load-profile-interval", type=int, default=2000,
                     help="sampling interval for --load-profile in microseconds (default 2000)")
     ap.add_argument("--cpu-profile-interval", type=int, default=1000,
@@ -1316,6 +1319,18 @@ def main():
             except (TimeoutError, EOFError, OSError) as exc:
                 print("PROFILE unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
                 return
+            alloc_on = False
+            if a.alloc_profile:
+                # Every sampled allocation, including the ones already collected: this is the
+                # allocation rate per function (what makes the heap saw-tooth), not live bytes.
+                try:
+                    ws.call("HeapProfiler.enable", pump=pump)
+                    ws.call("HeapProfiler.startSampling", {"samplingInterval": 32768,
+                            "includeObjectsCollectedByMajorGC": True, "includeObjectsCollectedByMinorGC": True},
+                            pump=pump, timeout_sec=30)
+                    alloc_on = True
+                except (TimeoutError, EOFError, OSError) as exc:
+                    print("ALLOC unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
             end = time.time() + seconds
             while time.time() < end:
                 if crashed["flag"]:
@@ -1347,6 +1362,18 @@ def main():
             except (TimeoutError, EOFError, OSError) as exc:
                 print("PROFILE stop failed: {}: {}".format(type(exc).__name__, exc), flush=True)
                 return
+            if alloc_on:
+                try:
+                    heap = ws.call("HeapProfiler.stopSampling", pump=pump, timeout_sec=120).get(
+                        "result", {}).get("profile")
+                    if heap:
+                        write_json(a.alloc_profile, heap)
+                        print("ALLOC sample over {:.0f}s -> {} (HEAP lines = bytes allocated, collected or not)".format(
+                            seconds, a.alloc_profile), flush=True)
+                        summarize_heap_sample(heap)
+                        print("ALLOC summary end", flush=True)
+                except (TimeoutError, EOFError, OSError) as exc:
+                    print("ALLOC stop failed: {}: {}".format(type(exc).__name__, exc), flush=True)
             try:
                 after = perf_metrics()
                 keys = ("TaskDuration", "ScriptDuration", "LayoutDuration",
