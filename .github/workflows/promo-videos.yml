@@ -154,18 +154,20 @@ jobs:
           SHOTS="wait=12;cmd=/weather clear 999999;cmd=/difficulty peaceful;cmd=/gamerule advance_time false"
           case "${JOB}" in
             forest)
-              # The Dappled Forest from a drone: spectator gliding just over the canopy, no HUD.
+              # The Dappled Forest from a drone: spectator circling just over the canopy, no HUD.
+              # The circle (12 degrees per second at a slowed fly speed) stays inside the loaded chunks.
               SHOTS="${SHOTS};cmd=/gamemode spectator;key=F1;cmd=/time set 3000"
-              SHOTS="${SHOTS};goto=biome:minecraft:dappled_forest@back=20,dy=14,yaw=40,fy=4;wait=6;settle=60$(still dappled-forest-canopy)${QUIET}"
-              SHOTS="${SHOTS}$(clip dappled-flyover-shaders-30s 30 1 "$(pan 4 0 30);$(hold KeyW 29)")"
-              SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ ~180 ~;wait=2;settle=40"
-              SHOTS="${SHOTS}$(clip dappled-flyover-vanilla-22s 22 0 "$(pan -4 0 22);$(hold KeyW 21)")"
-              SHOTS="${SHOTS};cmd=/time set 11800;cmd=/tp @s ~ ~ ~ ~90 6;wait=2;settle=40"
-              SHOTS="${SHOTS}$(clip dappled-golden-hour-shaders-31s 31 1 "$(pan 3 0 31);$(hold KeyW 30)");key=F1"
+              SHOTS="${SHOTS};goto=biome:minecraft:dappled_forest@back=20,dy=14,yaw=40,fy=4;wait=6;settle=60$(still dappled-forest-canopy)"
+              SHOTS="${SHOTS};cmd=/execute positioned over motion_blocking run tp @s ~ ~10 ~ ~ 12;wait=2;js=(function(){for(var i=0;i<4;i++)w.__mcSDL.injectWheel(0,-1);return 1;})();wait=3;settle=40${QUIET}"
+              SHOTS="${SHOTS}$(clip dappled-flyover-shaders-30s 30 1 "$(pan 12 0 30);$(hold KeyW 29)")"
+              SHOTS="${SHOTS};wait=2;settle=40"
+              SHOTS="${SHOTS}$(clip dappled-flyover-vanilla-22s 22 0 "$(pan -12 0 22);$(hold KeyW 21)")"
+              SHOTS="${SHOTS};cmd=/time set 11800;cmd=/execute positioned over motion_blocking run tp @s ~ ~10 ~ ~ 10;wait=2;settle=40"
+              SHOTS="${SHOTS}$(clip dappled-golden-hour-shaders-31s 31 1 "$(pan 12 0 31);$(hold KeyW 30)");key=F1"
               ;;
             walk)
               # Open country, survival, sword and shield: first and third person, item stills.
-              SHOTS="${SHOTS};cmd=/time set 2500;goto=biome:minecraft:sunflower_plains|biome:minecraft:meadow|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
+              SHOTS="${SHOTS};cmd=/time set 2500;goto=biome:minecraft:meadow|biome:minecraft:sunflower_plains|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
               SHOTS="${SHOTS};${SURV};${ITEMS};cmd=${GROUND} ~ -2;wait=4;settle=60$(still sword-shield)"
               SHOTS="${SHOTS};btn=right5000;wait=0.6$(snap shield-raised)"
               SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:bow;cmd=/give @s minecraft:arrow 64;wait=1$(snap bow)"
@@ -187,14 +189,16 @@ jobs:
               SHOTS="${SHOTS};cmd=/time set 4000;${SURV}"
               SHOTS="${SHOTS};cmd=/item replace entity @s armor.chest with minecraft:elytra;cmd=/item replace entity @s weapon.mainhand with minecraft:firework_rocket 64"
               SHOTS="${SHOTS};cmd=/execute positioned over world_surface run tp @s ~ ~4 ~;wait=4;settle=60${QUIET}"
-              SHOTS="${SHOTS};cmd=/effect give @s slow_falling 9 0 true;cmd=/execute positioned over world_surface run tp @s ~ ~90 ~ 0 10;wait=0.6;tap=Space;wait=0.4;btn=right;pan=13,0,40;wait=40"
+              SHOTS="${SHOTS};cmd=/effect give @s slow_falling 9 0 true;cmd=/execute positioned over world_surface run tp @s ~ ~150 ~ 0 6;wait=0.6;tap=Space;pan=20,0,40;wait=40"
               SHOTS="${SHOTS};cmd=/execute positioned over world_surface run tp @s ~ ~2 ~;wait=3;settle=60"
               for spec in "third-shaders-31s 31 1 third" "first-vanilla-30s 30 0 first" "first-shaders-22s 22 1 first" "third-vanilla-22s 22 0 third"; do
                 set -- $spec
                 VIEW=""; [ "$4" = "third" ] && VIEW="tap=F5;wait=0.5;"
                 BACK=""; [ "$4" = "third" ] && BACK=";tap=F5;wait=0.3;tap=F5"
-                SHOTS="${SHOTS};cmd=/effect give @s slow_falling 12 0 true;cmd=/execute positioned over world_surface run tp @s ~ ~90 ~ 0 10;wait=0.3"
-                SHOTS="${SHOTS}$(clip "elytra-$1" "$2" "$3" "${VIEW}wait=$(sc 0.5);tap=Space;wait=0.4;btn=right;$(pan 13 0 "$2")")${BACK}"
+                # High and shallow, no rocket, in a tight circle (20 degrees per second): the glide
+                # stays over chunks that are already built instead of outrunning the generator.
+                SHOTS="${SHOTS};cmd=/effect give @s slow_falling 12 0 true;cmd=/execute positioned over world_surface run tp @s ~ ~150 ~ 0 6;wait=0.3"
+                SHOTS="${SHOTS}$(clip "elytra-$1" "$2" "$3" "${VIEW}wait=$(sc 0.5);tap=Space;$(pan 20 0 "$2")")${BACK}"
                 SHOTS="${SHOTS};cmd=/execute positioned over world_surface run tp @s ~ ~2 ~;wait=3"
               done
               ;;
