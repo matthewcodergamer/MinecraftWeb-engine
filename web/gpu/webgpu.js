@@ -337,13 +337,32 @@
    * about. With ?transient=keep those leave the chunks allocated, so slices Java
    * obtained earlier in the same submit period are not handed out again.
    */
+  /**
+   * queue.writeBuffer of heap bytes. When the native heap is a resizable ArrayBuffer (it grows on
+   * demand, web/native/heap.js) WebGPU rejects it and its views, so the bytes go through one reused
+   * fixed staging buffer: one extra memcpy, no allocation. writeBuffer copies synchronously, so the
+   * staging buffer is free again as soon as the call returns.
+   */
+  let heapStage = null;
+  G.writeFromHeap = function (gbuf, dstOffset, srcAddr, n) {
+    const h = H();
+    if (!h.resizable) { G.queue.writeBuffer(gbuf, dstOffset, h.buffer, srcAddr, n); return; }
+    if (!heapStage || heapStage.length < n) {
+      let cap = heapStage ? heapStage.length : 1 << 20;
+      while (cap < n) cap *= 2;
+      heapStage = new Uint8Array(cap);
+    }
+    heapStage.set(h.u8.subarray(srcAddr, srcAddr + n));
+    G.queue.writeBuffer(gbuf, dstOffset, heapStage, 0, n);
+  };
+
   function flushTransient(hidden) {
     const keep = hidden && SUB.keep;
     for (const c of G.transient) {
       const from = keep ? 0 : c.dirtyFrom;
       if (c.used > from) {
         const n = c.used - from;
-        G.queue.writeBuffer(c.buf, from, H().buffer, c.shadow + from, n);
+        G.writeFromHeap(c.buf, from, c.shadow + from, n);
         G.stats.transientUploads++;
         G.stats.transientUploadBytes += n;
       }
@@ -852,7 +871,7 @@
         if (mirror) mirror.set(u8.subarray(b.shadow + start, b.shadow + start + Math.min(n, mirror.length - start)), start);
         if (isHeap(b)) noteHeapWrite(b, dstOffset, dstOffset + size, u8, b.shadow + dstOffset);
       }
-      G.queue.writeBuffer(b.buf, start, u8, b.shadow + start, n);
+      G.writeFromHeap(b.buf, start, b.shadow + start, n);
       return;
     }
     writeOrdered(b, dstOffset, srcAddr, size);
@@ -3888,6 +3907,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
       heapLimitMB: performance.memory ? Math.round(performance.memory.jsHeapSizeLimit / 1048576) : -1,
       nativeHeapMB: H() ? Math.round(H().inUse / 1048576) : -1,
       nativeHeapPeakMB: H() ? Math.round(H().peak / 1048576) : -1,
+      nativeHeapSizeMB: H() ? Math.round(H().size / 1048576) : -1, nativeHeapResizable: !!(H() && H().resizable),
       bufferWrites: s.bufferWrites, bufferWriteMB: +(s.bufferWriteBytes / 1048576).toFixed(1),
       textureWrites: s.textureWrites, textureWriteMB: +(s.textureWriteBytes / 1048576).toFixed(1),
       textureCopies: s.textureCopies, readbacks: s.readbacks,

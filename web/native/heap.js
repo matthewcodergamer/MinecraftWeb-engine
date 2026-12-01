@@ -1,29 +1,104 @@
 // Emulated native heap for LWJGL (mcport.lwjgl.BrowserMemoryBackend): one ArrayBuffer; a native address
 // is a byte offset into it, 0 is NULL. Allocator: 16-byte aligned blocks with a 16-byte header;
 // segregated free lists for small sizes, address-ordered coalescing free list for large ones.
+//
+// Growth: Chrome counts an ArrayBuffer's whole length in performance.memory.usedJSHeapSize (the F3
+// "Mem:" line), so the old fixed 768 MB reservation alone put the page near 1 GB although the game
+// uses ~210-230 MB of it at render distance 12. Where the browser supports resizable ArrayBuffers
+// the heap starts small and grows in place up to `max`. In-place growth keeps every view valid:
+// Java holds Int8Array views of the heap (TNativeHeapBuffers.wrap) and identifies heap buffers by
+// `view.buffer === heap.buffer`, so the buffer can never be swapped for a bigger copy. u8/i32/f32/dv
+// are length-tracking views and follow the growth. Web APIs reject views of a resizable buffer
+// (TextDecoder, TextEncoder.encodeInto, GPUQueue.writeBuffer...), so utf8/utf8e copy through fixed
+// buffers here and webgpu.js stages its heap uploads (G.writeFromHeap).
 'use strict';
 (function () {
   const HEADER = 16, MAGIC = 0x4d43484d; // 'MCHM'
   const SMALL_MAX = 4096;                 // payload sizes <= this use size classes of 16 bytes
   const PAGE = 4096;
+  const MB = 1048576, GROW_ALIGN = 16 * MB;
 
-  function create(size) {
-    const buffer = new ArrayBuffer(size);
+  /** A resizable buffer of `initial` bytes that can grow to `max`, or null when that is unavailable. */
+  function resizableBuffer(initial, max) {
+    for (let cap = max; cap >= initial && cap >= 256 * MB; cap = Math.floor(cap / 2 / GROW_ALIGN) * GROW_ALIGN) {
+      try {
+        const b = new ArrayBuffer(initial, { maxByteLength: cap });
+        if (b.resizable === true && b.maxByteLength === cap) return b;
+        return null; // the engine ignored maxByteLength: no resizable buffers here
+      } catch (e) {
+        // the address-space reservation failed (32-bit browsers): try a smaller ceiling
+      }
+    }
+    return null;
+  }
+
+  /** TextDecoder/TextEncoder front ends that accept views of a resizable heap. */
+  function textCodecs(resizable) {
+    const td = new TextDecoder('utf-8'), te = new TextEncoder();
+    if (!resizable) return { utf8: td, utf8e: te };
+    const onHeap = (v) => !!(v && v.buffer && v.buffer.resizable);
+    return {
+      utf8: {
+        encoding: td.encoding,
+        decode: (v, opts) => td.decode(onHeap(v) ? v.slice() : v, opts),
+      },
+      utf8e: {
+        encoding: te.encoding,
+        encode: (s) => te.encode(s),
+        encodeInto(s, v) {
+          if (!onHeap(v)) return te.encodeInto(s, v);
+          const bytes = te.encode(s);
+          if (bytes.length <= v.length) {
+            v.set(bytes);
+            return { read: String(s).length, written: bytes.length };
+          }
+          // truncate at a UTF-8 sequence boundary, as encodeInto does
+          let n = v.length;
+          while (n > 0 && (bytes[n] & 0xC0) === 0x80) n--;
+          v.set(bytes.subarray(0, n));
+          return { read: td.decode(bytes.subarray(0, n)).length, written: n };
+        },
+      },
+    };
+  }
+
+  function create(buffer) {
+    const resizable = buffer.resizable === true;
+    const codecs = textCodecs(resizable);
     const heap = {
       buffer,
-      size,
+      size: buffer.byteLength,
+      max: resizable ? buffer.maxByteLength : buffer.byteLength,
+      resizable,
+      grows: 0,
       u8: new Uint8Array(buffer),
       i32: new Int32Array(buffer),
       f32: new Float32Array(buffer),
       dv: new DataView(buffer),
-      utf8: new TextDecoder('utf-8'),
-      utf8e: new TextEncoder(),
+      utf8: codecs.utf8,
+      utf8e: codecs.utf8e,
       top: 64,            // bump pointer (first 64 bytes reserved so NULL is never handed out)
       small: [],          // small[classIndex] = array of free payload addresses
       large: [],          // sorted [{addr, size}] of free large blocks (addr = block start incl. header)
       inUse: 0,
       peak: 0,
     };
+
+    /** Grows the buffer in place so that `end` bytes fit; false when it cannot. */
+    function growTo(end) {
+      if (!heap.resizable || end > heap.max) return false;
+      const step = Math.max(32 * MB, heap.size >> 2);
+      const fit = (n) => Math.min(heap.max, Math.ceil(n / GROW_ALIGN) * GROW_ALIGN);
+      try {
+        heap.buffer.resize(fit(Math.max(end, heap.size + step)));
+      } catch (e) {
+        // not enough memory for a full step: take only what this allocation needs
+        try { heap.buffer.resize(fit(end)); } catch (e2) { return false; }
+      }
+      heap.size = heap.buffer.byteLength;
+      heap.grows++;
+      return heap.size >= end;
+    }
 
     function header(block, size, cls, payload) {
       const dv = heap.dv;
@@ -35,9 +110,9 @@
 
     function bump(size) {
       const block = heap.top;
-      if (block + size > heap.size) {
+      if (block + size > heap.size && !growTo(block + size)) {
         throw new Error('native heap exhausted: requested ' + size + ' bytes, in use ' + heap.inUse +
-          ' of ' + heap.size + ' (raise ?heapMB=)');
+          ' of ' + heap.size + (heap.resizable ? ' (max ' + heap.max + ')' : '') + ' (raise ?heapMB=)');
       }
       heap.top += size;
       return block;
@@ -92,6 +167,8 @@
 
     heap.malloc = function (n, align) {
       n = Math.max(1, Math.ceil(n));
+      // sizes are computed with 32-bit bit operations below; nothing near 2 GB can fit anyway
+      if (n > heap.max) throw new Error('native heap exhausted: requested ' + n + ' bytes, max ' + heap.max);
       align = align > 16 ? align : 16;
       const need = n + (align > 16 ? align : 0);
       let block, size, cls;
@@ -182,8 +259,17 @@
     return heap;
   }
 
+  // ?heapMB=N: a fixed N MB heap (the old behaviour, for debugging). ?heapGrow=0: the old fixed
+  // default. Otherwise start at 160 MB (128 on phones) and grow on demand up to just under 2 GB
+  // (1 GB on phones); Java addresses are signed 32-bit ints, so the heap must stay below 2^31.
+  // Browsers without resizable ArrayBuffers get the old fixed size.
   const params = new URLSearchParams(location.search);
   const mobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
-  const mb = +(params.get('heapMB') || (mobile ? 384 : 768));
-  globalThis.__mcHeap = create(mb * 1048576);
+  const fixedMB = +(params.get('heapMB') || 0);
+  const legacy = (mobile ? 384 : 768) * MB;
+  let buffer;
+  if (fixedMB > 0) buffer = new ArrayBuffer(fixedMB * MB);
+  else if (params.get('heapGrow') === '0') buffer = new ArrayBuffer(legacy);
+  else buffer = resizableBuffer((mobile ? 128 : 160) * MB, (mobile ? 1024 : 2032) * MB) || new ArrayBuffer(legacy);
+  globalThis.__mcHeap = create(buffer);
 })();

@@ -26,9 +26,15 @@ on:
       artifact_run_id:
         description: "Run id whose minecraft-web-client artifact to test (blank = newest build matching this commit's Java sources)"
         required: false
+      os:
+        description: "Runner for both scenarios (blank = macos-latest). ubuntu-latest has no GPU: compare CPU, heap and allocation numbers only"
+        required: false
+      wasm_opt:
+        description: "Experiment: Binaryen wasm-opt flags applied to the downloaded module before measuring (blank = none)"
+        required: false
 
 concurrency:
-  group: perf-mac-${{ github.ref }}
+  group: perf-mac-${{ github.ref }}-${{ github.event.inputs.os }}-${{ github.event.inputs.wasm_opt }}
   cancel-in-progress: true
 
 permissions:
@@ -116,7 +122,7 @@ jobs:
 
   mac:
     needs: pick-build
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event.inputs.os || matrix.os }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -166,6 +172,31 @@ jobs:
           cp artifact/* build/web/
           ls -la build/web/minecraft-java-edition-v26.3*
 
+      - name: Optimize the module with Binaryen (experiment)
+        if: ${{ github.event.inputs.wasm_opt != '' && github.event.inputs.wasm_opt != null }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAGS: ${{ github.event.inputs.wasm_opt }}
+        run: |
+          set -euo pipefail
+          case "$(uname -sm)" in
+            "Darwin arm64") pat='*arm64-macos.tar.gz' ;;
+            "Darwin x86_64") pat='*x86_64-macos.tar.gz' ;;
+            *) pat='*x86_64-linux.tar.gz' ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/binaryen"
+          gh release download -R WebAssembly/binaryen --pattern "$pat" --dir "$RUNNER_TEMP/binaryen"
+          tar xzf "$RUNNER_TEMP"/binaryen/*.tar.gz -C "$RUNNER_TEMP/binaryen"
+          WO=$(find "$RUNNER_TEMP/binaryen" -name wasm-opt -type f | head -1)
+          "$WO" --version
+          W=build/web/minecraft-java-edition-v26.3.wasm
+          before=$(wc -c < "$W")
+          start=$(date +%s)
+          # shellcheck disable=SC2086
+          "$WO" $FLAGS "$W" -o "$W.opt"
+          mv "$W.opt" "$W"
+          echo "WASMOPT flags=[$FLAGS] bytes $before -> $(wc -c < "$W") in $(( $(date +%s) - start ))s"
+
       - name: Machine
         run: |
           if [ "$(uname)" = "Darwin" ]; then
@@ -209,7 +240,7 @@ jobs:
             ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
           fi
           GPU_FLAG=""
-          if [ "$USE_GPU" = "1" ]; then GPU_FLAG="--gpu"; fi
+          if [ "$USE_GPU" = "1" ] && [ "$(uname)" = "Darwin" ]; then GPU_FLAG="--gpu"; fi
           if [ "$(uname)" != "Darwin" ]; then export CHROME=/usr/bin/google-chrome; fi
           python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0&tier=${TIER}${EXTRA}" \
             $GPU_FLAG \
@@ -221,6 +252,7 @@ jobs:
             --walk-seconds 45 \
             --soak-screenshot build/soak.png \
             --cpu-profile build/profile.json \
+            --alloc-profile build/alloc-profile.json \
             --load-profile build/load-profile.json \
             --boot-profile build/boot-profile.json \
             --boot-heap-sample build/boot-heap.json \
@@ -240,6 +272,6 @@ jobs:
           {
             echo "### ${{ matrix.name }}"
             echo '```'
-            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ )|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -400 || true
+            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -460 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
