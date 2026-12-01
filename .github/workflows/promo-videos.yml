@@ -20,7 +20,7 @@ on:
         required: false
         default: "promo-media"
       jobs:
-        description: "Space-separated job names (blank = all): forest elytra village nether-end survival ultrawide"
+        description: "Space-separated job names (blank = all): forest walk elytra village nether-end ultrawide"
         required: false
         default: ""
 
@@ -45,7 +45,7 @@ jobs:
               {"job": "elytra", "seed": "4531747349467873992", "win": "1920,1080"},
               {"job": "village", "seed": "4531747349467873992", "win": "1920,1080"},
               {"job": "nether-end", "seed": "4833034338", "win": "1920,1080"},
-              {"job": "survival", "seed": "34970160616342911", "win": "1920,1080"},
+              {"job": "walk", "seed": "34970160616342911", "win": "1920,1080"},
               {"job": "ultrawide", "seed": "314159268636552365", "win": "2560,1080"},
           ]
           only = os.environ.get("ONLY", "").split()
@@ -111,111 +111,127 @@ jobs:
           GROUND="/execute positioned over motion_blocking_no_leaves run tp @s ~ ~ ~"
           # Chat feedback off for the clips (both names: the rule was renamed to snake_case),
           # then 11 s so earlier chat lines have faded from the HUD.
-          QUIET=";cmd=/gamerule send_command_feedback false;cmd=/gamerule sendCommandFeedback false;wait=11"
-          LOUD=";cmd=/gamerule send_command_feedback true;cmd=/gamerule sendCommandFeedback true"
-          # still NAME: a pair of exact-frame screenshots, vanilla then shaders.
+          # Slow motion: the game runs at 1/SLOW speed (/tick rate) while a clip records, and the
+          # finished file is sped back up (video and sound), so a scene that renders at 12 fps
+          # plays back at 24 with the motion and the game sounds at their real pace.
+          SLOW=2
+          TICK=$(python3 -c "print(round(20/$SLOW, 2))")
+          sc() { python3 -c "print(round($1*$SLOW, 2))"; }
+          # Chat feedback off for the clips, then 11 s so earlier chat lines have faded from the HUD.
+          QUIET=";cmd=/gamerule send_command_feedback false;wait=11"
+          LOUD=";cmd=/gamerule send_command_feedback true;wait=1"
+          # still NAME: exact-frame screenshots once the chunks are built, vanilla then shaders.
           still() { printf ';settle=40;fx=0;wait=1;shot=%s-%s-vanilla;fx=1;wait=3;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
-          # clip NAME SECONDS FX STEPS: record SECONDS with shaders FX (0/1) while STEPS run (their
-          # waits count toward the length); a frame near the end is kept as the clip's thumbnail.
+          # snap NAME: the same pair right now (a raised shield, a moving dragon).
+          snap() { printf ';fx=0;wait=0.8;shot=%s-%s-vanilla;fx=1;wait=1.5;shot=%s-%s-shaders' "$TAG" "$1" "$TAG" "$1"; }
+          # pan YAW PITCH SECONDS: a camera turn in degrees per game second over SECONDS of clip.
+          pan() { printf 'pan=%s,%s,%s' "$(python3 -c "print(round($1/$SLOW, 3))")" "$(python3 -c "print(round($2/$SLOW, 3))")" "$(sc "$3")"; }
+          # clip NAME SECONDS FX STEPS: SECONDS of finished clip with shaders FX (0/1). STEPS run while
+          # it records (their waits count toward the length); a late frame is kept as a thumbnail.
           clip() {
             local name="$1" secs="$2" fx="$3" steps="$4" busy rest
             busy=$(python3 -c "import re,sys; print(sum(float(x) for x in re.findall(r'wait=([0-9.]+)', sys.argv[1])))" "$steps")
-            rest=$(python3 -c "print(max(0.0, round($secs - $busy - 1.0, 2)))")
-            printf ';fx=%s;wait=2;rec=%s-%s;%s;wait=%s;shot=%s-%s-thumb;wait=0.4;recstop' \
-              "$fx" "$TAG" "$name" "$steps" "$rest" "$TAG" "$name"
+            rest=$(python3 -c "print(max(0.0, round($secs*$SLOW - $busy - 1.0, 2)))")
+            printf ';fx=%s;wait=2;cmd=/tick rate %s;wait=1;rec=%s-%s;%s;wait=%s;shot=%s-%s-thumb;wait=0.4;recstop;cmd=/tick rate 20' \
+              "$fx" "$TICK" "$TAG" "$name" "$steps" "$rest" "$TAG" "$name"
           }
-          # sprintjump SECONDS: hold W + sprint and jump every 1.4 s (the usual way players move).
+          # sprintjump SECONDS: hold W + sprint and jump about every 1.4 game seconds.
           sprintjump() {
-            local n i out
+            local n i out step
             n=$(python3 -c "print(int($1/1.4))")
+            step=$(sc 1.4)
             out="down=KeyW;down=ControlLeft"
-            for i in $(seq 1 "$n"); do out="${out};tap=Space;wait=1.4"; done
+            for i in $(seq 1 "$n"); do out="${out};tap=Space;wait=${step}"; done
             printf '%s;up=ControlLeft;up=KeyW' "$out"
           }
-          BASE="${HOST}/game.html?wasm=1&adaptive=0&tier=2&rd=10&clouds=off&tutorial=0&scale=1&shaders=0"
+          # hold KEY SECONDS: keep a key down for SECONDS of clip.
+          hold() { printf 'down=%s;wait=%s;up=%s' "$1" "$(sc "$2")" "$1"; }
+          ITEMS="cmd=/item replace entity @s weapon.mainhand with minecraft:diamond_sword;cmd=/item replace entity @s weapon.offhand with minecraft:shield"
+          SURV="cmd=/gamemode survival;cmd=/effect give @s resistance infinite 255 true;cmd=/effect give @s saturation infinite 0 true"
+          BASE="${HOST}/game.html?wasm=1&adaptive=0&tier=2&rd=8&clouds=off&tutorial=0&scale=1&shaders=0"
           URL="${BASE}&seed=${SEED}&name=Clips${JOB}&type=normal&mode=creative&commands=1"
           ACTIONS="wait=window.__mc && document.body.classList.contains('java-ui')"
-          SHOTS="wait=12;cmd=/weather clear 999999;cmd=/difficulty peaceful;cmd=/gamerule doDaylightCycle false;cmd=/gamerule advance_time false"
+          SHOTS="wait=12;cmd=/weather clear 999999;cmd=/difficulty peaceful;cmd=/gamerule advance_time false"
           case "${JOB}" in
             forest)
-              # Dappled Forest: survival walk with a sword and shield, first person, both looks.
-              SHOTS="${SHOTS};cmd=/time set 3000;goto=biome:minecraft:dappled_forest@back=0,dy=2,yaw=40,fy=0;cmd=/gamemode survival"
-              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:diamond_sword;cmd=/item replace entity @s weapon.offhand with minecraft:shield"
-              SHOTS="${SHOTS};cmd=/effect give @s resistance infinite 255 true;cmd=${GROUND} ~ 2;wait=4;settle=60"
-              SHOTS="${SHOTS}$(still sword-shield)${QUIET}"
-              SHOTS="${SHOTS}$(clip walk-dappled-shaders-30s 30 1 "pan=8,0,30;$(sprintjump 28)")"
-              SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ ~180 ~;wait=3;settle=40"
-              SHOTS="${SHOTS}$(clip walk-dappled-vanilla-30s 30 0 "pan=-8,0,30;$(sprintjump 28)")"
-              SHOTS="${SHOTS};cmd=/time set 11900;wait=2;btn=right1500;wait=0.4$(still shield-up-golden-hour)"
-              SHOTS="${SHOTS}$(clip golden-hour-walk-shaders-22s 22 1 "pan=5,0,22;$(sprintjump 20)")"
+              # The Dappled Forest from a drone: spectator gliding just over the canopy, no HUD.
+              SHOTS="${SHOTS};cmd=/gamemode spectator;key=F1;cmd=/time set 3000"
+              SHOTS="${SHOTS};goto=biome:minecraft:dappled_forest@back=20,dy=14,yaw=40,fy=4;wait=6;settle=60$(still dappled-forest-canopy)${QUIET}"
+              SHOTS="${SHOTS}$(clip dappled-flyover-shaders-30s 30 1 "$(pan 4 0 30);$(hold KeyW 29)")"
+              SHOTS="${SHOTS};cmd=/tp @s ~ ~ ~ ~180 ~;wait=2;settle=40"
+              SHOTS="${SHOTS}$(clip dappled-flyover-vanilla-22s 22 0 "$(pan -4 0 22);$(hold KeyW 21)")"
+              SHOTS="${SHOTS};cmd=/time set 11800;cmd=/tp @s ~ ~ ~ ~90 6;wait=2;settle=40"
+              SHOTS="${SHOTS}$(clip dappled-golden-hour-shaders-31s 31 1 "$(pan 3 0 31);$(hold KeyW 30)");key=F1"
+              ;;
+            walk)
+              # Open country, survival, sword and shield: first and third person, item stills.
+              SHOTS="${SHOTS};cmd=/time set 2500;goto=biome:minecraft:sunflower_plains|biome:minecraft:meadow|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
+              SHOTS="${SHOTS};${SURV};${ITEMS};cmd=${GROUND} ~ -2;wait=4;settle=60$(still sword-shield)"
+              SHOTS="${SHOTS};btn=right5000;wait=0.6$(snap shield-raised)"
+              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:bow;cmd=/give @s minecraft:arrow 64;wait=1$(snap bow)"
+              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:trident;wait=1$(snap trident)"
+              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:netherite_pickaxe;wait=1$(snap pickaxe)"
+              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:diamond_sword"
+              for s in head:helmet chest:chestplate legs:leggings feet:boots; do SHOTS="${SHOTS};cmd=/item replace entity @s armor.${s%%:*} with minecraft:diamond_${s#*:}"; done
+              SHOTS="${SHOTS}${QUIET}"
+              SHOTS="${SHOTS}$(clip walk-plains-shaders-30s 30 1 "$(pan 5 0 30);$(sprintjump 28)")"
+              SHOTS="${SHOTS}$(clip walk-third-person-vanilla-22s 22 0 "tap=F5;$(pan -6 0 22);$(sprintjump 20)");tap=F5;wait=0.3;tap=F5"
+              SHOTS="${SHOTS};cmd=/time set 12000;wait=2"
+              SHOTS="${SHOTS}$(clip sunset-third-person-shaders-31s 31 1 "tap=F5;$(pan 5 0 31);$(sprintjump 29)");tap=F5;wait=0.3;tap=F5"
+              SHOTS="${SHOTS};cmd=/time set 18000;wait=2"
+              SHOTS="${SHOTS}$(clip night-shield-shaders-22s 22 1 "btn=right4000;$(pan -5 0 22);$(sprintjump 20)")"
               ;;
             elytra)
-              # Elytra glide in a circle over the spawn chunks (already loaded), one rocket to start.
-              SHOTS="${SHOTS};cmd=/time set 4000;cmd=/gamemode survival;cmd=/effect give @s resistance infinite 255 true"
+              # Elytra glide in a circle over the spawn chunks. A first loop (not recorded) builds the
+              # terrain along the path; the clips fly the same circle.
+              SHOTS="${SHOTS};cmd=/time set 4000;${SURV}"
               SHOTS="${SHOTS};cmd=/item replace entity @s armor.chest with minecraft:elytra;cmd=/item replace entity @s weapon.mainhand with minecraft:firework_rocket 64"
               SHOTS="${SHOTS};cmd=/execute positioned over world_surface run tp @s ~ ~4 ~;wait=4;settle=60${QUIET}"
+              SHOTS="${SHOTS};cmd=/effect give @s slow_falling 9 0 true;cmd=/execute positioned over world_surface run tp @s ~ ~90 ~ 0 10;wait=0.6;tap=Space;wait=0.4;btn=right;pan=13,0,40;wait=40"
+              SHOTS="${SHOTS};cmd=/execute positioned over world_surface run tp @s ~ ~2 ~;wait=3;settle=60"
               for spec in "third-shaders-31s 31 1 third" "first-vanilla-30s 30 0 first" "first-shaders-22s 22 1 first" "third-vanilla-22s 22 0 third"; do
                 set -- $spec
                 VIEW=""; [ "$4" = "third" ] && VIEW="tap=F5;wait=0.5;"
                 BACK=""; [ "$4" = "third" ] && BACK=";tap=F5;wait=0.3;tap=F5"
-                # Slow falling holds the player up while the clip starts; the elytra opens on the jump key.
-                SHOTS="${SHOTS};cmd=/effect give @s slow_falling 9 0 true;cmd=/execute positioned over world_surface run tp @s ~ ~90 ~ 0 10;wait=0.3"
-                SHOTS="${SHOTS}$(clip "elytra-$1" "$2" "$3" "${VIEW}wait=0.6;tap=Space;wait=0.4;btn=right;pan=13,0,$2")${BACK}"
+                SHOTS="${SHOTS};cmd=/effect give @s slow_falling 12 0 true;cmd=/execute positioned over world_surface run tp @s ~ ~90 ~ 0 10;wait=0.3"
+                SHOTS="${SHOTS}$(clip "elytra-$1" "$2" "$3" "${VIEW}wait=$(sc 0.5);tap=Space;wait=0.4;btn=right;$(pan 13 0 "$2")")${BACK}"
                 SHOTS="${SHOTS};cmd=/execute positioned over world_surface run tp @s ~ ~2 ~;wait=3"
               done
               ;;
             village)
-              # The cherry-grove valley village: third person sprint through it, then a sunset pan.
-              SHOTS="${SHOTS};cmd=/time set 5000;at=25,575@back=0,dy=2,yaw=30,fy=0;cmd=/gamemode survival;cmd=/effect give @s resistance infinite 255 true"
+              SHOTS="${SHOTS};cmd=/time set 5000;at=25,575@back=0,dy=2,yaw=30,fy=0;${SURV}"
               SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:iron_sword;cmd=/item replace entity @s weapon.offhand with minecraft:torch 32"
-              SHOTS="${SHOTS};cmd=${GROUND} ~ 2;wait=4;settle=60$(still village-sword-torch)${QUIET}"
-              SHOTS="${SHOTS}$(clip village-third-shaders-31s 31 1 "tap=F5;pan=10,0,31;$(sprintjump 29)");tap=F5;wait=0.3;tap=F5"
-              SHOTS="${SHOTS}$(clip village-first-vanilla-30s 30 0 "pan=-10,0,30;$(sprintjump 28)")"
+              SHOTS="${SHOTS};cmd=${GROUND} ~ -2;wait=4;settle=60$(still village-sword-torch)${QUIET}"
+              SHOTS="${SHOTS}$(clip village-third-shaders-31s 31 1 "tap=F5;$(pan 8 0 31);$(sprintjump 29)");tap=F5;wait=0.3;tap=F5"
+              SHOTS="${SHOTS}$(clip village-first-vanilla-30s 30 0 "$(pan -8 0 30);$(sprintjump 28)")"
               SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/execute positioned over world_surface run tp @s ~ ~24 ~ 70 12;cmd=/time set 12100;key=F1;wait=3;settle=60"
-              SHOTS="${SHOTS}$(clip sunset-pan-shaders-22s 22 1 "pan=6,0,22")"
-              SHOTS="${SHOTS}$(clip sunset-pan-vanilla-22s 22 0 "pan=-6,0,22")"
-              SHOTS="${SHOTS};key=F1"
+              SHOTS="${SHOTS}$(clip sunset-pan-shaders-22s 22 1 "$(pan 6 0 22)")"
+              SHOTS="${SHOTS}$(clip sunset-pan-vanilla-22s 22 0 "$(pan -6 0 22)");key=F1"
               ;;
             nether-end)
-              SHOTS="${SHOTS};cmd=/gamemode survival;cmd=/effect give @s resistance infinite 255 true;cmd=/effect give @s fire_resistance infinite 0 true"
+              SHOTS="${SHOTS};${SURV};cmd=/effect give @s fire_resistance infinite 0 true"
               SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:netherite_sword;cmd=/item replace entity @s weapon.offhand with minecraft:shield"
-              SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;wait=6;settle=60$(still nether-sword-shield)${QUIET}"
-              SHOTS="${SHOTS}$(clip nether-walk-shaders-22s 22 1 "pan=9,0,22;$(sprintjump 20)")"
-              SHOTS="${SHOTS}$(clip nether-third-vanilla-22s 22 0 "tap=F5;pan=-9,0,22;$(sprintjump 20)");tap=F5;wait=0.3;tap=F5${LOUD}"
+              SHOTS="${SHOTS};cmd=/execute in minecraft:the_nether run spreadplayers 0 0 0 24 under 100 false @s;cmd=/tp @s ~ ~ ~ 45 4;wait=6;settle=60$(still nether-sword-shield)${QUIET}"
+              SHOTS="${SHOTS}$(clip nether-walk-shaders-22s 22 1 "$(pan 9 0 22);$(sprintjump 20)")"
+              SHOTS="${SHOTS}$(clip nether-third-vanilla-22s 22 0 "tap=F5;$(pan -9 0 22);$(sprintjump 20)");tap=F5;wait=0.3;tap=F5${LOUD}"
               SHOTS="${SHOTS};cmd=/gamemode spectator;cmd=/execute in minecraft:the_end run tp @s 40 90 40 135 8;wait=40;settle=60"
               DRAGON="/execute at @e[type=minecraft:ender_dragon,limit=1] run tp @s ~-24 ~14 ~-24 facing entity @e[type=minecraft:ender_dragon,limit=1]"
-              SHOTS="${SHOTS};cmd=${DRAGON};wait=2$(still ender-dragon)${QUIET};key=F1"
-              SHOTS="${SHOTS}$(clip end-dragon-shaders-30s 30 1 "pan=7,0,30")"
+              SHOTS="${SHOTS};cmd=${DRAGON};wait=1$(snap ender-dragon);cmd=${DRAGON};wait=1;key=F1${QUIET}"
+              SHOTS="${SHOTS}$(clip end-dragon-shaders-30s 30 1 "$(pan 7 0 30)")"
               SHOTS="${SHOTS};cmd=/tp @s 0 100 -60 0 20;wait=4"
-              SHOTS="${SHOTS}$(clip end-island-vanilla-22s 22 0 "pan=-7,0,22");key=F1"
-              ;;
-            survival)
-              # Survival at night and morning with a shield up, sword out, HUD on.
-              SHOTS="${SHOTS};cmd=/gamemode survival;cmd=/effect give @s resistance infinite 255 true;cmd=/xp add @s 30 levels"
-              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:diamond_sword;cmd=/item replace entity @s weapon.offhand with minecraft:shield"
-              for s in head:helmet chest:chestplate legs:leggings feet:boots; do SHOTS="${SHOTS};cmd=/item replace entity @s armor.${s%%:*} with minecraft:diamond_${s#*:}"; done
-              SHOTS="${SHOTS};cmd=/time set 1500;cmd=${GROUND} 60 4;wait=4;settle=60$(still morning-sword-shield)"
-              SHOTS="${SHOTS};btn=right2500;wait=0.5$(still morning-shield-raised)"
-              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:bow;cmd=/give @s minecraft:arrow 64;wait=1$(still morning-bow)"
-              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:trident;wait=1$(still morning-trident)"
-              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:diamond_pickaxe;wait=1$(still morning-pickaxe)"
-              SHOTS="${SHOTS};cmd=/item replace entity @s weapon.mainhand with minecraft:diamond_sword${QUIET}"
-              SHOTS="${SHOTS}$(clip survival-morning-shaders-30s 30 1 "pan=6,0,30;$(sprintjump 28)")"
-              SHOTS="${SHOTS};cmd=/time set 18000;wait=3"
-              SHOTS="${SHOTS}$(clip survival-night-vanilla-22s 22 0 "btn=right3000;pan=-6,0,22;$(sprintjump 20)")"
-              SHOTS="${SHOTS}$(clip survival-night-third-shaders-22s 22 1 "tap=F5;pan=6,0,22;$(sprintjump 20)");tap=F5;wait=0.3;tap=F5"
+              SHOTS="${SHOTS}$(clip end-island-vanilla-22s 22 0 "$(pan -7 0 22)");key=F1"
               ;;
             ultrawide)
-              # 21:9: wide stills and a slow pan, spectator with no HUD.
+              # 21:9: wide stills and slow pans, spectator with no HUD.
               SHOTS="${SHOTS};cmd=/gamemode spectator;key=F1;cmd=/execute positioned over world_surface run tp @s ~ ~16 ~ 30 10;wait=4;settle=60"
               SHOTS="${SHOTS};cmd=/time set 1200;cmd=/tp @s ~ ~ ~ 262 6;wait=3$(still wide-sunrise)"
               SHOTS="${SHOTS};cmd=/time set 6000;cmd=/tp @s ~ ~ ~ 200 12;wait=3$(still wide-noon)"
               SHOTS="${SHOTS};cmd=/time set 11800;cmd=/tp @s ~ ~ ~ 88 6;wait=3$(still wide-golden-hour)"
               SHOTS="${SHOTS};cmd=/time set 12350;cmd=/tp @s ~ ~ ~ 92 5;wait=3$(still wide-sunset)"
-              SHOTS="${SHOTS}${QUIET}$(clip wide-sunset-pan-shaders-31s 31 1 "pan=5,0,31")"
-              SHOTS="${SHOTS};cmd=/time set 5000;wait=3$(clip wide-day-pan-vanilla-22s 22 0 "pan=-5,0,22")"
               SHOTS="${SHOTS};goto=biome:minecraft:cherry_grove@back=30,dy=20,yaw=40,fy=6;wait=6;settle=60;cmd=/time set 4500$(still wide-cherry-grove)"
-              SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(still wide-cherry-grove-sunset)"
+              SHOTS="${SHOTS};cmd=/time set 12200;wait=3$(still wide-cherry-grove-sunset)${QUIET}"
+              SHOTS="${SHOTS}$(clip wide-cherry-sunset-pan-shaders-31s 31 1 "$(pan 5 0 31)")"
+              SHOTS="${SHOTS};cmd=/time set 5000;wait=3$(clip wide-cherry-day-pan-vanilla-22s 22 0 "$(pan -5 0 22)")"
               ;;
           esac
           python3 scripts/cdp.py "${URL}" \
@@ -241,12 +257,13 @@ jobs:
             for f in build/videos/*; do
               n="$(basename "${f%.*}")"
               if command -v ffmpeg > /dev/null; then
-                # Remux the recorder's fragmented MP4 (or WebM) into a regular H.264/AAC MP4.
-                if [[ "$f" == *.mp4 ]]; then
-                  ffmpeg -hide_banner -loglevel error -y -i "$f" -c copy -movflags +faststart "build/out/$n.mp4" || cp "$f" "build/out/$n.mp4"
-                else
-                  ffmpeg -hide_banner -loglevel error -y -i "$f" -c:v libx264 -preset veryfast -crf 18 -c:a aac -b:a 192k -movflags +faststart "build/out/$n.mp4" || cp "$f" "build/out/"
-                fi
+                # Back to real speed (recorded at 1/2 game speed): video and sound twice as fast,
+                # 30 fps, cut to the length in the name (…-30s).
+                len="$(echo "$n" | sed -nE 's/.*-([0-9]+)s$/\1/p')"
+                ffmpeg -hide_banner -loglevel error -y -i "$f" \
+                  -filter_complex "[0:v]setpts=PTS/2,fps=30[v];[0:a]atempo=2.0[a]" -map "[v]" -map "[a]" \
+                  ${len:+-t "$len"} -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k \
+                  -movflags +faststart "build/out/$n.mp4" || cp "$f" "build/out/$n.mp4"
                 echo "CLIP $n: $(ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,avg_frame_rate -of compact "build/out/$n.mp4" | tr '\n' ' ')"
                 ffmpeg -hide_banner -nostats -i "build/out/$n.mp4" -af volumedetect -vn -f null - 2>&1 | grep -E "mean_volume|max_volume" | sed "s/^/CLIP $n audio: /" || true
               else
