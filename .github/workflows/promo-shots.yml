@@ -68,7 +68,8 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
-          seeds = os.environ.get("SEEDS", "").split() + os.environ.get("RANDOM_SEEDS", "").split()
+          # "none" skips a list (an empty input falls back to the default seeds).
+          seeds = [x for x in os.environ.get("SEEDS", "").split() + os.environ.get("RANDOM_SEEDS", "").split() if x != "none"]
           runner = os.environ.get("RUNNER") or "macos-latest"
           # A different landmark biome per seed, so the set covers the whole game.
           biomes = ["cherry_grove", "ice_spikes", "badlands", "bamboo_jungle", "mangrove_swamp",
@@ -235,7 +236,7 @@ jobs:
           if [ "$SEED" = "menus" ]; then
             URL="${BASE}"
             CREATE_READY="wait=(function(w){ var b = String(((w || {}).__mc || {})['boot-state'] || ''); if (b.indexOf('CreateWorldScreen') < 0) { window.__mcCreateAt = 0; return false; } if (!window.__mcCreateAt) window.__mcCreateAt = performance.now(); return performance.now() - window.__mcCreateAt > 2500; })(document.getElementById('mc-brain').contentWindow)"
-            ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title-vanilla.png;click=Options...@TitleScreen;wait=4;shot=build/shots/${TAG}-options-screen.png;key=Escape;${TITLE_READY};click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
+            ACTIONS="${TITLE_READY};shot=build/shots/${TAG}-title-vanilla.png;click=Options...@TitleScreen;wait=4;shot=build/shots/${TAG}-options-screen.png;wait=(function(w){ if (!w || !w.__mcSDL) return false; w.__mcSDL.injectKey('Escape', true); w.__mcSDL.injectKey('Escape', false); return true; })(document.getElementById('mc-brain').contentWindow);wait=3;${TITLE_READY};click=Singleplayer@TitleScreen;${CREATE_READY};shot=build/shots/${TAG}-create-world.png;click=Create New World@CreateWorldScreen"
             SHOTS="wait=12$(pair new-world-hud)${F3_SHOT};key=Escape;wait=2;shot=${TAG}-pause-menu${PACKS};key=Escape"
           elif [[ "$SEED" == browser-* ]]; then
             # The cherry grove valley village seed, in creative.
