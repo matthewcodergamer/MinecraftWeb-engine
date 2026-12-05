@@ -943,7 +943,7 @@ function installMemoryWatch() {
     console.log(webgpu ? 'Graphics: WebGPU (' + __mcWebGPU.adapterName + ')' : 'Graphics: WebGPU unavailable, using WebGL2');
     if (!webgpu) {
       throw new Error('WebGPU could not start in this browser: ' + (__mcWebGPU.error || 'unknown reason') +
-        '. Minecraft 26.3 needs WebGPU (Chrome 113+ or Safari 18+).');
+        '. Minecraft 26.3 needs WebGPU: Safari 26+ (iOS 26+) or Chrome 113+, on a device with a real GPU.');
     }
     await resourcesPromise;
     bar(0.75);
@@ -993,7 +993,11 @@ function installMemoryWatch() {
       fail(String(window.__mc.error || 'The Java client stopped while starting.'));
     }, 500);
   } catch (e) {
-    fail(String(e && e.stack || e));
+    // Safari/WebKit stacks omit the message ("@url:line:col" only), so lead
+    // with name: message whenever the stack does not already carry it.
+    const head = e && e.message ? (e.name || 'Error') + ': ' + e.message : String(e);
+    const stack = e && e.stack ? String(e.stack) : '';
+    fail(stack && stack.indexOf(e && e.message || '\u0000') >= 0 ? stack : head + (stack ? '\n' + stack : ''));
   }
 })();
 </script>

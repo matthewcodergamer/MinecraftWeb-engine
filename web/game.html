@@ -3258,9 +3258,9 @@
     (async () => {
       try {
         // Fail with an actionable sentence instead of a wasm stack trace when
-        // the phone is older than iOS 18 / has no WebGPU.
+        // the phone is older than iOS 26 / has WebGPU switched off.
         if (!navigator.gpu) {
-          throw new Error('This browser has no WebGPU. Minecraft 26.3 needs Safari 18+ (iOS 18+) or Chrome 113+.');
+          throw new Error('This browser has no WebGPU. Minecraft 26.3 needs Safari 26+ (iOS/iPadOS 26+), or on iOS 18 turn on Settings \u203a Apps \u203a Safari \u203a Advanced \u203a Feature Flags \u203a WebGPU. Chrome 113+ also works.');
         }
 
         let javaDeployed = false;
