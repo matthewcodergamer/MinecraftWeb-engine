@@ -108,6 +108,7 @@ jobs:
             for f in build/out/thumb-*.jpg; do echo "MWIMG-FILE $f"; echo "MWIMG $(base64 < "$f" | tr -d '\n')"; done
           fi
           for f in build/videos/*; do cp "$f" build/out/raw-$(basename "$f"); done
+          tar -czf build/out/raw-loader-frames.tgz -C build cast cdp.log 2>/dev/null || true
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
@@ -122,7 +123,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.release }}
         run: |
-          [ -f build/out/minecraft-web-playthrough.mp4 ] || exit 0
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "Promo media" --notes "Playthrough videos of the browser build." --latest=false
-          gh release upload "$TAG" build/out/minecraft-web-playthrough.mp4 -R "$GITHUB_REPOSITORY" --clobber
+          for f in build/out/minecraft-web-playthrough.mp4 build/out/raw-clip.* build/out/raw-gameplay.* build/out/raw-loader-frames.tgz; do
+            [ -f "$f" ] && gh release upload "$TAG" "$f" -R "$GITHUB_REPOSITORY" --clobber
+          done
+          true
