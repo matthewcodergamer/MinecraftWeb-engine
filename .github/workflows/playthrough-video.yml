@@ -6,9 +6,10 @@ name: Playthrough video (real GPU)
 #   -> the title screen -> Singleplayer -> Create New World -> world generation
 #   -> first-person survival with Complementary Shaders Reimagined and the game's sound.
 # The menus and the world are the game's own recording (canvas + Web Audio master). World
-# generation is sped up LOAD_SPEED x in the edit. Gameplay is real time: recorded on the
-# fastest runner after world generation around the player has drained, with its own
-# frame-time stats (STATS gameplay) in the log. The finished MP4 goes to
+# generation is sped up LOAD_SPEED x in the edit. Gameplay is real time, with its own
+# frame-time stats (STATS gameplayN) in the log. The run turns VSync off in Video
+# Settings first: on these headless virtual Macs the browser composites without a real
+# display, and a VSync-locked frame waited ~32 ms for it with the CPU 79% idle. The finished MP4 goes to
 # the GitHub release named by `release` and to the run's artifacts.
 on:
   workflow_dispatch:
@@ -72,7 +73,7 @@ jobs:
           CLICKMARK="wait=(console.log('[CLICKWALL] ' + (Date.now() / 1000)), true)"
           # A person on the title screen for a few seconds, then Singleplayer -> Create New World
           # (commands allowed, for the slow-motion recording) -> Create.
-          ACTIONS="${TITLE_READY};${REC_START};pause=2;castoff;pause=3;click=Singleplayer@TitleScreen;${ON_CREATE};pause=2.5;cycle=Allow Cheats|Allow Cheats: ON;pause=1;cycle=Difficulty|Difficulty: Peaceful;pause=1.5;click=Create New World@CreateWorldScreen;${CLICKMARK}"
+          ACTIONS="${TITLE_READY};${REC_START};pause=2;castoff;pause=2;click=Options...@TitleScreen;pause=1.2;click=Video Settings...@OptionsScreen;pause=1.5;cycle=VSync|VSync: OFF;pause=1;click=Done@VideoSettingsScreen;pause=0.8;click=Done@OptionsScreen;pause=1.5;click=Singleplayer@TitleScreen;${ON_CREATE};pause=2.5;cycle=Allow Cheats|Allow Cheats: ON;pause=1;cycle=Difficulty|Difficulty: Peaceful;pause=1.5;click=Create New World@CreateWorldScreen;${CLICKMARK}"
           GROUND="/execute positioned over motion_blocking_no_leaves run tp @s ~ ~ ~"
           SHOTS="js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=5;recstop"
           # Off camera: clear weather, morning, a meadow or plains, chat feedback off. Then wait
