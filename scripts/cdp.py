@@ -427,6 +427,10 @@ def main():
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--screenshot")
     ap.add_argument("--eval", action="append", default=[])
+    ap.add_argument("--screencast", default="",
+                    help="Directory: record the whole page (HTML loader included) as CDP screencast JPEG "
+                         "frames with wall-clock timestamps (frames.txt) from before navigation until "
+                         "a castoff action or caststop shot step")
     ap.add_argument("--preload-js", help="JavaScript evaluated in every new document before page scripts")
     ap.add_argument("--assert-js", action="append", default=[], help="JavaScript expression that must be truthy after the wait condition")
     ap.add_argument("--viewport", help="emulate a CSS viewport, e.g. 414x896")
@@ -511,7 +515,7 @@ def main():
             continue
         kind, _, value = raw.partition("=")
         kind = kind.strip().lower()
-        if kind in ("click", "cycle", "shot", "wait"):
+        if kind in ("click", "cycle", "shot", "wait", "pause", "castoff"):
             actions.append({"kind": kind, "value": value.strip(), "clicks": 0, "done": False,
                             "last_raw": "", "next_click_at": 0.0})
         else:
@@ -605,8 +609,27 @@ def main():
 
         chat_feed = []  # in-game chat lines ("[CHAT] ...") for --shots goto= steps
 
+        cast = {"on": False, "n": 0, "index": None}
+
         def pump(msg):
             m = msg.get("method")
+            if m == "Page.screencastFrame":
+                params = msg.get("params", {})
+                try:
+                    ws.next_id += 1
+                    ws.send({"id": ws.next_id, "method": "Page.screencastFrameAck",
+                             "params": {"sessionId": params.get("sessionId")}})
+                except Exception:
+                    pass
+                if cast["on"] and cast["index"] is not None:
+                    cast["n"] += 1
+                    name = "f{:06d}.jpg".format(cast["n"])
+                    with open(os.path.join(a.screencast, name), "wb") as handle:
+                        handle.write(base64.b64decode(params.get("data", "")))
+                    ts = params.get("metadata", {}).get("timestamp") or time.time()
+                    cast["index"].write("{} {:.4f}\n".format(name, float(ts)))
+                    cast["index"].flush()
+                return
             if m == "Inspector.targetCrashed":
                 crashed["flag"] = True
                 crashed["reason"] = "Chrome renderer crashed (Inspector.targetCrashed) - Aw Snap"
@@ -712,6 +735,13 @@ def main():
             print("CPU throttle: {}x slower main thread".format(a.cpu_throttle), flush=True)
         # The first navigation spawns a renderer for the page's site; on a cold
         # macOS VM that alone can take longer than the default 10 s command limit.
+        if a.screencast:
+            os.makedirs(a.screencast, exist_ok=True)
+            cast["index"] = open(os.path.join(a.screencast, "frames.txt"), "w")
+            cast["on"] = True
+            ws.call("Page.startScreencast", {"format": "jpeg", "quality": 88, "everyNthFrame": 1},
+                    pump=pump, timeout_sec=30)
+            print("SCREENCAST start {:.4f}".format(time.time()), flush=True)
         ws.call("Page.navigate", {"url": a.url}, pump=pump, timeout_sec=120)
         fail_js = """(() => {
             const top = window.__mc || {};
@@ -1403,6 +1433,16 @@ def main():
             except (TimeoutError, EOFError, OSError) as exc:
                 print("PERF metrics unavailable: {}: {}".format(type(exc).__name__, exc), flush=True)
 
+        def stop_screencast():
+            if not cast["on"]:
+                return
+            cast["on"] = False
+            try:
+                ws.call("Page.stopScreencast", pump=pump, timeout_sec=20)
+            except Exception as exc:
+                print("screencast stop failed: " + str(exc), flush=True)
+            print("SCREENCAST stop {:.4f} ({} frames)".format(time.time(), cast["n"]), flush=True)
+
         def run_actions():
             nonlocal actions_done, actions_failed, action_hold_until
             if actions_done:
@@ -1416,6 +1456,16 @@ def main():
                 return False
             for act in actions:
                 if act["done"]:
+                    continue
+                if act["kind"] == "pause":
+                    # pause=SECONDS: a fixed beat between UI steps (a person reading the screen).
+                    act["done"] = True
+                    action_hold_until = time.time() + float(act["value"] or 1)
+                    print("action pause {}s".format(act["value"]), flush=True)
+                    return False
+                if act["kind"] == "castoff":
+                    act["done"] = True
+                    stop_screencast()
                     continue
                 if act["kind"] == "wait":
                     try:
@@ -1949,7 +1999,9 @@ def main():
                 kind, _, value = raw.strip().partition("=")
                 kind, value = kind.strip().lower(), value.strip()
                 try:
-                    if kind == "cmd" and value:
+                    if kind == "caststop":
+                        stop_screencast()
+                    elif kind == "cmd" and value:
                         run_command(value)
                     elif kind == "goto" and value:
                         lost[0] = not go_to(value)
