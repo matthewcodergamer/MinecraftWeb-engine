@@ -62,7 +62,7 @@ jobs:
           CLICKMARK="wait=(console.log('[CLICKWALL] ' + (Date.now() / 1000)), true)"
           # A person on the title screen for a few seconds, then Singleplayer -> Create New World
           # (commands allowed, for the slow-motion recording) -> Create.
-          ACTIONS="${TITLE_READY};${REC_START};pause=2;castoff;pause=3;click=Singleplayer@TitleScreen;${ON_CREATE};pause=2.5;cycle=Allow Commands|Allow Commands: ON;pause=1.5;click=Create New World@CreateWorldScreen;${CLICKMARK}"
+          ACTIONS="${TITLE_READY};${REC_START};pause=2;castoff;pause=3;click=Singleplayer@TitleScreen;${ON_CREATE};pause=2.5;cycle=Allow Cheats|Allow Cheats: ON;pause=1.5;click=Create New World@CreateWorldScreen;${CLICKMARK}"
           GROUND="/execute positioned over motion_blocking_no_leaves run tp @s ~ ~ ~"
           SHOTS="js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=5;recstop"
           # Off camera: clear weather, morning, a meadow or plains, chat feedback off, half speed.
