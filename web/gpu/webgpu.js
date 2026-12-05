@@ -1984,6 +1984,7 @@
       if (settled) return;
       settled = true;
       f.done = true;
+      f.doneAt = performance.now();
       if (error) {
         // A rejected completion promise must not strand Java's Render thread.
         // This can happen after device loss or invalid GPU command submission.
@@ -2004,7 +2005,26 @@
     });
     return put(f);
   };
-  G.fenceDone = (id) => !G.obj[id] || G.obj[id].done;
+  // Fence waits: Java polls fenceDone while its render thread sleeps. Record how long each
+  // wait lasted (first "not done" poll to the poll that sees it done) and how much of that
+  // was after the GPU had actually finished (polling latency).
+  G.fenceDone = (id) => {
+    const f = G.obj[id];
+    if (!f) return true;
+    const now = performance.now();
+    if (!f.done) {
+      if (!f.waitFrom) f.waitFrom = now;
+      return false;
+    }
+    if (f.waitFrom && !f.waitCounted) {
+      f.waitCounted = true;
+      const st = G.stats;
+      st.fenceWaits = (st.fenceWaits || 0) + 1;
+      st.fenceWaitMs = (st.fenceWaitMs || 0) + (now - f.waitFrom);
+      if (f.doneAt) st.fenceLagMs = (st.fenceLagMs || 0) + Math.max(0, now - f.doneAt);
+    }
+    return true;
+  };
   G.fencePromise = function (id) {
     const f = G.obj[id];
     if (!f || f.done || G.lost) return Promise.resolve();
@@ -4064,6 +4084,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
       vertexSkips: s.vertexSkips, indexSkips: s.indexSkips, scissorSkips: s.scissorSkips,
       pipelineMs: +s.pipelineMs.toFixed(1), shaderMs: +s.shaderMs.toFixed(1),
       sched: (function (q) { return q ? { off: q.off, target: q.target, pauses: q.pauses, pausedMs: Math.round(q.pausedMs), ran: q.ran } : null; })(globalThis.__mcSched),
+      fence: { waits: s.fenceWaits || 0, waitMs: Math.round(s.fenceWaitMs || 0), lagMs: Math.round(s.fenceLagMs || 0) },
       shaderCache: (function (c) { return c ? { hits: c.hits, misses: c.misses, loaded: c.loaded, compileMs: Math.round(c.compileMs) } : null; })(globalThis.__mcShaders && globalThis.__mcShaders.cache),
       pipelineCount: s.pipelineCount, beginPassHits: s.beginPassHits, beginPassMisses: s.beginPassMisses,
       transientUploads: s.transientUploads, transientUploadMB: +(s.transientUploadBytes / 1048576).toFixed(1),
