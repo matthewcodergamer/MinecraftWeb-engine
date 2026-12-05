@@ -72,7 +72,7 @@ def main():
     rec = m.get("RECWALL")
     tmp = tempfile.mkdtemp()
     W, H, FPS = 1920, 1080, 30
-    norm = "scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={F},format=yuv420p".format(W=W, H=H, F=FPS)
+    norm = "scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={F},format=yuv420p".format(W=W, H=H, F=FPS)
     enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
     parts = []
