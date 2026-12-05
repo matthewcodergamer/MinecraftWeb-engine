@@ -2007,6 +2007,13 @@ def main():
                         lost[0] = not go_to(value)
                     elif kind == "here":
                         lost[0] = False
+                    elif kind == "profile":
+                        # profile=SECONDS: CPU-profile the main thread now (during gameplay), with
+                        # the same PROFILE summary lines as the post-soak profile.
+                        if not a.cpu_profile:
+                            a.cpu_profile = "build/shot-profile.json"
+                        a.cpu_profile_seconds = float(value or 15)
+                        run_cpu_profile()
                     elif kind == "statsreset":
                         # Start a fresh present-interval window (frame times of what follows).
                         js_value(frame_stats_install_js, timeout_sec=30)
