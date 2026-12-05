@@ -18,7 +18,7 @@ on:
       url:
         description: Page to record (the live Space by default)
         required: false
-        default: "https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?shaders=1&tutorial=0&rd=6&pacing=unlocked&scale=1&adaptive=0"
+        default: "https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?shaders=1&tutorial=0&rd=6&pacing=unlocked&scale=0.8&adaptive=0"
       release:
         description: Release tag the video is attached to (created if missing)
         required: false
