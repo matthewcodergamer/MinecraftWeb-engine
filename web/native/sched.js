@@ -21,6 +21,19 @@
 // ?sched=off restores the stock behaviour. ?fps=N sets the target (default 30).
 (function () {
   'use strict';
+  // ?pacing=unlocked: frames never wait for the display refresh, like the game's own
+  // VSync OFF. FrameLoopAsync relocks to requestAnimationFrame whenever a frame's work
+  // falls under 12 ms; here the flag it uses can only be set, never cleared. On the
+  // headless virtual Macs used for recordings the browser composites without a real
+  // display, and a vsync-locked frame waited ~32 ms with the CPU 79% idle.
+  try {
+    if (new URLSearchParams(location.search).get('pacing') === 'unlocked' && !globalThis.__mcFrames) {
+      const fr = { count: 0, last: performance.now(), fps: 0, frameMs: 0 };
+      Object.defineProperty(fr, 'unlocked', { enumerable: true, get: function () { return true; }, set: function () {} });
+      globalThis.__mcFrames = fr;
+      globalThis.__mcPacing = 'unlocked';
+    }
+  } catch (e) { /* no URL: keep the default pacing */ }
   if (globalThis.__mcImmediate || typeof MessageChannel !== 'function') return;
   let params;
   try { params = new URLSearchParams(location.search); } catch (e) { params = new URLSearchParams(''); }
