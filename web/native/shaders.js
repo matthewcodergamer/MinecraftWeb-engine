@@ -20,6 +20,98 @@
     return S.handles.length - 1;
   }
 
+  // =================================================================== shader cache
+  // GLSL -> SPIR-V (glslang) and SPIR-V -> WGSL (Tint) are the costliest part of
+  // entering a world: ~200 pipelines took 3.6 s of main-thread time on a fast
+  // laptop and 6.5 s on a slow one, every visit, all inside the world-entry
+  // freeze. Both steps are pure functions of their input, so results are kept
+  // in memory (pipelines share shaders) and in IndexedDB (later visits skip both
+  // compilers). Keys hash the exact input: the preprocessed GLSL text and stage,
+  // or every SPIR-V word plus the sampler group. The store name carries this
+  // script's ?v= tag, so a deploy that changes the translators starts clean.
+  const CACHE_VER = 'sc1-' + (((document.currentScript && document.currentScript.src) || '').split('?')[1] || 'dev');
+  const C = S.cache = { glsl: new Map(), wgsl: new Map(), pending: [], timer: 0, db: null, ver: CACHE_VER,
+    hits: 0, misses: 0, compileMs: 0, loaded: 0, disabled: /[?&]shadercache=0/.test(location.search) };
+
+  function mix(h1, h2, c) {
+    return [Math.imul(h1 ^ c, 0x01000193), Math.imul(h2 + c, 0x9e3779b1) ^ (h2 >>> 15)];
+  }
+  function hashText(t) {
+    let h1 = 0x811c9dc5, h2 = t.length | 0;
+    for (let i = 0; i < t.length; i++) [h1, h2] = mix(h1, h2, t.charCodeAt(i));
+    return (h1 >>> 0).toString(36) + '.' + (h2 >>> 0).toString(36) + '.' + t.length.toString(36);
+  }
+  function hashWords(w) {
+    let h1 = 0x811c9dc5, h2 = w.length | 0;
+    for (let i = 0; i < w.length; i++) [h1, h2] = mix(h1, h2, w[i] | 0);
+    return (h1 >>> 0).toString(36) + '.' + (h2 >>> 0).toString(36) + '.' + w.length.toString(36);
+  }
+  S.hashText = hashText;
+  S.hashWords = hashWords;
+
+  function idb(fn) {
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open('mw-shader-cache', 1);
+        req.onupgradeneeded = () => { try { req.result.createObjectStore('kv'); } catch (e) { /* exists */ } };
+        req.onsuccess = () => resolve(fn(req.result));
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  /** Loads this build's cached results into memory (bounded wait: never delays boot by more than 2.5 s). */
+  async function cacheLoad() {
+    if (C.disabled || typeof indexedDB === 'undefined') return;
+    const work = idb((db) => new Promise((resolve) => {
+      C.db = db;
+      try {
+        const tx = db.transaction('kv', 'readwrite');
+        const store = tx.objectStore('kv');
+        const prefix = C.ver + '|';
+        const cur = store.openCursor();
+        cur.onsuccess = () => {
+          const c = cur.result;
+          if (!c) return;
+          const k = String(c.key);
+          if (k.startsWith(prefix)) {
+            const rest = k.slice(prefix.length);
+            if (rest.startsWith('g:')) C.glsl.set(rest.slice(2), c.value);
+            else if (rest.startsWith('w:')) C.wgsl.set(rest.slice(2), c.value);
+            C.loaded++;
+          } else {
+            c.delete();   // another build's entries
+          }
+          c.continue();
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch (e) { resolve(); }
+    }));
+    await Promise.race([work, new Promise((r) => setTimeout(r, 2500))]);
+    if (C.loaded) console.log('[shaders] cache: ' + C.loaded + ' compiled shaders reused from earlier visits');
+  }
+
+  function cachePut(kind, key, value) {
+    (kind === 'g' ? C.glsl : C.wgsl).set(key, value);
+    if (C.disabled || !C.db) return;
+    C.pending.push([C.ver + '|' + kind + ':' + key, value]);
+    if (!C.timer) C.timer = setTimeout(cacheFlush, 3000);
+  }
+
+  function cacheFlush() {
+    C.timer = 0;
+    const batch = C.pending.splice(0);
+    if (!batch.length || !C.db) return;
+    try {
+      const tx = C.db.transaction('kv', 'readwrite');
+      const store = tx.objectStore('kv');
+      for (const [k, v] of batch) store.put(v, k);
+    } catch (e) { /* quota or private mode: the in-memory cache still works */ }
+  }
+
   function loadScriptOnce(src) {
     return new Promise((res, rej) => {
       const s = document.createElement('script');
@@ -51,6 +143,7 @@
 
   /** Both Emscripten loaders declare a global `Module`, so they are initialised one after the other. */
   S.init = async function (base) {
+    const cacheReady = cacheLoad().catch(() => {});
     await loadScript(base + 'vendor/twgsl.js');
     S.twgsl = await withRetry('vendor/twgsl.wasm', () => globalThis.twgsl(base + 'vendor/twgsl.wasm'));
     // glslang's Emscripten runtime binds console.log/warn when it starts; route them through a capture hook
@@ -61,6 +154,7 @@
     }
     await loadScript(base + 'vendor/glslang.js');
     S.glslang = await withRetry('vendor/glslang.wasm', () => globalThis.glslang(base + 'vendor/glslang.wasm'));
+    await cacheReady;
   };
 
   // =================================================================== SPIR-V parsing
@@ -765,9 +859,20 @@
   function compileGLSL(source, kind) {
     source = shaderPackSource(source, kind);
     const stage = kind === 1 ? 'fragment' : kind === 2 ? 'compute' : 'vertex';
+    const key = stage + ':' + hashText(source);
+    const hit = C.glsl.get(key);
+    if (hit) {
+      C.hits++;
+      return { words: new Uint32Array(hit), error: null };
+    }
     const msgs = S.capture = [];
+    const t0 = performance.now();
     try {
-      return { words: S.glslang.compileGLSL(source, stage, false, '1.3'), error: null };
+      const words = S.glslang.compileGLSL(source, stage, false, '1.3');
+      C.misses++;
+      C.compileMs += performance.now() - t0;
+      cachePut('g', key, new Uint32Array(words));
+      return { words, error: null };
     } catch (e) {
       return { words: null, error: (msgs.filter((x) => x.trim() && !/^Parse failed|compilation terminated|No code generated/.test(x)).join('\n') || String(e)) };
     } finally {
@@ -1260,6 +1365,21 @@
 
   /** SPIR-V words -> { code: WGSL, samplers: [{name, binding, set}] } for the WebGPU backend. */
   S.toWGSL = function (words, samplerGroup) {
+    const key = samplerGroup + ':' + hashWords(words);
+    const hit = C.wgsl.get(key);
+    if (hit) {
+      C.hits++;
+      return { code: hit.code, samplers: hit.samplers.map((x) => Object.assign({}, x)) };
+    }
+    const t0 = performance.now();
+    const r = toWGSLUncached(words, samplerGroup);
+    C.misses++;
+    C.compileMs += performance.now() - t0;
+    cachePut('w', key, { code: r.code, samplers: r.samplers.map((x) => Object.assign({}, x)) });
+    return r;
+  };
+
+  function toWGSLUncached(words, samplerGroup) {
     const split = splitCombinedSamplers(lowerTexelBuffers(words), samplerGroup);
     const msgs = S.capture = [];
     let code;
@@ -1271,7 +1391,7 @@
     const errors = msgs.filter((x) => x.trim());
     if (errors.length) throw new Error('SPIR-V -> WGSL: ' + errors.join('; '));
     return { code, samplers: split.samplers };
-  };
+  }
   S.compileGLSL = compileGLSL;
   /** Hash of a SPIR-V module ignoring decorations (renderpearl relocates bindings/locations in place). */
   S.glslBySpv = new Map();

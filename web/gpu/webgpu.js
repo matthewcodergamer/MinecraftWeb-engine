@@ -4063,6 +4063,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
       bindSkips: s.bindSkips, pipelineSkips: s.pipelineSkips,
       vertexSkips: s.vertexSkips, indexSkips: s.indexSkips, scissorSkips: s.scissorSkips,
       pipelineMs: +s.pipelineMs.toFixed(1), shaderMs: +s.shaderMs.toFixed(1),
+      shaderCache: (function (c) { return c ? { hits: c.hits, misses: c.misses, loaded: c.loaded, compileMs: Math.round(c.compileMs) } : null; })(globalThis.__mcShaders && globalThis.__mcShaders.cache),
       pipelineCount: s.pipelineCount, beginPassHits: s.beginPassHits, beginPassMisses: s.beginPassMisses,
       transientUploads: s.transientUploads, transientUploadMB: +(s.transientUploadBytes / 1048576).toFixed(1),
       topPlans: [...G.pipelines]
