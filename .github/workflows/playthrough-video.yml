@@ -25,6 +25,11 @@ on:
         description: Window size
         required: false
         default: "1280,720"
+      profile:
+        description: "Profile only: CPU-profile standing and walking in the video's world (no takes)"
+        type: boolean
+        required: false
+        default: false
       runner:
         description: Runner (macos-latest-xlarge = M2 Pro with GPU acceleration, the fastest available)
         required: false
@@ -51,6 +56,7 @@ jobs:
           CHROME_FLAGS: "--autoplay-policy=no-user-gesture-required"
           URL: ${{ github.event.inputs.url }}
           WIN: ${{ github.event.inputs.win }}
+          PROFILE_ONLY: ${{ github.event.inputs.profile }}
         run: |
           set -euo pipefail
           mkdir -p build/videos build/shots build/cast
@@ -75,6 +81,9 @@ jobs:
           SHOTS="${SHOTS};cmd=/weather clear 999999;cmd=/time set 1500;cmd=/effect give @s slow_falling 8 0 true"
           SHOTS="${SHOTS};goto=biome:minecraft:cherry_grove|biome:minecraft:meadow|biome:minecraft:flower_forest|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
           SHOTS="${SHOTS};cmd=${GROUND} ~ 2;cmd=/gamerule send_command_feedback false;wait=3;settle=90;smooth=240,30;wait=11"
+          if [ "${PROFILE_ONLY:-false}" = "true" ]; then
+            SHOTS="${SHOTS};profile=15;down=KeyW;pan=8,0,15;profile=15;up=KeyW;stats=after-profile"
+          else
           # Mark the spot: each take starts here, facing the same way.
           SHOTS="${SHOTS};cmd=/summon minecraft:marker ~ ~ ~ {Tags:['mwstart']};wait=1"
           # Real-time play, paced like a person: glance around, wander, hop, dig a block and put
@@ -95,6 +104,7 @@ jobs:
             P="${P};pan=-16,-6,2.4;wait=2.6;wait=1;recstop;stats=gameplay${k}"
             SHOTS="${SHOTS};${P}"
           done
+          fi
           python3 scripts/cdp.py "${URL}" \
             --gpu --emulate-focus --cpu-throttle 1 --window-size "${WIN}" --viewport "${VW}x${VH}" --dpr 1 --timeout 3000 \
             --soak-seconds 0 --walk-seconds 0 --screencast build/cast \
