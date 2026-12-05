@@ -34,7 +34,7 @@ jobs:
           CLASSES: ${{ github.event.inputs.classes }}
           PAT: ${{ github.event.inputs.grep }}
         run: |
-          JAR=$(find mc -name "client*.jar" -o -name "minecraft*.jar" | head -1)
+          JAR=$(find mc -name "*.jar" -not -path "*/libraries/*" | head -1)
           [ -n "$JAR" ] || JAR=$(find mc -name "*.jar" | head -1)
           echo "jar $JAR"
           for c in $CLASSES; do
