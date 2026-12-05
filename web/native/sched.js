@@ -11,13 +11,12 @@
 // itself took 8 ms and the GPU 7 ms, yet frames arrived every 55-80 ms.
 //
 // This version gives background work a budget after each presented frame. When
-// the client is locked to requestAnimationFrame and the budget is spent, queued
-// wake-ups wait until the next frame starts, so the event loop goes idle and the
-// browser runs the frame on time. With the default 30 FPS target and an 8 ms
+// the budget is spent, queued wake-ups wait until the next frame starts, so the
+// event loop goes idle and the browser runs the frame on time. With the default 30 FPS target and an 8 ms
 // frame, the background still gets about 22 ms of every 33 ms (two thirds of the
-// thread). Pausing never happens mid-frame (a frame may wait on background work),
-// in unlocked pacing, or in a hidden tab, and a fallback timer resumes the queue
-// after 40 ms whatever happens.
+// thread). Pausing never happens mid-frame (a frame may wait on background work)
+// or in a hidden tab, and a fallback timer resumes the queue after 40 ms
+// whatever happens.
 //
 // ?sched=off restores the stock behaviour. ?fps=N sets the target (default 30).
 (function () {
@@ -52,8 +51,6 @@
   function shouldPause() {
     if (off || S.inFrame || !S.lastPresent) return false;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
-    const f = globalThis.__mcFrames || {};
-    if (f.pacing !== 'raf') return false;
     return now() - S.lastPresent > budgetMs();
   }
 
@@ -101,17 +98,23 @@
     size: function () { return queue.size; },
   };
 
-  // A frame starts in an animation-frame callback when the client is locked to
-  // vsync; from there until it presents, background work is never held back.
-  if (!off && typeof requestAnimationFrame === 'function') {
-    const raf = requestAnimationFrame.bind(globalThis);
-    globalThis.requestAnimationFrame = function (cb) {
-      return raf(function (t) {
-        S.inFrame = true;
-        resume();
-        return cb(t);
-      });
-    };
+  // Frame boundaries come from the Java frame loop itself: FrameLoopAsync sets
+  // __mcFrames.resumeAt when it resumes the client for a new frame (whatever the
+  // pacing: animation frame, timer or message), and FrameLoop.frameStats clears
+  // it when the frame ends. The object is created here, with the fields
+  // FrameLoop would create, so those writes can be observed.
+  if (!off && !globalThis.__mcFrames) {
+    let resumeAt = 0;
+    const frames = { count: 0, last: now(), fps: 0, frameMs: 0 };
+    Object.defineProperty(frames, 'resumeAt', {
+      enumerable: true,
+      get: function () { return resumeAt; },
+      set: function (v) {
+        resumeAt = v;
+        if (v) { S.inFrame = true; resume(); } else { S.inFrame = false; }
+      },
+    });
+    globalThis.__mcFrames = frames;
   }
 
   /** Called by the WebGPU layer once per presented frame. */
