@@ -77,12 +77,13 @@ jobs:
           ACTIONS="${TITLE_READY};${REC_START};pause=2;castoff;pause=3;click=Singleplayer@TitleScreen;${ON_CREATE};pause=2.5;cycle=Allow Cheats|Allow Cheats: ON;pause=1;cycle=Difficulty|Difficulty: Peaceful;pause=1.5;click=Create New World@CreateWorldScreen;${CLICKMARK}"
           GROUND="/execute positioned over motion_blocking_no_leaves run tp @s ~ ~ ~"
           SHOTS="js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=5;recstop"
-          # Off camera: clear weather, morning, a meadow or plains, chat feedback off. Then wait
+          # Off camera: clear weather, morning, a meadow or plains (teleported in spectator mode so
+          # the player cannot fall through chunks that are still generating), chat feedback off. Then wait
           # until world generation around the player has drained (frames at 30 FPS again), so
           # nothing generates while the camera rolls.
           SHOTS="${SHOTS};cmd=/gamerule fall_damage false;cmd=/gamerule drowning_damage false;cmd=/weather clear 999999;cmd=/time set 1500"
-          SHOTS="${SHOTS};goto=biome:minecraft:sunflower_plains|biome:minecraft:meadow|biome:minecraft:plains|biome:minecraft:cherry_grove@back=0,dy=2,yaw=60,fy=0"
-          SHOTS="${SHOTS};cmd=${GROUND} ~ 2;cmd=/gamerule send_command_feedback false;wait=3;settle=90;smooth=240,30;wait=11"
+          SHOTS="${SHOTS};cmd=/gamemode spectator;goto=biome:minecraft:sunflower_plains|biome:minecraft:meadow|biome:minecraft:plains|biome:minecraft:cherry_grove@back=0,dy=2,yaw=60,fy=0"
+          SHOTS="${SHOTS};settle=120;cmd=${GROUND} ~ 2;wait=3;settle=60;cmd=/gamemode survival;cmd=/gamerule send_command_feedback false;wait=3;smooth=240,30;wait=11"
           if [ "${PROFILE_ONLY:-false}" = "true" ]; then
             SHOTS="${SHOTS};profile=15;down=KeyW;pan=8,0,15;profile=15;up=KeyW;stats=after-profile"
           else
