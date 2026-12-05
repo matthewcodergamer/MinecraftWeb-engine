@@ -1,0 +1,43 @@
+name: javap probe (Minecraft method signatures)
+
+# Prints exact JVM descriptors of Minecraft classes, for writing patches/rules.txt entries.
+on:
+  workflow_dispatch:
+    inputs:
+      classes:
+        description: Space-separated class names
+        required: true
+        default: "net.minecraft.world.level.NaturalSpawner net.minecraft.server.level.ServerChunkCache"
+      grep:
+        description: Only print member lines matching this regex (blank = all)
+        required: false
+        default: ""
+
+jobs:
+  javap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Fetch the client
+        run: |
+          MC_VERSION=$(grep -m1 -oE 'MC_VERSION: *"?[0-9.a-z-]+' .github/workflows/verify-client-browser.yml | sed -E 's/.*: *"?//')
+          echo "version $MC_VERSION"
+          python3 scripts/fetch_minecraft.py --version "$MC_VERSION" --dest mc
+          find mc -name "*.jar" | head -5
+      - name: javap
+        env:
+          CLASSES: ${{ github.event.inputs.classes }}
+          PAT: ${{ github.event.inputs.grep }}
+        run: |
+          JAR=$(find mc -name "client*.jar" -o -name "minecraft*.jar" | head -1)
+          [ -n "$JAR" ] || JAR=$(find mc -name "*.jar" | head -1)
+          echo "jar $JAR"
+          for c in $CLASSES; do
+            echo "=== $c"
+            if [ -n "$PAT" ]; then javap -p -s -cp "$JAR" "$c" | grep -B1 -A1 -E "$PAT" | grep -E "$PAT|descriptor"; else javap -p -s -cp "$JAR" "$c"; fi
+          done

@@ -24,7 +24,8 @@
   if (globalThis.__mcImmediate || typeof MessageChannel !== 'function') return;
   let params;
   try { params = new URLSearchParams(location.search); } catch (e) { params = new URLSearchParams(''); }
-  const off = params.get('sched') === 'off';
+  // Off by default: on an M2 Pro it made walking slower (41 -> 72 ms); ?sched=on to test.
+  const off = params.get('sched') !== 'on';
   const target = Math.max(10, Math.min(120, Number(params.get('fps')) || 30));
   const period = 1000 / target;
 
