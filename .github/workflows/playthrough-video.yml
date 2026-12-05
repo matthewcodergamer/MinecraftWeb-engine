@@ -6,9 +6,9 @@ name: Playthrough video (real GPU)
 #   -> the title screen -> Singleplayer -> Create New World -> world generation
 #   -> first-person survival with Complementary Shaders Reimagined and the game's sound.
 # The menus and the world are the game's own recording (canvas + Web Audio master). World
-# generation is sped up LOAD_SPEED x in the edit. Gameplay is recorded at half game speed
-# (/tick rate 10, commands allowed on the Create World screen) and played back at 2x, so
-# motion and sound keep their real pace with twice the frames. The finished MP4 goes to
+# generation is sped up LOAD_SPEED x in the edit. Gameplay is real time: recorded on the
+# fastest runner after world generation around the player has drained, with its own
+# frame-time stats (STATS gameplay) in the log. The finished MP4 goes to
 # the GitHub release named by `release` and to the run's artifacts.
 on:
   workflow_dispatch:
@@ -25,6 +25,10 @@ on:
         description: Window size
         required: false
         default: "1920,1080"
+      runner:
+        description: Runner (macos-latest-xlarge = M2 Pro with GPU acceleration, the fastest available)
+        required: false
+        default: "macos-latest-xlarge"
 
 permissions:
   contents: write
@@ -32,7 +36,7 @@ permissions:
 
 jobs:
   record:
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest-xlarge' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +55,7 @@ jobs:
           set -euo pipefail
           mkdir -p build/videos build/shots build/cast
           VW="${WIN%,*}"; VH="${WIN#*,}"
-          SLOW=2
+          SLOW=1
           sc() { python3 -c "print(round($1*$SLOW, 2))"; }
           pan() { printf 'pan=%s,%s,%s' "$(python3 -c "print(round($1/$SLOW, 3))")" "$(python3 -c "print(round($2/$SLOW, 3))")" "$(sc "$3")"; }
           hold() { printf 'down=%s;wait=%s;up=%s' "$1" "$(sc "$2")" "$1"; }
@@ -65,20 +69,24 @@ jobs:
           ACTIONS="${TITLE_READY};${REC_START};pause=2;castoff;pause=3;click=Singleplayer@TitleScreen;${ON_CREATE};pause=2.5;cycle=Allow Cheats|Allow Cheats: ON;pause=1.5;click=Create New World@CreateWorldScreen;${CLICKMARK}"
           GROUND="/execute positioned over motion_blocking_no_leaves run tp @s ~ ~ ~"
           SHOTS="js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=5;recstop"
-          # Off camera: clear weather, morning, a meadow or plains, chat feedback off, half speed.
-          SHOTS="${SHOTS};cmd=/weather clear 999999;cmd=/time set 1500"
-          SHOTS="${SHOTS};cmd=/effect give @s slow_falling 8 0 true;goto=biome:minecraft:cherry_grove|biome:minecraft:meadow|biome:minecraft:flower_forest|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
-          SHOTS="${SHOTS};cmd=${GROUND} ~ 2;wait=4;settle=60;cmd=/tick rate 10;wait=1;cmd=/gamerule send_command_feedback false;wait=12"
-          # Gameplay (game seconds; waits are doubled for half speed): look around, walk, sprint-jump,
-          # dig a block, pick it up, place it, hop on it, keep exploring.
-          P="rec=gameplay;$(pan 22 0 3);wait=$(sc 3)"
-          P="${P};$(pan -6 0 6);$(hold KeyW 6)"
-          P="${P};down=KeyW;down=ControlLeft;tap=Space;wait=$(sc 1.4);tap=Space;wait=$(sc 1.4);tap=Space;wait=$(sc 1.4);tap=Space;wait=$(sc 1.4);up=ControlLeft;up=KeyW"
-          P="${P};$(pan 0 70 1);wait=$(sc 1.1);btn=left$(python3 -c "print(int(1300*$SLOW))");wait=$(sc 1.6)"
-          P="${P};$(pan 0 -40 1);wait=$(sc 1);$(hold KeyW 0.8);$(pan 0 40 1);wait=$(sc 1.1);btn=right120;wait=$(sc 0.8)"
-          P="${P};$(pan 0 -70 1);wait=$(sc 1.1);down=KeyW;tap=Space;wait=$(sc 1.2);up=KeyW"
-          P="${P};$(pan 18 0 8);down=KeyW;down=ControlLeft;tap=Space;wait=$(sc 1.5);tap=Space;wait=$(sc 1.5);wait=$(sc 2);tap=Space;wait=$(sc 1.5);wait=$(sc 1.5);up=ControlLeft;up=KeyW"
-          P="${P};$(pan -25 -4 3);wait=$(sc 3);recstop;cmd=/tick rate 20"
+          # Off camera: clear weather, morning, a meadow or plains, chat feedback off. Then wait
+          # until world generation around the player has drained (frames at 30 FPS again), so
+          # nothing generates while the camera rolls.
+          SHOTS="${SHOTS};cmd=/weather clear 999999;cmd=/time set 1500;cmd=/effect give @s slow_falling 8 0 true"
+          SHOTS="${SHOTS};goto=biome:minecraft:cherry_grove|biome:minecraft:meadow|biome:minecraft:flower_forest|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
+          SHOTS="${SHOTS};cmd=${GROUND} ~ 2;cmd=/gamerule send_command_feedback false;wait=3;settle=90;smooth=240,30;wait=11"
+          # Real-time play, paced like a person: glance around, wander, hop, dig a block and put
+          # it back, check the inventory, sprint out and come back (stays inside the loaded area).
+          P="statsreset;rec=gameplay;pan=14,2,1.6;wait=1.6;pan=-9,-2,1.2;wait=1.4"
+          P="${P};down=KeyW;pan=-8,0,1.5;wait=1.5;pan=5,1,1;wait=1;tap=Space;wait=0.9;pan=10,0,0.8;wait=0.8;up=KeyW;wait=0.5"
+          P="${P};pan=4,38,1.2;wait=1.4;btn=left1150;wait=0.7;down=KeyW;wait=0.45;up=KeyW;wait=0.5;btn=right110;wait=0.6"
+          P="${P};pan=-3,-30,1.1;wait=1.1;tap=Space;wait=0.5;pan=0,-8,1;wait=1"
+          P="${P};pan=40,0,0.5;wait=0.5;pan=100,0,1.1;wait=1.1;pan=40,0,0.5;wait=0.7"
+          P="${P};down=KeyW;down=ControlLeft;tap=Space;pan=6,0,1.6;wait=1.6;tap=Space;wait=1.2;pan=-12,0,1;wait=1;up=ControlLeft;up=KeyW;wait=0.4"
+          P="${P};down=KeyA;pan=-15,-2,1;wait=1;up=KeyA;wait=0.4;tap=KeyE;wait=2.4;tap=KeyE;wait=0.8"
+          P="${P};pan=60,0,0.5;wait=0.5;pan=115,0,1.1;wait=1.1;pan=50,0,0.5;wait=0.7"
+          P="${P};down=KeyW;pan=-6,1,2;wait=2;tap=Space;wait=1;pan=8,0,1.2;wait=1.2;up=KeyW;wait=0.4"
+          P="${P};pan=-16,-6,2.4;wait=2.6;wait=1;recstop;stats=gameplay"
           SHOTS="${SHOTS};${P}"
           python3 scripts/cdp.py "${URL}" \
             --gpu --emulate-focus --cpu-throttle 1 --window-size "${WIN}" --viewport "${VW}x${VH}" --dpr 1 --timeout 3000 \
@@ -98,9 +106,8 @@ jobs:
           PLAY=$(ls build/videos/gameplay.* 2>/dev/null | head -1)
           mkdir -p build/out
           if [ -n "$CLIP" ] && [ -n "$PLAY" ]; then
-            # Half speed only if the game confirmed the tick rate; otherwise the clip is real time.
-            SLOW=1; grep -qi "tick rate to 10" build/cdp.log && SLOW=2
-            echo "gameplay slow factor ${SLOW}"
+            SLOW=1
+            grep -a "STATS gameplay" build/cdp.log || true
             python3 scripts/compose_playthrough.py --cast build/cast --clip "$CLIP" --play "$PLAY" \
               --log build/cdp.log --slow "$SLOW" --out build/out/minecraft-web-playthrough.mp4
             # A frame every 6 s into the log for review.

@@ -2007,6 +2007,33 @@ def main():
                         lost[0] = not go_to(value)
                     elif kind == "here":
                         lost[0] = False
+                    elif kind == "statsreset":
+                        # Start a fresh present-interval window (frame times of what follows).
+                        js_value(frame_stats_install_js, timeout_sec=30)
+                        js_value(frame_stats_read_js, timeout_sec=30)
+                        print("STATS reset", flush=True)
+                    elif kind == "stats":
+                        print_frame_stats("STATS " + (value or "window"))
+                    elif kind == "smooth":
+                        # smooth=MAXSEC[,FPS]: wait (off camera) until world generation around the
+                        # player has drained: two 3 s windows in a row at FPS (default 30) or better.
+                        parts = (value or "120").split(",")
+                        limit = float(parts[0] or 120)
+                        want = float(parts[1]) if len(parts) > 1 else 30.0
+                        js_value(frame_stats_install_js, timeout_sec=30)
+                        js_value(frame_stats_read_js, timeout_sec=30)
+                        t_start, good, last = time.time(), 0, {}
+                        while time.time() - t_start < limit and good < 2:
+                            pump_for(3.0)
+                            try:
+                                last = json.loads(js_value(frame_stats_read_js, timeout_sec=30) or "{}")
+                            except Exception:
+                                last = {}
+                            mean = float(last.get("mean") or 1e9)
+                            p95 = float(last.get("p95") or 1e9)
+                            good = good + 1 if (mean <= 1000.0 / want and p95 <= 1000.0 / want * 1.6) else 0
+                        print("SMOOTH {:.1f}s good={} mean={:.1f} p95={:.1f}".format(
+                            time.time() - t_start, good, float(last.get("mean") or 0), float(last.get("p95") or 0)), flush=True)
                     elif kind == "settle":
                         # Wait for the visible chunks to finish building: the number of chunk
                         # sections drawn per frame must hold still for 3 s (and 20 frames).
