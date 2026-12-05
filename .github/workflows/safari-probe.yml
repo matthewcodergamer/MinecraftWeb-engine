@@ -1,0 +1,97 @@
+name: Safari probe (real Safari)
+
+# Boots the browser build in real Safari through safaridriver, on the newest macOS
+# runners available, and logs how far it gets: loader stage, Java stage, errors and
+# rejections captured in the pages, feature support (WebGPU, WasmGC, resizable
+# buffers, OPFS), and screenshots. The pages are staged locally with a small error
+# capture script, because Safari's WebDriver cannot read the console.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run id of a passing "Verify real Minecraft client in browser" run (the wasm build)
+        required: true
+      runners:
+        description: "Space-separated runner labels"
+        required: false
+        default: "macos-26 macos-15"
+      query:
+        description: "Extra query string for game.html (e.g. rd=4&touch=1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          RUNNERS: ${{ github.event.inputs.runners }}
+        run: |
+          python3 -c "import json,os; print('matrix=' + json.dumps({'os': os.environ['RUNNERS'].split()}))" >> "$GITHUB_OUTPUT"
+  probe:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    name: safari ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ github.event.inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Stage the site with an error capture script
+        run: |
+          set -euo pipefail
+          mkdir -p build/web
+          cp -R web/. build/web/
+          cp artifact/* build/web/
+          curl -fL --retry 5 --retry-delay 3 \
+            https://matthewcodergamer-minecraft-browser.static.hf.space/minecraft-java-edition-v26.3-assets.bin \
+            -o build/web/minecraft-java-edition-v26.3-assets.bin
+          CAP='<script>(function(){var p=window.__probe={lines:[]};function add(k,a){try{p.lines.push(k+": "+Array.prototype.map.call(a,function(x){return x&&x.stack?x.stack:String(x)}).join(" ").slice(0,500))}catch(e){}}window.addEventListener("error",function(e){add("error",[e.message+" @"+e.filename+":"+e.lineno])});window.addEventListener("unhandledrejection",function(e){add("rejection",[e.reason])});["error","warn"].forEach(function(m){var o=console[m];console[m]=function(){add(m,arguments);return o.apply(console,arguments)}})})();</script>'
+          for f in build/web/game.html build/web/play.html; do
+            python3 - "$f" "$CAP" <<'PY'
+          import sys
+          p, cap = sys.argv[1], sys.argv[2]
+          s = open(p).read()
+          i = s.find('<head>')
+          s = s[:i + 6] + cap + s[i + 6:] if i >= 0 else cap + s
+          open(p, 'w').write(s)
+          PY
+          done
+      - name: Safari version and WebDriver
+        run: |
+          sw_vers
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" /Applications/Safari.app/Contents/Info.plist || true
+          sudo safaridriver --enable
+          python3 -m pip install --quiet --break-system-packages selenium pillow || python3 -m pip install --quiet selenium pillow
+      - name: Probe
+        env:
+          QUERY: ${{ github.event.inputs.query }}
+        run: |
+          set -uo pipefail
+          python3 -m http.server 8767 --directory build/web > /dev/null 2>&1 &
+          for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
+          python3 scripts/safari_probe.py "http://127.0.0.1:8767/game.html?wasm=1&tutorial=0${QUERY:+&$QUERY}" \
+            --minutes 12 --tag "safari-${{ matrix.os }}" 2>&1 | tee build/safari.log
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: safari-${{ matrix.os }}
+          path: |
+            build/safari/
+            build/safari.log

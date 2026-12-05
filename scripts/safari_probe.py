@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Boot the game in real Safari (safaridriver) and report how far it gets.
+
+Usage: safari_probe.py URL [--minutes N] [--shots DIR]
+
+Safari's WebDriver has no console log access, so the staged pages carry a small
+capture script (see the safari-probe workflow) that keeps errors, rejections and
+console.error/warn lines in window.__probe. This script polls that, the loader
+stage (window.__mc) and feature support every few seconds, prints them, and takes
+screenshots (echoed as MWIMG lines for the job log).
+"""
+import argparse, base64, json, os, sys, time
+from selenium import webdriver
+
+PROBE_JS = r"""
+const out = { t: Math.round(performance.now()), ua: navigator.userAgent };
+const f = document.getElementById('mc-brain');
+const w = (f && f.contentWindow) || window;
+function grab(win, tag) {
+  try {
+    const mc = win.__mc || {};
+    out[tag] = {
+      stage: mc.stage, javaStage: mc.javaStage, boot: mc['boot-state'],
+      errors: (win.__probe && win.__probe.lines || []).slice(-25),
+      heapMB: win.__mcHeap ? Math.round(win.__mcHeap.size / 1048576) : null,
+      device: win.__mcDevice || null,
+      gpu: win.__mcWebGPU ? { adapter: !!win.__mcWebGPU.adapter, device: !!win.__mcWebGPU.device, lost: !!win.__mcWebGPU.lost } : null,
+      text: (win.document && win.document.body ? win.document.body.innerText : '').slice(0, 400),
+    };
+  } catch (e) { out[tag] = { error: String(e) }; }
+}
+grab(window, 'host');
+if (w !== window) grab(w, 'brain');
+out.features = {
+  webgpu: !!navigator.gpu,
+  resizableAB: (() => { try { return new ArrayBuffer(8, { maxByteLength: 16 }).resizable === true; } catch (e) { return false; } })(),
+  wasmGC: (() => { try { return WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,95,1,127,0])); } catch (e) { return 'err ' + e; } })(),
+  opfs: !!(navigator.storage && navigator.storage.getDirectory),
+  offscreen: typeof OffscreenCanvas !== 'undefined',
+};
+return JSON.stringify(out);
+"""
+
+def shot(driver, name, outdir):
+    path = os.path.join(outdir, name + ".png")
+    driver.save_screenshot(path)
+    try:
+        from PIL import Image
+        im = Image.open(path).convert("RGB")
+        im.thumbnail((1280, 1280))
+        jp = path[:-4] + ".jpg"
+        im.save(jp, quality=80)
+        data = open(jp, "rb").read()
+        name = name + ".jpg"
+    except Exception:
+        data = open(path, "rb").read()
+        name = name + ".png"
+    enc = base64.b64encode(data).decode()
+    print("MWIMG-BEGIN {} {}".format(name, len(data)), flush=True)
+    for i in range(0, len(enc), 8000):
+        print("MWIMG " + enc[i:i + 8000], flush=True)
+    print("MWIMG-END {}".format(name), flush=True)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("url")
+    ap.add_argument("--minutes", type=float, default=8)
+    ap.add_argument("--shots", default="build/safari")
+    ap.add_argument("--tag", default="safari")
+    a = ap.parse_args()
+    os.makedirs(a.shots, exist_ok=True)
+    driver = webdriver.Safari()
+    driver.set_window_size(1440, 900)
+    driver.set_script_timeout(30)
+    print("SAFARI", driver.capabilities.get("browserVersion"), driver.capabilities.get("platformName"), flush=True)
+    driver.get(a.url)
+    end = time.time() + a.minutes * 60
+    n, last_stage, next_shot = 0, None, time.time() + 20
+    try:
+        while time.time() < end:
+            time.sleep(4)
+            try:
+                raw = driver.execute_script(PROBE_JS)
+            except Exception as exc:
+                print("PROBE error:", type(exc).__name__, str(exc)[:300], flush=True)
+                continue
+            info = json.loads(raw)
+            brain = info.get("brain") or info.get("host") or {}
+            stage = (info.get("host") or {}).get("stage"), brain.get("javaStage"), brain.get("boot")
+            if n == 0 or stage != last_stage:
+                print("PROBE", json.dumps(info)[:4000], flush=True)
+                last_stage = stage
+            else:
+                print("PROBE t={} stage={} java={} heapMB={} errors={}".format(info.get("t"), stage[0], stage[1],
+                      brain.get("heapMB"), len(brain.get("errors") or [])), flush=True)
+            if time.time() >= next_shot:
+                shot(driver, "{}-{:02d}".format(a.tag, n), a.shots)
+                next_shot = time.time() + 45
+            n += 1
+            if brain.get("javaStage") == "world-level-and-player-ready" or (info.get("host") or {}).get("stage") == "failed":
+                break
+        shot(driver, a.tag + "-final", a.shots)
+        print("PROBE final", json.dumps(driver.execute_script(PROBE_JS)) if True else "", flush=True)
+    finally:
+        driver.quit()
+
+if __name__ == "__main__":
+    main()
