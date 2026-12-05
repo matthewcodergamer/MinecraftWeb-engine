@@ -4063,6 +4063,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
       bindSkips: s.bindSkips, pipelineSkips: s.pipelineSkips,
       vertexSkips: s.vertexSkips, indexSkips: s.indexSkips, scissorSkips: s.scissorSkips,
       pipelineMs: +s.pipelineMs.toFixed(1), shaderMs: +s.shaderMs.toFixed(1),
+      sched: (function (q) { return q ? { off: q.off, target: q.target, pauses: q.pauses, pausedMs: Math.round(q.pausedMs), ran: q.ran } : null; })(globalThis.__mcSched),
       shaderCache: (function (c) { return c ? { hits: c.hits, misses: c.misses, loaded: c.loaded, compileMs: Math.round(c.compileMs) } : null; })(globalThis.__mcShaders && globalThis.__mcShaders.cache),
       pipelineCount: s.pipelineCount, beginPassHits: s.beginPassHits, beginPassMisses: s.beginPassMisses,
       transientUploads: s.transientUploads, transientUploadMB: +(s.transientUploadBytes / 1048576).toFixed(1),
@@ -4130,6 +4131,7 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
       G.intervalAvg = G.intervalAvg ? G.intervalAvg * 0.9 + G.intervalMs * 0.1 : G.intervalMs;
     }
     G.lastPresentAt = t1;
+    if (globalThis.__mcSched) globalThis.__mcSched.onPresent();
     // Queue latency, not submit time, is the number that explains a low frame
     // rate: if this tracks intervalAvg the GPU is the bottleneck, and a large
     // gap means the Java/JS side is. One probe in flight keeps the promise
