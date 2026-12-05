@@ -15,6 +15,11 @@ on:
         description: "Space-separated runner labels"
         required: false
         default: "macos-26 macos-15"
+      ios:
+        description: "Also boot the build in Safari on the iOS Simulator (macos-26)"
+        type: boolean
+        required: false
+        default: true
       query:
         description: "Extra query string for game.html (e.g. rd=4&touch=1)"
         required: false
@@ -53,25 +58,7 @@ jobs:
           run-id: ${{ github.event.inputs.run_id }}
           github-token: ${{ github.token }}
       - name: Stage the site with an error capture script
-        run: |
-          set -euo pipefail
-          mkdir -p build/web
-          cp -R web/. build/web/
-          cp artifact/* build/web/
-          curl -fL --retry 5 --retry-delay 3 \
-            https://matthewcodergamer-minecraft-browser.static.hf.space/minecraft-java-edition-v26.3-assets.bin \
-            -o build/web/minecraft-java-edition-v26.3-assets.bin
-          CAP='<script>(function(){var p=window.__probe={lines:[]};function add(k,a){try{p.lines.push(k+": "+Array.prototype.map.call(a,function(x){return x&&x.stack?x.stack:String(x)}).join(" ").slice(0,500))}catch(e){}}window.addEventListener("error",function(e){add("error",[e.message+" @"+e.filename+":"+e.lineno])});window.addEventListener("unhandledrejection",function(e){add("rejection",[e.reason])});["error","warn"].forEach(function(m){var o=console[m];console[m]=function(){add(m,arguments);return o.apply(console,arguments)}})})();</script>'
-          for f in build/web/game.html build/web/play.html; do
-            python3 - "$f" "$CAP" <<'PY'
-          import sys
-          p, cap = sys.argv[1], sys.argv[2]
-          s = open(p).read()
-          i = s.find('<head>')
-          s = s[:i + 6] + cap + s[i + 6:] if i >= 0 else cap + s
-          open(p, 'w').write(s)
-          PY
-          done
+        run: bash scripts/stage_probe.sh
       - name: Safari version and WebDriver
         run: |
           sw_vers
@@ -95,3 +82,68 @@ jobs:
           path: |
             build/safari/
             build/safari.log
+  ios-simulator:
+    if: ${{ github.event.inputs.ios != 'false' }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    name: safari ios-simulator
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ github.event.inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Stage the site with error capture and a state beacon
+        run: bash scripts/stage_probe.sh --beacon
+      - name: Boot an iPhone simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          best=None
+          for rt,devs in d.items():
+              if 'iOS' not in rt: continue
+              v=tuple(int(x) for x in re.findall(r'(\d+)', rt.split('iOS')[-1])[:2])
+              for dv in devs:
+                  if dv['name'].startswith('iPhone') and (best is None or v>best[0]):
+                      best=(v,dv['udid'],dv['name'],rt)
+          print(best[1]); print(best, file=sys.stderr)")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Probe Safari on the simulator
+        env:
+          QUERY: ${{ github.event.inputs.query }}
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -uo pipefail
+          mkdir -p build/ios
+          python3 -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
+          xcrun simctl openurl "$UDID" "http://127.0.0.1:8767/game.html?wasm=1&tutorial=0${QUERY:+&$QUERY}"
+          for n in $(seq -w 1 24); do
+            sleep 30
+            xcrun simctl io "$UDID" screenshot "build/ios/shot-$n.png" > /dev/null 2>&1 || true
+            python3 - <<'PY'
+          import re, urllib.parse, json
+          lines = [l for l in open('build/ios/server.log', errors='replace') if '/__probe?d=' in l]
+          if lines:
+              d = urllib.parse.unquote(re.search(r'/__probe\?d=(\S+)', lines[-1]).group(1))
+              try: print('IOSPROBE', json.dumps(json.loads(d))[:3000], flush=True)
+              except Exception as e: print('IOSPROBE raw', d[:3000], flush=True)
+          else:
+              print('IOSPROBE none yet', flush=True)
+          PY
+          done
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: safari-ios-simulator
+          path: build/ios/
