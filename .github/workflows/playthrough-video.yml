@@ -1,0 +1,128 @@
+name: Playthrough video (real GPU)
+
+# One continuous "regular player" video of the live site, recorded on an M1 runner
+# (Metal) in a fresh browser profile:
+#   the HTML loader downloading the WebAssembly client from Hugging Face (CDP screencast)
+#   -> the title screen -> Singleplayer -> Create New World -> world generation
+#   -> first-person survival with Complementary Shaders Reimagined and the game's sound.
+# The menus and the world are the game's own recording (canvas + Web Audio master). World
+# generation is sped up LOAD_SPEED x in the edit. Gameplay is recorded at half game speed
+# (/tick rate 10, commands allowed on the Create World screen) and played back at 2x, so
+# motion and sound keep their real pace with twice the frames. The finished MP4 goes to
+# the GitHub release named by `release` and to the run's artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Page to record (the live Space by default)
+        required: false
+        default: "https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?shaders=1&tutorial=0"
+      release:
+        description: Release tag the video is attached to (created if missing)
+        required: false
+        default: "promo-media-v4"
+      win:
+        description: Window size
+        required: false
+        default: "1920,1080"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  record:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ffmpeg
+        run: brew install ffmpeg > /dev/null 2>&1 || brew install ffmpeg
+      - name: Record
+        env:
+          MW_PERF_DIAG: "1"
+          CHROME_FLAGS: "--autoplay-policy=no-user-gesture-required"
+          URL: ${{ github.event.inputs.url }}
+          WIN: ${{ github.event.inputs.win }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/videos build/shots build/cast
+          VW="${WIN%,*}"; VH="${WIN#*,}"
+          SLOW=2
+          sc() { python3 -c "print(round($1*$SLOW, 2))"; }
+          pan() { printf 'pan=%s,%s,%s' "$(python3 -c "print(round($1/$SLOW, 3))")" "$(python3 -c "print(round($2/$SLOW, 3))")" "$(sc "$3")"; }
+          hold() { printf 'down=%s;wait=%s;up=%s' "$1" "$(sc "$2")" "$1"; }
+          BRAIN="document.getElementById('mc-brain').contentWindow"
+          TITLE_READY="wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); return b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; })(${BRAIN})"
+          REC_START="wait=(function(w){ if (!w || !w.__mcWebGPU || !w.__mcWebGPU.startRecording) return false; if (!w.__mwRec) { w.__mwRec = w.__mcWebGPU.startRecording({ fps: 60 }); console.log('[RECWALL] ' + (Date.now() / 1000) + ' ' + JSON.stringify(w.__mwRec)); } return true; })(${BRAIN})"
+          ON_CREATE="wait=(function(w){ return String((w.__mc || {})['screen-buttons'] || '').indexOf('CreateWorldScreen') >= 0; })(${BRAIN})"
+          CLICKMARK="wait=(console.log('[CLICKWALL] ' + (Date.now() / 1000)), true)"
+          # A person on the title screen for a few seconds, then Singleplayer -> Create New World
+          # (commands allowed, for the slow-motion recording) -> Create.
+          ACTIONS="${TITLE_READY};${REC_START};pause=2;castoff;pause=3;click=Singleplayer@TitleScreen;${ON_CREATE};pause=2.5;cycle=Allow Commands|Allow Commands: ON;pause=1.5;click=Create New World@CreateWorldScreen;${CLICKMARK}"
+          GROUND="/execute positioned over motion_blocking_no_leaves run tp @s ~ ~ ~"
+          SHOTS="js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=5;recstop"
+          # Off camera: clear weather, morning, a meadow or plains, chat feedback off, half speed.
+          SHOTS="${SHOTS};cmd=/weather clear 999999;cmd=/time set 1500"
+          SHOTS="${SHOTS};cmd=/effect give @s slow_falling 8 0 true;goto=biome:minecraft:cherry_grove|biome:minecraft:meadow|biome:minecraft:flower_forest|biome:minecraft:plains@back=0,dy=2,yaw=60,fy=0"
+          SHOTS="${SHOTS};cmd=${GROUND} ~ 2;wait=4;settle=60;cmd=/tick rate 10;wait=1;cmd=/gamerule send_command_feedback false;wait=12"
+          # Gameplay (game seconds; waits are doubled for half speed): look around, walk, sprint-jump,
+          # dig a block, pick it up, place it, hop on it, keep exploring.
+          P="rec=gameplay;$(pan 22 0 3);wait=$(sc 3)"
+          P="${P};$(pan -6 0 6);$(hold KeyW 6)"
+          P="${P};down=KeyW;down=ControlLeft;tap=Space;wait=$(sc 1.4);tap=Space;wait=$(sc 1.4);tap=Space;wait=$(sc 1.4);tap=Space;wait=$(sc 1.4);up=ControlLeft;up=KeyW"
+          P="${P};$(pan 0 70 1);wait=$(sc 1.1);btn=left$(python3 -c "print(int(1300*$SLOW))");wait=$(sc 1.6)"
+          P="${P};$(pan 0 -40 1);wait=$(sc 1);$(hold KeyW 0.8);$(pan 0 40 1);wait=$(sc 1.1);btn=right120;wait=$(sc 0.8)"
+          P="${P};$(pan 0 -70 1);wait=$(sc 1.1);down=KeyW;tap=Space;wait=$(sc 1.2);up=KeyW"
+          P="${P};$(pan 18 0 8);down=KeyW;down=ControlLeft;tap=Space;wait=$(sc 1.5);tap=Space;wait=$(sc 1.5);wait=$(sc 2);tap=Space;wait=$(sc 1.5);wait=$(sc 1.5);up=ControlLeft;up=KeyW"
+          P="${P};$(pan -25 -4 3);wait=$(sc 3);recstop;cmd=/tick rate 20"
+          SHOTS="${SHOTS};${P}"
+          python3 scripts/cdp.py "${URL}" \
+            --gpu --emulate-focus --cpu-throttle 1 --window-size "${WIN}" --viewport "${VW}x${VH}" --dpr 1 --timeout 3000 \
+            --soak-seconds 0 --walk-seconds 0 --screencast build/cast \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "${ACTIONS}" --actions-timeout 1800 \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --shots "${SHOTS}" \
+            2>&1 | tee build/cdp.log
+          exit "${PIPESTATUS[0]}"
+      - name: Compose the video
+        if: always()
+        run: |
+          set -uo pipefail
+          ls -la build/videos build/cast | head -20 || true
+          CLIP=$(ls build/videos/clip.* 2>/dev/null | head -1)
+          PLAY=$(ls build/videos/gameplay.* 2>/dev/null | head -1)
+          mkdir -p build/out
+          if [ -n "$CLIP" ] && [ -n "$PLAY" ]; then
+            # Half speed only if the game confirmed the tick rate; otherwise the clip is real time.
+            SLOW=1; grep -qi "tick rate to 10" build/cdp.log && SLOW=2
+            echo "gameplay slow factor ${SLOW}"
+            python3 scripts/compose_playthrough.py --cast build/cast --clip "$CLIP" --play "$PLAY" \
+              --log build/cdp.log --slow "$SLOW" --out build/out/minecraft-web-playthrough.mp4
+            # A frame every 6 s into the log for review.
+            ffmpeg -hide_banner -loglevel error -i build/out/minecraft-web-playthrough.mp4 -vf "fps=1/6,scale=480:-2" -q:v 6 build/out/thumb-%03d.jpg || true
+            for f in build/out/thumb-*.jpg; do echo "MWIMG-FILE $f"; echo "MWIMG $(base64 < "$f" | tr -d '\n')"; done
+          fi
+          for f in build/videos/*; do cp "$f" build/out/raw-$(basename "$f"); done
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playthrough
+          path: |
+            build/out/
+            build/cdp.log
+      - name: Attach to the release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release }}
+        run: |
+          [ -f build/out/minecraft-web-playthrough.mp4 ] || exit 0
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "Promo media" --notes "Playthrough videos of the browser build." --latest=false
+          gh release upload "$TAG" build/out/minecraft-web-playthrough.mp4 -R "$GITHUB_REPOSITORY" --clobber
