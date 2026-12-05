@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.level.Level;
 import org.teavm.jso.JSBody;
 
 /**
@@ -51,7 +52,10 @@ public final class EntityActivation {
                 && ((level.getGameTime() + entity.getId()) & 1L) != 0 && !nearPlayer(level, entity)) {
             return;
         }
-        level.guardEntityTick(consumer, entity);
+        // Called through Level, not ServerLevel: the redirect rule matches call sites
+        // whose owner is ServerLevel, so this call reaches the original method instead
+        // of coming back here (the first build recursed until the stack overflowed).
+        ((Level) level).guardEntityTick(consumer, entity);
     }
 
     private static boolean nearPlayer(ServerLevel level, Entity entity) {
