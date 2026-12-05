@@ -3,17 +3,21 @@
 // Java Edition itself is unchanged: the TitleScreen, menus and inventory are
 // tapped directly (a tap reaches the canvas as a mouse click, a vertical drag on
 // a menu scrolls it, a keyboard button opens the phone keyboard for text
-// fields). In a world with no screen open, Bedrock's on-screen controls appear,
-// laid out like Bedrock's two touch schemes (measured from Bedrock screenshots,
-// in units of the screen's short side so they keep their shape on every phone):
+// fields). In a world with no screen open, Bedrock's touch controls appear in
+// one of Bedrock's three control modes, measured from Bedrock screenshots in
+// units of the screen's short side, with Bedrock's own textures
+// (Mojang/bedrock-samples: textures/gui/controls, textures/ui):
 //
-//   joystick  square stick bottom-left; jump, sneak and interact in a column on
-//             the right with attack and the (faded) sprint button beside it; the
-//             hotbar "..." opens the inventory.
-//   dpad      D-pad bottom-left with sneak in the middle (diagonals appear while
-//             walking forward, double-tap forward to sprint), off-hand swap next
-//             to it; inventory, shield, interact, attack and jump/fly on the right.
+//   joystick   Joystick & tap to interact: square stick; sprint beside the
+//              jump / sneak column. Bedrock's default.
+//   dpad       D-Pad & tap to interact: D-pad with sneak in the middle
+//              (diagonals while walking forward, double-tap forward to
+//              sprint) and jump.
+//   crosshair  Joystick & aim crosshair: stick, jump / sneak / interact column,
+//              attack and sprint.
 //
+// The top bar holds perspective, chat and the menu (hold it to change mode).
+// In the tap modes a ring follows the finger like Bedrock's.
 // Like Bedrock, buttons change with what the player is doing (Java publishes the
 // player's state, window.__mcEye.flags): jump/sneak become fly up/down while
 // flying and swim up/down in water, sneak becomes dismount while riding, the
@@ -41,48 +45,70 @@
   const bootState = () => String((window.__mc && window.__mc['boot-state']) || '');
   const screenName = (b) => { const m = /(?:^| )screen=(\S+)/.exec(b); return m ? m[1] : ''; };
 
-  // Scheme: ?touchLayout=joystick|dpad, else the saved choice, else the joystick (Bedrock's
-  // current default). Holding the pause button switches and remembers.
+  // Control mode, as in Bedrock's Settings > Touch > Control Mode:
+  //   joystick   "Joystick & tap to interact" (Bedrock's default)
+  //   dpad       "D-Pad & tap to interact"
+  //   crosshair  "Joystick & aim crosshair" (attack and interact buttons)
+  // ?touchLayout= picks one and remembers it; holding the menu button cycles through them.
+  const MODES = { joystick: 'Joystick & tap to interact', dpad: 'D-Pad & tap to interact', crosshair: 'Joystick & aim crosshair' };
   let scheme = params.get('touchLayout') || '';
   try {
-    if (scheme === 'dpad' || scheme === 'joystick') localStorage.setItem('mw_touch_layout', scheme);
+    if (MODES[scheme]) localStorage.setItem('mw_touch_layout', scheme);
     else scheme = localStorage.getItem('mw_touch_layout') || 'joystick';
-  } catch (e) { if (scheme !== 'dpad') scheme = 'joystick'; }
+  } catch (e) { /* private mode */ }
+  if (!MODES[scheme]) scheme = 'joystick';
 
-  // Geometry: --u is 1% of the short side. Every size and offset below is a multiple of it.
+  // Geometry is measured from Bedrock screenshots of each mode and expressed in --u, 1% of the
+  // screen's short side, so every control keeps Bedrock's size and place on any phone. Bedrock
+  // draws the movement controls see-through over the world; the top bar is solid.
   const css = `
   #mt { position: fixed; inset: 0; z-index: 40; touch-action: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none; display: none; --u: 3.9px; }
   #mt.on { display: block; }
   #mt .scheme { display: none; }
-  #mt[data-scheme="dpad"] .scheme.dpad, #mt[data-scheme="joystick"] .scheme.joystick { display: block; }
-  /* Bedrock draws its touch buttons translucent over the world and brightens a pressed one. */
-  #mt .b, #mt .t { position: absolute; touch-action: none; opacity: .54; transition: opacity .1s; }
-  #mt .t { opacity: .5; }
-  #mt .b.pressed, #mt .t.pressed { opacity: .95; }
-  #mt img.glyph.dark { filter: grayscale(1) brightness(.42) contrast(1.4); }
+  #mt[data-scheme="dpad"] .scheme.dpad, #mt[data-scheme="joystick"] .scheme.joystick,
+  #mt[data-scheme="crosshair"] .scheme.crosshair { display: block; }
+  #mt .b { position: absolute; touch-action: none; opacity: .5; }
+  #mt .b.pressed { opacity: .8; }
   #mt .b[hidden] { display: none; }
-  #mt .b > img.art, #mt .t > img.art { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  #mt .b > img.art { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
     image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
-  #mt .b > img.glyph, #mt .t > img.glyph { position: absolute; left: 25%; top: 25%; width: 50%; height: 50%;
-    image-rendering: pixelated; pointer-events: none; object-fit: contain; }
-  #mt .b > svg.glyph { position: absolute; left: 25%; top: 25%; width: 50%; height: 50%; pointer-events: none; }
-  #mt .b > svg.glyph.big { left: 10%; top: 8%; width: 80%; height: 80%; }
-  #mt .b.faded { opacity: .26; }
-  #mt .b.faded.lit { opacity: .9; }
-  #mt-stick { position: absolute; left: calc(var(--u) * 9); bottom: calc(var(--u) * 8);
-    width: calc(var(--u) * 34); height: calc(var(--u) * 34); touch-action: none; opacity: .62; }
-  #mt-stick > img.frame { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
-  #mt-stick > img.knob { position: absolute; left: 25%; top: 25%; width: 50%; height: 50%; image-rendering: pixelated;
-    pointer-events: none; will-change: transform; }
-  #mt-dpad { position: absolute; left: calc(var(--u) * 6.7); bottom: calc(var(--u) * 5);
-    width: calc(var(--u) * 36.1); height: calc(var(--u) * 36.1); }
+  #mt .b.faded { opacity: .28; }
+  #mt .b.faded.lit { opacity: .7; }
+  /* the stick: Bedrock's joystick_frame / joystick_knob, knob half the frame */
+  #mt-stick { position: absolute; display: none; touch-action: none; opacity: .4; }
+  #mt[data-scheme="joystick"] #mt-stick { display: block; left: calc(var(--u) * 6.1); bottom: calc(var(--u) * 13.9);
+    width: calc(var(--u) * 23.1); height: calc(var(--u) * 23.1); }
+  #mt[data-scheme="crosshair"] #mt-stick { display: block; left: calc(var(--u) * 9); bottom: calc(var(--u) * 8);
+    width: calc(var(--u) * 34); height: calc(var(--u) * 34); }
+  #mt-stick > img { position: absolute; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
+  #mt-stick > img.frame { inset: 0; width: 100%; height: 100%; }
+  #mt-stick > img.knob { left: 25%; top: 25%; width: 50%; height: 50%; will-change: transform; }
+  #mt-dpad { position: absolute; left: calc(var(--u) * 1.3); bottom: calc(var(--u) * 7.4);
+    width: calc(var(--u) * 43.6); height: calc(var(--u) * 43.6); }
   #mt-dpad .diag { display: none; }
   #mt-dpad.fwd .diag { display: block; }
-  #mt-dots { position: absolute; display: none; place-items: center; background: rgba(0,0,0,.55);
-    border: 2px solid rgba(0,0,0,.75); box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); }
-  #mt[data-scheme="joystick"] #mt-dots { display: grid; }
-  #mt-dots img { width: 64%; height: auto; image-rendering: pixelated; pointer-events: none; }
+  /* the top bar: three solid Bedrock buttons at the top center */
+  #mt-top { position: absolute; top: 0; left: 50%; transform: translateX(-50%); display: flex; gap: calc(var(--u) * .35); }
+  #mt-top .t { position: relative; width: calc(var(--u) * 6.7); height: calc(var(--u) * 6.7); box-sizing: border-box;
+    background: #a1a5ae; border: max(1.5px, calc(var(--u) * .4)) solid #1c2333; border-radius: calc(var(--u) * .5);
+    box-shadow: inset 0 calc(var(--u) * -.7) 0 #6c717d; display: grid; place-items: center; touch-action: none; }
+  #mt-top .t.pressed { background: #8c909a; box-shadow: inset 0 calc(var(--u) * .5) 0 #6c717d; }
+  #mt-top .t > img { width: 66%; height: 66%; object-fit: contain; image-rendering: pixelated; pointer-events: none;
+    margin-top: calc(var(--u) * -.4); filter: brightness(0) saturate(100%) invert(12%) sepia(30%) saturate(900%) hue-rotate(190deg); }
+  /* comment.png is a white bubble with a dark outline: multiply keeps the outline and lets the gray through */
+  #mt-top .t > img.keep { filter: none; mix-blend-mode: multiply; }
+  /* Bedrock's touch ring where the finger is in the tap-to-interact modes */
+  #mt-ring { position: absolute; display: none; width: calc(var(--u) * 22); height: calc(var(--u) * 22); margin: calc(var(--u) * -11) 0 0 calc(var(--u) * -11);
+    border: 2px solid rgba(255,255,255,.85); border-radius: 50%; box-sizing: border-box; pointer-events: none; }
+  #mt-ring.on { display: block; }
+  #mt-ring::after { content: ''; position: absolute; left: 50%; top: 50%; width: 0; height: 0; border-radius: 50%;
+    background: rgba(255,255,255,.9); transform: translate(-50%, -50%); transition: width .3s linear, height .3s linear; }
+  #mt-ring.hold::after { width: 42%; height: 42%; }
+  #mt-toast { position: absolute; left: 50%; top: calc(var(--u) * 11); transform: translateX(-50%); display: none;
+    font: 400 calc(var(--u) * 3.6)/1 'Minecraft', monospace; color: #fff; text-shadow: 2px 2px 0 #3f3f3f;
+    background: rgba(0,0,0,.6); padding: calc(var(--u) * 1.4) calc(var(--u) * 2); white-space: nowrap; pointer-events: none; }
+  #mt-toast.on { display: block; }
   #mt-kbd { position: fixed; z-index: 41; top: max(8px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
     width: 54px; height: 44px; display: none; place-items: center; background: rgba(0,0,0,.6); border: 2px solid #000;
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); touch-action: manipulation; }
@@ -94,45 +120,33 @@
   style.textContent = css;
   document.head.appendChild(style);
 
-  // A button: `name` is the Bedrock texture (name.png / name_pressed.png). Geometry in units:
-  // size, then right/bottom (or left/bottom with `left`).
+  // Every button face is a Bedrock texture (name.png / name_pressed.png, 22x22).
   const art = (name) => '<img class="art" src="' + ART + name + '.png" data-idle="' + ART + name + '.png" data-pressed="'
     + ART + name + '_pressed.png" alt="" draggable="false">';
   const box = (g) => 'style="width:calc(var(--u)*' + g.s + ');height:calc(var(--u)*' + g.s + ');'
-    + (g.l != null ? 'left:calc(var(--u)*' + g.l + ');' : 'right:calc(var(--u)*' + g.r + ');')
-    + 'bottom:calc(var(--u)*' + g.b + ')"';
+    + 'right:calc(var(--u)*' + g.r + ');bottom:calc(var(--u)*' + g.b + ')"';
   const btn = (attrs, g, inner, label) => {
     const extra = /class="([^"]*)"/.exec(attrs);
     return '<div class="b' + (extra ? ' ' + extra[1] : '') + '" ' + attrs.replace(/\s*class="[^"]*"/, '') + ' aria-label="'
       + label + '" ' + box(g) + '>' + inner + '</div>';
   };
-  const glyph = (file) => '<img class="glyph" src="' + ART + file + '" alt="" draggable="false">';
-  // Bedrock's hand, shield and off-hand glyphs (dark pixel art on the gray button).
-  const PX = 'shape-rendering="crispEdges"';
-  const HAND = '<svg class="glyph big" viewBox="0 0 16 16" aria-hidden="true" ' + PX + '><path fill="#c9c9c9" stroke="#333" stroke-width="1.1" '
-    + 'stroke-linejoin="miter" d="M5.5 1.5h2v5h2v1h2v1h2v5h-1v2h-7v-2h-1v-1h-1v-2h-1v-2h1v-1h1v1h1z"/>'
-    + '<path fill="none" stroke="#3c3c3c" stroke-width="1" d="M9.5 7.5v2M11.5 8.5v2"/></svg>';
-  const SHIELD = '<svg class="glyph" viewBox="0 0 16 16" aria-hidden="true" ' + PX + '><path fill="#4b4b4b" '
-    + 'd="M3 2h10v1h1v6h-1v2h-1v1h-1v1h-1v1h-1v1H7v-1H6v-1H5v-1H4v-1H3V9H2V3h1z"/><path fill="#6a6a6a" d="M5 4h6v5h-1v2H9v1H7v-1H6V9H5z"/></svg>';
-  const SWAP = '<svg class="glyph" viewBox="0 0 16 16" aria-hidden="true" ' + PX + '><path fill="#4b4b4b" '
-    + 'd="M4 4h7V2l3 3-3 3V6H4v3H2V6h1V5h1zM12 7h2v3h-1v1h-1v1H5v2l-3-3 3-3v2h7z"/></svg>';
-  const dp = (col, row) => 'style="left:calc(var(--u)*' + (col * 12.2) + ');top:calc(var(--u)*' + (row * 12.2) + ');width:calc(var(--u)*11.7);height:calc(var(--u)*11.7)"';
+  const dp = (col, row) => 'style="left:calc(var(--u)*' + (col * 14.6) + ');top:calc(var(--u)*' + (row * 14.6)
+    + ');width:calc(var(--u)*13.8);height:calc(var(--u)*13.8)"';
+  const top = (attrs, icon, label, cls) => '<div class="t" ' + attrs + ' aria-label="' + label + '"><img' + (cls ? ' class="' + cls + '"' : '') + ' src="' + ART + icon + '" alt="" draggable="false"></div>';
 
   const root = document.createElement('div');
   root.id = 'mt';
   root.dataset.scheme = scheme;
   root.innerHTML =
-    // ---- joystick scheme (reference: Bedrock "Joystick", 1111x642 screenshot)
+    '<div id="mt-stick" aria-label="Move"><img class="frame" src="' + ART + 'joystick_frame.png" alt="" draggable="false">' +
+    '<img class="knob" src="' + ART + 'joystick_knob.png" alt="" draggable="false"></div>' +
+    // ---- Joystick & tap to interact: sprint beside the jump / sneak column
     '<div class="scheme joystick">' +
-    '  <div id="mt-stick" aria-label="Move"><img class="frame" src="' + ART + 'joystick_frame.png" alt="" draggable="false">' +
-    '    <img class="knob" src="' + ART + 'joystick_knob.png" alt="" draggable="false"></div>' +
-    btn('data-role="jump" data-keys="Space"', { s: 12, r: 5.8, b: 62.3 }, art('jump'), 'Jump') +
-    btn('data-role="sneak" data-toggle="ShiftLeft"', { s: 12, r: 5.8, b: 44.2 }, art('sneak'), 'Sneak') +
-    btn('data-mouse="2"', { s: 12, r: 5.8, b: 26 }, art('large_button') + HAND, 'Interact') +
-    btn('data-mouse="0"', { s: 12, r: 24, b: 35 }, art('attack'), 'Attack') +
-    btn('data-role="sprint" data-toggle="ControlLeft" class="faded"', { s: 12, r: 24, b: 53.3 }, art('sprint'), 'Sprint') +
+    btn('data-role="jump" data-keys="Space"', { s: 9.3, r: 5, b: 45.9 }, art('jump'), 'Jump') +
+    btn('data-role="sneak" data-toggle="ShiftLeft"', { s: 9.3, r: 5, b: 31.5 }, art('sneak'), 'Sneak') +
+    btn('data-role="sprint" data-toggle="ControlLeft"', { s: 9.3, r: 19.1, b: 38.3 }, art('sprint'), 'Sprint') +
     '</div>' +
-    // ---- D-pad scheme (reference: Bedrock "D-pad", 1600x900 screenshot)
+    // ---- D-Pad & tap to interact: the D-pad (sneak in the middle) and jump
     '<div id="mt-dpad" class="scheme dpad">' +
     '  <div class="b diag" data-keys="KeyW,KeyA" ' + dp(0, 0) + '>' + art('up_left') + '</div>' +
     '  <div class="b" data-keys="KeyW" data-fwd="1" ' + dp(1, 0) + '>' + art('up') + '</div>' +
@@ -143,20 +157,24 @@
     '  <div class="b" data-keys="KeyS" ' + dp(1, 2) + '>' + art('down') + '</div>' +
     '</div>' +
     '<div class="scheme dpad">' +
-    btn('data-tap="KeyF"', { s: 8.3, l: 49.4, b: 9.4 }, art('large_button') + SWAP, 'Off-hand') +
-    btn('data-tap="KeyE"', { s: 8, r: 49.4, b: 9.4 }, art('large_button') + '<img class="glyph dark" src="' + ART + 'bundle.png" alt="" draggable="false">', 'Inventory') +
-    btn('data-role="shield" data-mouse="2"', { s: 10.5, r: 35, b: 19.2 }, art('large_button') + SHIELD, 'Shield') +
-    btn('data-mouse="2"', { s: 10.5, r: 35, b: 4.8 }, art('large_button') + HAND, 'Interact') +
-    btn('data-mouse="0"', { s: 15.5, r: 16.1, b: 10.5 }, art('attack'), 'Attack') +
-    btn('data-role="jump" data-keys="Space"', { s: 10.5, r: 2.8, b: 13.3 }, art('jump'), 'Jump / Fly') +
+    btn('data-role="jump" data-keys="Space"', { s: 13.8, r: 6.6, b: 22 }, art('jump'), 'Jump') +
     '</div>' +
-    // ---- both: pause and chat at the top, as in Bedrock's HUD
-    '<div class="t" data-tap="KeyT" aria-label="Chat" style="width:calc(var(--u)*7);height:calc(var(--u)*7);top:calc(var(--u)*2.5);left:calc(50% - var(--u)*8)">'
-    + art('large_button') + glyph('chat_send.png') + '</div>' +
-    '<div class="t" id="mt-pause" aria-label="Pause" style="width:calc(var(--u)*7);height:calc(var(--u)*7);top:calc(var(--u)*2.5);left:calc(50% + var(--u)*1)">'
-    + art('large_button') + glyph('pause_icon.png') + '</div>' +
-    '<div id="mt-dots" data-tap="KeyE" aria-label="Inventory"><img src="' + ART + 'more_dots.png" alt="" draggable="false"></div>';
-
+    // ---- Joystick & aim crosshair: attack and interact act on the crosshair
+    '<div class="scheme crosshair">' +
+    btn('data-role="jump" data-keys="Space"', { s: 12, r: 5.8, b: 62.3 }, art('jump'), 'Jump') +
+    btn('data-role="sneak" data-toggle="ShiftLeft"', { s: 12, r: 5.8, b: 44.2 }, art('sneak'), 'Sneak') +
+    btn('data-mouse="2"', { s: 12, r: 5.8, b: 26 }, art('interact'), 'Interact') +
+    btn('data-mouse="0"', { s: 12, r: 24, b: 35 }, art('attack'), 'Attack') +
+    btn('data-role="sprint" data-toggle="ControlLeft" class="faded"', { s: 12, r: 24, b: 53.3 }, art('sprint'), 'Sprint') +
+    '</div>' +
+    // ---- top bar (Bedrock: emote, chat, menu). Java has no emotes, so the first button
+    // switches the camera perspective (F5); holding the menu button changes the control mode.
+    '<div id="mt-top">' +
+    top('data-tap="F5"', 'dr_body.png', 'Perspective') +
+    top('data-tap="KeyT"', 'chat_bubble.png', 'Chat', 'keep') +
+    top('id="mt-pause"', 'menu_threebars.png', 'Menu') +
+    '</div>' +
+    '<div id="mt-ring"></div><div id="mt-toast" role="status"></div>';
   const kbd = document.createElement('div');
   kbd.id = 'mt-kbd';
   kbd.setAttribute('aria-label', 'Keyboard');
@@ -179,7 +197,7 @@
 
   // ---------------------------------------------------------------- layout
   // The hotbar is where Java draws it: 182x22 GUI pixels at the bottom center at the
-  // automatic GUI scale, and the joystick scheme's "..." sits at its right end.
+  // automatic GUI scale; tapping a slot selects it as in Bedrock.
   let hotbar = { x: 0, y: 0, w: 0, h: 0, slot: 0 };
   function guiScale(fw, fh) {
     let s = 1;
@@ -195,12 +213,6 @@
     const fw = canvas && canvas.width ? canvas.width : cw, fh = canvas && canvas.height ? canvas.height : ch;
     const s = guiScale(fw, fh) * (cw / fw);       // CSS px per GUI px
     hotbar = { w: 182 * s, h: 22 * s, slot: 20 * s, x: (cw - 182 * s) / 2, y: ch - 22 * s };
-    const dots = root.querySelector('#mt-dots');
-    const dh = Math.round(20 * s), dw = Math.round(22 * s);
-    dots.style.width = dw + 'px';
-    dots.style.height = dh + 'px';
-    dots.style.left = Math.round(hotbar.x + hotbar.w + 1 * s) + 'px';
-    dots.style.top = Math.round(hotbar.y + (hotbar.h - dh) / 2) + 'px';
   }
   addEventListener('resize', () => setTimeout(layout, 50));
   addEventListener('orientationchange', () => setTimeout(layout, 300));
@@ -284,7 +296,7 @@
   }
   function press(el, id) {
     if (el.id === 'mt-pause') {
-      // Holding pause switches between the joystick and D-pad schemes; a tap pauses.
+      // Holding the menu button cycles the control mode; a tap pauses.
       setPressed(el, true);
       held.set(id, { el, keys: [], mouse: -1, at: performance.now(), pause: true });
       return;
@@ -316,7 +328,11 @@
     held.delete(id);
     if (h.pause) {
       setPressed(h.el, false);
-      if (performance.now() - h.at > 650) setScheme(scheme === 'dpad' ? 'joystick' : 'dpad');
+      if (performance.now() - h.at > 650) {
+        const order = Object.keys(MODES);
+        setScheme(order[(order.indexOf(scheme) + 1) % order.length]);
+        toast('Control Mode: ' + MODES[scheme]);
+      }
       else tapKey('Escape');
       return;
     }
@@ -374,14 +390,32 @@
     if (s && s.injectMove) s.injectMove(0, 0);
   }
 
+  // ---------------------------------------------------------------- ring and toast
+  const ring = root.querySelector('#mt-ring');
+  function showRing(x, y) {
+    if (scheme === 'crosshair') return;   // Bedrock shows it only in the tap-to-interact modes
+    ring.style.left = x + 'px';
+    ring.style.top = y + 'px';
+    ring.classList.add('on');
+  }
+  const toastEl = root.querySelector('#mt-toast');
+  let toastTimer = 0;
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('on'), 1800);
+  }
+
   // ---------------------------------------------------------------- look / tap / hold
   const looks = new Map();  // pointerId -> { x, y, t, moved, holding, timer }
   function beginLook(e) {
     const l = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, holding: false, timer: 0 };
     l.timer = setTimeout(() => {
-      if (!l.moved) { l.holding = true; button(0, true); }
+      if (!l.moved) { l.holding = true; button(0, true); ring.classList.add('hold'); }
     }, HOLD_MS);
     looks.set(e.pointerId, l);
+    showRing(e.clientX, e.clientY);
   }
   function moveLook(e) {
     const l = looks.get(e.pointerId);
@@ -389,6 +423,7 @@
     const dx = e.clientX - l.x, dy = e.clientY - l.y;
     l.x = e.clientX; l.y = e.clientY;
     if (Math.abs(e.clientX - l.sx) + Math.abs(e.clientY - l.sy) > TAP_SLOP) l.moved = true;
+    if (!l.holding) showRing(e.clientX, e.clientY);
     const s = sdl();
     if (s && s.injectMouse && (dx || dy)) s.injectMouse(Math.round(dx * LOOK_SCALE), Math.round(dy * LOOK_SCALE));
   }
@@ -397,6 +432,7 @@
     if (!l) return;
     looks.delete(id);
     clearTimeout(l.timer);
+    if (!looks.size) ring.classList.remove('on', 'hold');
     if (l.holding) { button(0, false); return; }
     if (!cancel && !l.moved && performance.now() - l.t < TAP_MS) {
       button(2, true);
@@ -408,7 +444,7 @@
     e.preventDefault();
     try { root.setPointerCapture(e.pointerId); } catch (err) { /* old Safari */ }
     if (e.target.closest('#mt-stick')) { stickStart(e); return; }
-    const el = e.target.closest('.b, .t, #mt-dots');
+    const el = e.target.closest('.b, .t');
     if (el && !el.hidden) { press(el, e.pointerId); return; }
     // Hotbar slots (Java draws them; the page knows where).
     if (e.clientY >= hotbar.y && e.clientX >= hotbar.x && e.clientX <= hotbar.x + hotbar.w) {
