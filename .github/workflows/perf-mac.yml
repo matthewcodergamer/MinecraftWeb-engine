@@ -23,6 +23,10 @@ on:
       - ".github/workflows/perf-mac.yml"
   workflow_dispatch:
     inputs:
+      extra:
+        description: "Extra URL parameters appended for every scenario, e.g. &spawnEvery=1&entityRange=0 (A/B)"
+        required: false
+        default: ""
       artifact_run_id:
         description: "Run id whose minecraft-web-client artifact to test (blank = newest build matching this commit's Java sources)"
         required: false
@@ -34,7 +38,7 @@ on:
         required: false
 
 concurrency:
-  group: perf-mac-${{ github.ref }}-${{ github.event.inputs.os }}-${{ github.event.inputs.wasm_opt }}
+  group: perf-mac-${{ github.ref }}-${{ github.event.inputs.os }}-${{ github.event.inputs.wasm_opt }}-${{ github.event.inputs.extra }}
   cancel-in-progress: true
 
 permissions:
@@ -214,6 +218,7 @@ jobs:
           TIER: ${{ matrix.tier }}
           THROTTLE: ${{ matrix.throttle }}
           EXTRA: ${{ matrix.extra }}
+          INPUT_EXTRA: ${{ github.event.inputs.extra }}
           SEED: ${{ matrix.seed }}
           USE_GPU: ${{ matrix.gpu }}
         run: |
@@ -233,6 +238,7 @@ jobs:
             CREATE="click=Singleplayer@TitleScreen;click=Create New World@CreateWorldScreen"
           fi
           ACTIONS="${TITLE_READY};shot=build/title_screen.png;${CREATE}"
+          EXTRA="${EXTRA}${INPUT_EXTRA:-}"
           if [ -n "${SEED:-}" ]; then
             # Fixed-seed world: the page asks Java to create it as soon as the
             # title screen is idle, so there is nothing to click.

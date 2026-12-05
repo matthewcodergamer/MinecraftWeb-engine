@@ -504,3 +504,12 @@ BODY net.minecraft.world.entity.boss.enderdragon.phases.EnderDragonPhase createI
 # (Accessibility right after Resource Packs) gets one extra vanilla Button cell, which opens
 # the browser page's shader pack screen. See mcport.rt.patch.OptionsScreenPatches.
 REDIRECT net.minecraft.client.gui.layouts.GridLayout$RowHelper addChild(Lnet/minecraft/client/gui/layouts/LayoutElement;)Lnet/minecraft/client/gui/layouts/LayoutElement; -> mcport.rt.patch.OptionsScreenPatches addChild
+# --- Natural spawning spread over ticks -------------------------------------------------------
+# Every spawning chunk ran spawn attempts every tick; each attempt resolves a fuzzed biome.
+# On an M2 Pro that was 12.6% of main-thread time in a fresh world. Each chunk now spawns on
+# one tick in four, staggered by position; caps and rules are unchanged (?spawnEvery=1: vanilla).
+REDIRECT_STATIC net.minecraft.world.level.NaturalSpawner spawnForChunk(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/world/level/NaturalSpawner$SpawnState;Ljava/util/List;)V -> mcport.rt.patch.SpawnThrottle spawnForChunk
+# --- Entity activation range on the integrated server ----------------------------------------
+# Server entity ticking was 18.9% of main-thread time (M2 Pro, fresh world). Mobs more than 32
+# blocks from every player tick every other tick; everything else as before (?entityRange=0).
+REDIRECT net.minecraft.server.level.ServerLevel guardEntityTick(Ljava/util/function/Consumer;Lnet/minecraft/world/entity/Entity;)V -> mcport.rt.patch.EntityActivation guardEntityTick
