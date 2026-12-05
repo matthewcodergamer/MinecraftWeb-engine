@@ -223,6 +223,56 @@
         toast('Shaders: ' + (on ? 'Enabled' : 'Disabled'));
       }
     }, true);
+    // F9 records a clip of what you play: the game canvas and the game's own sound,
+    // MP4 (H.264/AAC) where the browser can, WebM otherwise. F9 again stops and
+    // saves the file to your Downloads folder.
+    var recBusy = false;
+    window.addEventListener('keydown', function (e) {
+      if (e.code !== 'F9' || e.repeat || recBusy) return;
+      var G = window.__mcWebGPU;
+      if (!G || !G.startRecording) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!window.__mcRecOn) {
+        var r = G.startRecording({ fps: 60 });
+        if (r && r.ok) {
+          window.__mcRecOn = true;
+          toast('Recording\u2026 press F9 to stop');
+        } else {
+          toast('Recording unavailable: ' + ((r && r.error) || 'unknown'));
+        }
+        return;
+      }
+      recBusy = true;
+      G.stopRecording().then(async function (info) {
+        window.__mcRecOn = false;
+        try {
+          if (!info || !info.ok) throw new Error((info && info.error) || 'no clip');
+          var len = info.size, parts = [], step = 4 * 1024 * 1024;
+          for (var off = 0; off < len; off += step) {
+            var b64 = await G.recordingChunk(off, step);
+            var bin = atob(b64), u = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+            parts.push(u);
+          }
+          G.dropRecording();
+          var ext = String(info.mime || '').indexOf('mp4') >= 0 ? 'mp4' : 'webm';
+          var url = URL.createObjectURL(new Blob(parts, { type: info.mime || 'video/' + ext }));
+          var d = new Date(), pad = function (n) { return (n < 10 ? '0' : '') + n; };
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = 'minecraft-web-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-'
+            + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '.' + ext;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 60000);
+          toast('Saved ' + info.seconds + ' s clip to Downloads');
+        } catch (err) {
+          toast('Recording failed: ' + (err && err.message || err));
+        }
+        recBusy = false;
+      });
+    }, true);
     window.addEventListener('keyup', function (e) {
       if (!screen.hidden || e.code === swallowUp) {
         if (e.code === swallowUp) swallowUp = '';
