@@ -278,6 +278,7 @@ def main() -> int:
         ("gpu/webgpu.js", "gpu/webgpu.js"),
         ("gpu/atmosphere/cloud_water.png", "gpu/atmosphere/cloud_water.png"),
         ("gpu/atmosphere/the_noise.png", "gpu/atmosphere/the_noise.png"),
+        ("native/sched.js", "native/sched.js"),
         ("native/heap.js", "native/heap.js"),
         ("native/layout.js", "native/layout.js"),
         ("native/layout-shaders.js", "native/layout-shaders.js"),
