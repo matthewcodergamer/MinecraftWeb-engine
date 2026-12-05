@@ -101,48 +101,62 @@ def main():
         parts.append(loader)
         print("loader {:.1f}s from {} frames".format(duration(loader), len(frames)), flush=True)
 
-    # 2. Title, menus, world generation, first look: real time, but world generation sped up.
-    clip_len = duration(a.clip)
-    c = (m["CLICKWALL"] - rec + 1.0) if (rec and "CLICKWALL" in m) else None
-    r = (m["READYWALL"] - rec) if (rec and "READYWALL" in m) else None
-    src = a.clip
-    if not has_audio(src):
-        fixed = os.path.join(tmp, "clip_a.mp4")
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-f", "lavfi", "-i",
-             "anullsrc=r=48000:cl=stereo", "-shortest", "-map", "0:v", "-map", "1:a"] + enc + [fixed])
-        src = fixed
-    segs = []
-    if c is not None and r is not None and 0 < c < r < clip_len:
-        segs = [(0.0, c, 1.0), (c, r, a.load_speed), (r, clip_len, 1.0)]
-    else:
-        segs = [(0.0, clip_len, 1.0)]
-    for i, (s0, s1, speed) in enumerate(segs):
-        out = os.path.join(tmp, "p2_{}.mp4".format(i))
-        tempo = []
-        sp = speed
+    def normalize(path, name):
+        """Constant 30 fps, 1080p, 48 kHz stereo, so later cuts land on real timestamps
+        (MediaRecorder files are variable frame rate and their header durations drift)."""
+        out = os.path.join(tmp, name)
+        audio = has_audio(path)
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path]
+        if not audio:
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+        cmd += ["-filter_complex", "[0:v]{n}[v];{a}aresample=48000:async=1000,aformat=channel_layouts=stereo[a]".format(
+            n=norm, a="[0:a]" if audio else "[1:a]"), "-map", "[v]", "-map", "[a]"]
+        if not audio:
+            cmd += ["-shortest"]
+        run(cmd + enc + [out])
+        return out
+
+    def segment(src, s0, s1, speed, name):
+        out = os.path.join(tmp, name)
+        tempo, sp = [], speed
         while sp > 2.0:
             tempo.append("atempo=2.0")
             sp /= 2.0
         tempo.append("atempo={:.4f}".format(sp))
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", "{:.3f}".format(s0), "-to", "{:.3f}".format(s1),
-             "-i", src, "-filter_complex",
-             "[0:v]setpts=(PTS-STARTPTS)/{sp},{n}[v];[0:a]asetpts=PTS-STARTPTS,{t}[a]".format(sp=speed, n=norm, t=",".join(tempo)),
-             "-map", "[v]", "-map", "[a]"] + enc + [out])
-        parts.append(out)
-        print("menu segment {} {:.1f}-{:.1f}s x{} -> {:.1f}s".format(i, s0, s1, speed, duration(out)), flush=True)
+        vt = "trim=start={:.3f}".format(s0) + (":end={:.3f}".format(s1) if s1 else "")
+        at = "atrim=start={:.3f}".format(s0) + (":end={:.3f}".format(s1) if s1 else "")
+        try:
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-filter_complex",
+                 "[0:v]{vt},setpts=(PTS-STARTPTS)/{sp},fps=30[v];[0:a]{at},asetpts=PTS-STARTPTS,{t}[a]".format(
+                     vt=vt, at=at, sp=speed, t=",".join(tempo)),
+                 "-map", "[v]", "-map", "[a]"] + enc + [out])
+        except subprocess.CalledProcessError:
+            print("segment {} skipped".format(name), flush=True)
+            return None
+        if duration(out) < 0.3:
+            return None
+        print("segment {} {:.1f}-{} x{} -> {:.1f}s".format(name, s0, "{:.1f}".format(s1) if s1 else "end", speed, duration(out)), flush=True)
+        return out
+
+    # 2. Title, menus, world generation, first look: real time, but world generation sped up.
+    clip = normalize(a.clip, "clip_n.mp4")
+    clip_len = duration(clip)
+    c = (m["CLICKWALL"] - rec + 1.0) if (rec and "CLICKWALL" in m) else None
+    r = (m["READYWALL"] - rec) if (rec and "READYWALL" in m) else None
+    if c is not None and r is not None and 0 < c < r < clip_len:
+        segs = [(0.0, c, 1.0), (c, r, a.load_speed), (r, None, 1.0)]
+    else:
+        segs = [(0.0, None, 1.0)]
+    for i, (s0, s1, speed) in enumerate(segs):
+        out = segment(clip, s0, s1, speed, "p2_{}.mp4".format(i))
+        if out:
+            parts.append(out)
 
     # 3. Gameplay, recorded at 1/slow game speed: back to real speed.
-    src = a.play
-    if not has_audio(src):
-        fixed = os.path.join(tmp, "play_a.mp4")
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-f", "lavfi", "-i",
-             "anullsrc=r=48000:cl=stereo", "-shortest", "-map", "0:v", "-map", "1:a"] + enc + [fixed])
-        src = fixed
-    out = os.path.join(tmp, "p3.mp4")
-    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-filter_complex",
-         "[0:v]setpts=PTS/{s},{n}[v];[0:a]atempo={s}[a]".format(s=a.slow, n=norm),
-         "-map", "[v]", "-map", "[a]"] + enc + [out])
-    parts.append(out)
+    play = normalize(a.play, "play_n.mp4")
+    out = segment(play, 0.0, None, a.slow, "p3.mp4")
+    if out:
+        parts.append(out)
 
     # 4. One file.
     inputs = []
