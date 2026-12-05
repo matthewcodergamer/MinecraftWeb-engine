@@ -15,8 +15,8 @@
 // event loop goes idle and the browser runs the frame on time. With the default 30 FPS target and an 8 ms
 // frame, the background still gets about 22 ms of every 33 ms (two thirds of the
 // thread). Pausing never happens mid-frame (a frame may wait on background work)
-// or in a hidden tab, and a fallback timer resumes the queue after 40 ms
-// whatever happens.
+// or in a hidden tab, and work is held at most one frame period: when frames are
+// not flowing (a world loading, the client waiting on the server) nothing is held.
 //
 // ?sched=off restores the stock behaviour. ?fps=N sets the target (default 30).
 (function () {
@@ -51,7 +51,17 @@
   function shouldPause() {
     if (off || S.inFrame || !S.lastPresent) return false;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
-    return now() - S.lastPresent > budgetMs();
+    // Hold work back only while frames are flowing: from the end of the budget
+    // until one frame period later. If no frame has come by then, the client is
+    // busy with something else (loading a world, waiting on the server) and
+    // holding the queue would only slow that down.
+    const elapsed = now() - S.lastPresent;
+    const budget = budgetMs();
+    return elapsed > budget && elapsed < budget + period;
+  }
+
+  function holdLeftMs() {
+    return Math.max(1, S.lastPresent + budgetMs() + period - now());
   }
 
   function kick() {
@@ -76,7 +86,7 @@
         S.paused = true;
         S.pausedAt = now();
         S.pauses++;
-        S.fallback = setTimeout(function () { S.fallback = 0; resume(); }, 40);
+        S.fallback = setTimeout(function () { S.fallback = 0; resume(); }, holdLeftMs());
       }
       return;
     }
