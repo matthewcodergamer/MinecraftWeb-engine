@@ -500,8 +500,14 @@ public final class ChunkBridge {
             // option's default), so the old mobile value of 4 never applied.
             // At render distance 4 the legal minimum of 5 already covers every
             // loaded chunk, so weak devices and phones lose nothing visible.
-            // Other desktops keep the previous min(rd, 8).
-            int sim = weak ? SIMULATION_MIN : Math.max(SIMULATION_MIN, Math.min(rd, 8));
+            // Desktops used min(rd, 8). Simulation distance sets how many chunks the
+            // integrated server ticks (entities, random ticks, spawning), and that
+            // server shares the page's one thread with the frame: it was a third of
+            // main-thread time. 8 is 289 ticked chunks, 5 is 121, which is also what
+            // most multiplayer servers run. Chunks out to the render distance still
+            // load and draw. ?sim=N (5..32) overrides.
+            int sim = requestedSimulationDistance();
+            sim = sim > 0 ? Math.max(SIMULATION_MIN, Math.min(32, sim)) : SIMULATION_MIN;
             minecraft.options.simulationDistance().set(sim);
             BrowserRuntime.report("perf-defaults", "rd=" + rd + " sim=" + sim + " mobile=" + mobile
                     + " tier=" + tier);
@@ -518,6 +524,10 @@ public final class ChunkBridge {
     @JSBody(script = "try { return Number(new URLSearchParams(location.search).get('rd')) || 0; }"
             + " catch (e) { return 0; }")
     private static native int requestedRenderDistance();
+
+    @JSBody(script = "try { return Number(new URLSearchParams(location.search).get('sim')) || 0; }"
+            + " catch (e) { return 0; }")
+    private static native int requestedSimulationDistance();
 
     @JSBody(script = "try { return String(new URLSearchParams(location.search).get('gfx') || '').toLowerCase(); }"
             + " catch (e) { return ''; }")
