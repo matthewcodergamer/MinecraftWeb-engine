@@ -454,8 +454,15 @@
         this.stats.started++;
         return;
       }
-      let gainValue = clamp(finite(volume, 1), 0, 4) * clamp(def.volume, 0, 4)
+      // Vanilla SoundEngine.play (OpenAL): the channel gain is the instance volume
+      // times the category volume, clamped to [0, 1]; a volume above 1 does not
+      // play louder, it carries farther: the linear-distance model's max distance
+      // is max(volume, 1) * attenuation_distance (16 blocks by default), with gain
+      // falling linearly to 0 there. Java already folds the master and category
+      // sliders into `volume`.
+      const instanceVolume = Math.max(0, finite(volume, 1)) * Math.max(0, finite(def.volume, 1))
         * this.categoryGain(source);
+      let gainValue = clamp(instanceVolume, 0, 1);
       let pan = 0;
       if (!relative) {
         const listener = this.listener();
@@ -464,7 +471,7 @@
           const dy = finite(y, listener.y) - listener.y;
           const dz = finite(z, listener.z) - listener.z;
           const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          const attenuation = Math.max(1, def.attenuation || 16);
+          const attenuation = Math.max(1, instanceVolume) * Math.max(1, def.attenuation || 16);
           gainValue *= Math.max(0, 1 - distance / attenuation);
           if (distance > 0.001) {
             const bearing = Math.atan2(-dx, dz);
@@ -497,7 +504,7 @@
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.loop = !!looping;
-      src.playbackRate.value = clamp(finite(pitch, 1) * def.pitch, 0.25, 4);
+      src.playbackRate.value = clamp(finite(pitch, 1) * def.pitch, 0.5, 2);
       const gain = ctx.createGain();
       gain.gain.value = gainValue;
       let tail = gain;
@@ -535,7 +542,7 @@
       audio.preload = 'auto';
       audio.loop = !!looping;
       audio.volume = clamp(gainValue, 0, 1);
-      audio.playbackRate = clamp(finite(pitch, 1) * def.pitch, 0.25, 4);
+      audio.playbackRate = clamp(finite(pitch, 1) * def.pitch, 0.5, 2);
       audio.src = url;
       const entry = {
         audio: audio,
