@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Turn shorts-batch recordings into finished vertical YouTube Shorts.
 
-For every scene recorded twice (NNN-<scene>-on / NNN-<scene>-off, see
-shorts_plan.py) this writes three 1080x1920 30 fps H.264/AAC files:
+The plan (shorts_plan.py all) lists, for every scene, its takes (recorded as
+NNN-<scene>-<take>.mp4) and the Shorts to cut from them. Each Short is a
+1080x1920 30 fps H.264/AAC file named NNN-<scene>-<output>.mp4:
 
-  NNN-<scene>-shaders-on.mp4    shaders on, hook text on top, site URL at the bottom
-  NNN-<scene>-shaders-off.mp4   vanilla look, same layout
-  NNN-<scene>-off-vs-on.mp4     first half shaders off, wipe, second half shaders on
-                                (both takes follow the same camera path, so the wipe
-                                lines up)
+  single    one take, hook text on top, a label under it, site URL at the bottom
+  compare   take A, a wipe at the half, take B (both follow the same camera path from
+            the same marked spot, so the wipe lines up): shaders OFF vs ON, DAY vs NIGHT
 
 plus shorts.csv: file, title, description, hashtags, measured FPS of the take.
 
@@ -19,18 +18,6 @@ import argparse, csv, json, os, re, subprocess, sys, tempfile
 
 W, H, FPS = 1080, 1920, 30
 URL_TEXT = "matthewcodergamer.github.io"
-HOOKS_ON = [
-    "Minecraft Java\nin a WEB BROWSER",
-    "No download.\nJust a browser tab.",
-    "This is Minecraft\nrunning in Chrome",
-    "Real Minecraft Java\nwith shaders",
-    "Minecraft 26.3\nin your browser",
-]
-HOOKS_OFF = [
-    "Vanilla Minecraft\nin a browser tab",
-    "Minecraft Java\nno install needed",
-    "Click PLAY.\nThat's it.",
-]
 TAGS = "#minecraft #minecraftshaders #shorts #gaming #browsergame #minecraftjava"
 
 
@@ -64,11 +51,11 @@ def font():
 def parse_log(path):
     stats, bad = {}, set()
     for line in open(path, errors="replace"):
-        m = re.search(r"STATS (\d{3}-[\w-]+-(?:on|off)) frames=(\d+) meanMs=([0-9.]+) p50Ms=([0-9.]+) p95Ms=([0-9.]+)", line)
+        m = re.search(r"STATS (\d{3,4}-\S+) frames=(\d+) meanMs=([0-9.]+) p50Ms=([0-9.]+) p95Ms=([0-9.]+)", line)
         if m:
             stats[m.group(1)] = {"frames": int(m.group(2)), "mean": float(m.group(3)),
                                  "p50": float(m.group(4)), "p95": float(m.group(5))}
-        t = re.search(r"\[TAKESCREEN\] (\d{3}-[\w-]+-(?:on|off)) screen=(\S+)", line)
+        t = re.search(r"\[TAKESCREEN\] (\d{3,4}-\S+) screen=(\S+)", line)
         if t and t.group(2) not in ("null", "net.minecraft.client.gui.screens.ChatScreen"):
             bad.add(t.group(1))
     return stats, bad
@@ -119,14 +106,14 @@ def single(src, out, tmp, ff, hook, label):
     run(cmd + ENC + [out])
 
 
-def compare(off, on, out, tmp, ff, hook):
+def compare(off, on, out, tmp, ff, hook, label_a="SHADERS OFF", label_b="SHADERS ON"):
     d = min(duration(off), duration(on))
     half = max(3.0, d / 2.0)
     xf = 0.6
     off_v = "[0:v]%s,trim=0:%.3f,setpts=PTS-STARTPTS[a]" % (BASE_V, half + xf)
     on_v = "[1:v]%s,trim=%.3f:%.3f,setpts=PTS-STARTPTS[b]" % (BASE_V, half, d)
-    texts = text_filters(tmp, ff, hook, "SHADERS OFF", "lt(t,%.3f)" % (half + xf / 2)) \
-        + text_filters(tmp, ff, hook, "SHADERS ON", "gte(t,%.3f)" % (half + xf / 2))[1:2]
+    texts = text_filters(tmp, ff, hook, label_a, "lt(t,%.3f)" % (half + xf / 2)) \
+        + text_filters(tmp, ff, hook, label_b, "gte(t,%.3f)" % (half + xf / 2))[1:2]
     vchain = "[a][b]xfade=transition=wipeleft:duration=%.2f:offset=%.3f,%s,format=yuv420p[v]" % (xf, half, ",".join(texts))
     if has_audio(off) and has_audio(on):
         achain = ("[0:a]atrim=0:%.3f,asetpts=PTS-STARTPTS[x];[1:a]atrim=%.3f:%.3f,asetpts=PTS-STARTPTS[y];"
@@ -150,53 +137,47 @@ def main():
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    plan = {s["id"]: s for s in json.load(open(a.plan))}
     stats, bad = parse_log(a.log)
     ff = font()
     tmp = tempfile.mkdtemp()
-    files = {}
-    for f in os.listdir(a.videos):
-        m = re.match(r"(\d{3})-([\w-]+)-(on|off)\.(mp4|webm)$", f)
-        if m:
-            files.setdefault((m.group(1), m.group(2)), {})[m.group(3)] = os.path.join(a.videos, f)
+    present = set(os.listdir(a.videos))
     rows = []
-    for (num, sid), takes in sorted(files.items()):
-        sc = plan.get(sid, {"name": sid.replace("-", " ").title(), "label": ""})
-        where = "%s %s" % (sc.get("name", sid), sc.get("label", ""))
-        idx = int(num)
+    for sc in json.load(open(a.plan)):
+        base = "%03d-%s" % (sc["index"], sc["id"])
         ok = {}
-        for v in ("on", "off"):
-            key = "%s-%s-%s" % (num, sid, v)
+        for take in sc["takes"]:
+            key = "%s-%s" % (base, take["suffix"])
+            src = next((os.path.join(a.videos, key + ext) for ext in (".mp4", ".webm") if key + ext in present), None)
+            if src is None:
+                continue   # not recorded in this job
             st = stats.get(key)
-            if v in takes and key not in bad and st and st["frames"] >= 200:
-                ok[v] = (takes[v], st)
+            if key not in bad and st and st["frames"] >= 200:
+                ok[take["suffix"]] = (src, st)
             else:
-                print("skip take %s (%s)" % (key, "off-world" if key in bad else "missing/short"), flush=True)
-        jobs = []
-        if "on" in ok:
-            jobs.append(("shaders-on", lambda o, s=ok["on"][0]: single(s, o, tmp, ff, HOOKS_ON[idx % len(HOOKS_ON)],
-                                                                   "SHADERS ON  |  " + where.upper()),
-                         "Minecraft Java with shaders... in a web browser (%s)" % where.strip(), ok["on"][1]))
-        if "off" in ok:
-            jobs.append(("shaders-off", lambda o, s=ok["off"][0]: single(s, o, tmp, ff, HOOKS_OFF[idx % len(HOOKS_OFF)],
-                                                                    "SHADERS OFF  |  " + where.upper()),
-                         "Vanilla Minecraft Java running in a browser tab (%s)" % where.strip(), ok["off"][1]))
-        if "on" in ok and "off" in ok:
-            jobs.append(("off-vs-on", lambda o, f=ok["off"][0], n=ok["on"][0]: compare(f, n, o, tmp, ff, "Shaders OFF vs ON\nin a web browser"),
-                         "Minecraft shaders OFF vs ON - running in a browser (%s)" % where.strip(), ok["on"][1]))
-        for suffix, make, title, st in jobs:
-            out = os.path.join(a.out, "%s-%s-%s.mp4" % (num, sid, suffix))
+                print("skip take %s (%s)" % (key, "off-world" if key in bad else "short or no stats"), flush=True)
+        for o in sc["outputs"]:
+            out = os.path.join(a.out, "%s-%s.mp4" % (base, o["name"]))
             try:
-                make(out)
+                if o["type"] == "single":
+                    if o["take"] not in ok:
+                        continue
+                    src, st = ok[o["take"]]
+                    single(src, out, tmp, ff, o["hook"], o["label"])
+                else:
+                    if o["a"] not in ok or o["b"] not in ok:
+                        continue
+                    st = ok[o["b"]][1]
+                    compare(ok[o["a"]][0], ok[o["b"]][0], out, tmp, ff, o["hook"], o["labelA"], o["labelB"])
             except subprocess.CalledProcessError:
                 print("FAILED %s" % out, flush=True)
                 continue
             fps = 1000.0 / st["mean"] if st["mean"] else 0
+            extra = (o.get("description") + "\n") if o.get("description") else ""
             rows.append({
                 "file": os.path.basename(out),
-                "title": title[:95],
-                "description": ("Real Minecraft Java Edition 26.3 running in a web browser, no download. "
-                                "Play free: https://" + URL_TEXT + "\n" + TAGS),
+                "title": o["title"][:95],
+                "description": (extra + "Real Minecraft Java Edition 26.3 running in a web browser, no download. "
+                                "Play: https://" + URL_TEXT + "\n" + TAGS),
                 "hashtags": TAGS,
                 "fps": "%.0f" % fps,
                 "p95_ms": "%.0f" % st["p95"],
