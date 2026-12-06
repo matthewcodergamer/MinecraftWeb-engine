@@ -1,16 +1,17 @@
 name: Shorts batch (vertical promo videos)
 
 # Records Minecraft Web scenes for YouTube Shorts in a portrait 1080x1920 window and
-# turns each scene into three Shorts (shaders on, shaders off, off->on wipe). The
-# scene plan is scripts/shorts_plan.py: 2 batches x 5 jobs x 8 scenes = 80 scenes,
-# 240 Shorts. Every take is real time (pacing=unlocked, the VSync-off equivalent that
+# cuts each scene into the Shorts its plan lists. The plan is scripts/shorts_plan.py:
+# batches 1-2 biomes with shaders on / off / off->on wipes, batch 3 popular seeds,
+# batch 4 structures, the Nether, day vs night, creepers, TNT and storms (148 scenes,
+# about 350 Shorts). Every take is real time (pacing=unlocked, the VSync-off equivalent that
 # keeps the headless runner's display from capping the frame rate) and its measured
 # FPS goes into shorts.csv. Finished files go to the release named by `release`.
 on:
   workflow_dispatch:
     inputs:
       batch:
-        description: "Batch 1 or 2 (40 scenes each)"
+        description: "Batch 1-2 biomes, 3 popular seeds, 4 structures/Nether/day-night/chaos"
         required: true
         default: "1"
       jobs:
@@ -66,7 +67,7 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p build/videos build/shots
-          SEED=$((2026120600 + BATCH * 10 + JOB))
+          SEED=$(python3 scripts/shorts_plan.py seed "$BATCH" "$JOB")
           URL="https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?shaders=1&tutorial=0&rd=6&pacing=unlocked&scale=0.7&adaptive=0&seed=${SEED}&name=Shorts${BATCH}${JOB}&type=normal&mode=creative&commands=1"
           SHOTS=$(python3 scripts/shorts_plan.py shots "$BATCH" "$JOB")
           echo "scenes: $(python3 scripts/shorts_plan.py list "$BATCH" "$JOB" | tr '\n' ' ')"
@@ -82,12 +83,12 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          python3 scripts/shorts_plan.py all > build/plan.json
+          python3 -c "import json,sys;sys.path.insert(0,'scripts');import shorts_plan as p;print(json.dumps([s for s in p.all_scenes() if s['batch']==${{ github.event.inputs.batch }} and s['job']==${{ matrix.job }}]))" > build/plan.json
           ls build/videos | head -40
           python3 scripts/make_shorts.py --videos build/videos --log build/cdp.log --plan build/plan.json --out build/shorts
-          grep -a "STATS 0\|STATS 1" build/cdp.log | sed 's/^.*STATS/STATS/' | cut -c1-160 | sort -u || true
+          grep -a "STATS [0-9]" build/cdp.log | sed 's/^.*STATS/STATS/' | cut -c1-160 | sort -u || true
           # One frame of every Short into the log for review.
-          for f in build/shorts/*-off-vs-on.mp4; do
+          for f in build/shorts/*.mp4; do
             [ -f "$f" ] || continue
             ffmpeg -hide_banner -loglevel error -y -ss 16 -i "$f" -frames:v 1 -vf scale=270:-2 -q:v 5 "${f%.mp4}.jpg" || continue
             echo "MWIMG-FILE ${f%.mp4}.jpg"; echo "MWIMG $(base64 < "${f%.mp4}.jpg" | tr -d '\n')"
@@ -103,7 +104,7 @@ jobs:
           TAG="${TAG_IN:-promo-shorts-b${BATCH}}"
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "YouTube Shorts batch ${BATCH}" \
-              --notes "Vertical 1080x1920 Shorts of Minecraft Web: shaders on, shaders off and off-vs-on wipes. shorts-*.csv has titles, descriptions, hashtags and the measured FPS of each take." --latest=false || true
+              --notes "Vertical 1080x1920 Shorts of Minecraft Web (batch ${BATCH}). shorts-*.csv has titles, descriptions, hashtags and the measured FPS of each take." --latest=false || true
           for f in build/shorts/*.mp4 build/shorts/*.csv; do
             [ -f "$f" ] && gh release upload "$TAG" "$f" -R "$GITHUB_REPOSITORY" --clobber
           done
