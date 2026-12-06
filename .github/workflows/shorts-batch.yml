@@ -1,0 +1,110 @@
+name: Shorts batch (vertical promo videos)
+
+# Records Minecraft Web scenes for YouTube Shorts in a portrait 1080x1920 window and
+# turns each scene into three Shorts (shaders on, shaders off, off->on wipe). The
+# scene plan is scripts/shorts_plan.py: 2 batches x 5 jobs x 8 scenes = 80 scenes,
+# 240 Shorts. Every take is real time (pacing=unlocked, the VSync-off equivalent that
+# keeps the headless runner's display from capping the frame rate) and its measured
+# FPS goes into shorts.csv. Finished files go to the release named by `release`.
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: "Batch 1 or 2 (40 scenes each)"
+        required: true
+        default: "1"
+      jobs:
+        description: "Which jobs of the batch to run (space-separated 0-4)"
+        required: false
+        default: "0 1 2 3 4"
+      runner:
+        description: "Runner (macos-latest-xlarge is faster if the account's billing allows it)"
+        required: false
+        default: "macos-latest"
+      release:
+        description: "Release tag for the finished Shorts (blank = promo-shorts-b<batch>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          JOBS: ${{ github.event.inputs.jobs }}
+        run: echo "matrix=$(python3 -c "import json,os;print(json.dumps([int(x) for x in os.environ['JOBS'].split()]))")" >> "$GITHUB_OUTPUT"
+
+  record:
+    needs: plan
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        job: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ffmpeg
+        run: brew install ffmpeg > /dev/null 2>&1 || brew install ffmpeg
+      - name: Record scenes
+        env:
+          MW_PERF_DIAG: "1"
+          CHROME_FLAGS: "--autoplay-policy=no-user-gesture-required"
+          BATCH: ${{ github.event.inputs.batch }}
+          JOB: ${{ matrix.job }}
+        run: |
+          set -uo pipefail
+          mkdir -p build/videos build/shots
+          SEED=$((2026120600 + BATCH * 10 + JOB))
+          URL="https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?shaders=1&tutorial=0&rd=6&pacing=unlocked&scale=0.7&adaptive=0&seed=${SEED}&name=Shorts${BATCH}${JOB}&type=normal&mode=creative&commands=1"
+          SHOTS=$(python3 scripts/shorts_plan.py shots "$BATCH" "$JOB")
+          echo "scenes: $(python3 scripts/shorts_plan.py list "$BATCH" "$JOB" | tr '\n' ' ')"
+          python3 scripts/cdp.py "${URL}" \
+            --gpu --emulate-focus --cpu-throttle 1 --window-size 1080,1920 --viewport 1080x1920 --dpr 1 --timeout 6600 \
+            --soak-seconds 0 --walk-seconds 0 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --shots "${SHOTS}" \
+            2>&1 | tee build/cdp.log
+          true
+      - name: Edit the Shorts
+        if: always()
+        run: |
+          set -uo pipefail
+          python3 scripts/shorts_plan.py all > build/plan.json
+          ls build/videos | head -40
+          python3 scripts/make_shorts.py --videos build/videos --log build/cdp.log --plan build/plan.json --out build/shorts
+          grep -a "STATS 0\|STATS 1" build/cdp.log | sed 's/^.*STATS/STATS/' | cut -c1-160 | sort -u || true
+          # One frame of every Short into the log for review.
+          for f in build/shorts/*-off-vs-on.mp4; do
+            [ -f "$f" ] || continue
+            ffmpeg -hide_banner -loglevel error -y -ss 16 -i "$f" -frames:v 1 -vf scale=270:-2 -q:v 5 "${f%.mp4}.jpg" || continue
+            echo "MWIMG-FILE ${f%.mp4}.jpg"; echo "MWIMG $(base64 < "${f%.mp4}.jpg" | tr -d '\n')"
+          done
+          mv build/shorts/shorts.csv "build/shorts/shorts-b${{ github.event.inputs.batch }}-j${{ matrix.job }}.csv" 2>/dev/null || true
+      - name: Attach to the release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_IN: ${{ github.event.inputs.release }}
+          BATCH: ${{ github.event.inputs.batch }}
+        run: |
+          TAG="${TAG_IN:-promo-shorts-b${BATCH}}"
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "YouTube Shorts batch ${BATCH}" \
+              --notes "Vertical 1080x1920 Shorts of Minecraft Web: shaders on, shaders off and off-vs-on wipes. shorts-*.csv has titles, descriptions, hashtags and the measured FPS of each take." --latest=false || true
+          for f in build/shorts/*.mp4 build/shorts/*.csv; do
+            [ -f "$f" ] && gh release upload "$TAG" "$f" -R "$GITHUB_REPOSITORY" --clobber
+          done
+          true
