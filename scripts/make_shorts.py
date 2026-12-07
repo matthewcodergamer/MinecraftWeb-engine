@@ -182,19 +182,12 @@ def _overlay_png(path, hook, label=None, url=False):
             d.text((x, yy), part, font=fnt, fill=fill, stroke_width=stroke,
                    stroke_fill=(0, 0, 0, 225))
             yy += box[3] - box[1] + 16
+    # Keep the gameplay dominant: small, top-safe-area labels only, no giant title
+    # cards or persistent URL banner over the player's view.
     if hook:
-        centered(hook, 150, 72, (255, 255, 255, 255), 6)
+        centered(hook, 72, 42, (255, 255, 255, 235), 3)
     if label:
-        centered(label, 420, 44, (255, 225, 77, 255), 5)
-    if url:
-        fnt = load(40)
-        box = d.textbbox((0, 0), URL_TEXT, font=fnt, stroke_width=3)
-        tw, th = box[2] - box[0], box[3] - box[1]
-        x, y = (W - tw) // 2, H - 560
-        d.rounded_rectangle((x - 24, y - 14, x + tw + 24, y + th + 18),
-                            radius=16, fill=(31, 138, 59, 220))
-        d.text((x, y), URL_TEXT, font=fnt, fill=(255, 255, 255, 255),
-               stroke_width=3, stroke_fill=(0, 0, 0, 200))
+        centered(label, 158, 24, (255, 225, 120, 230), 2)
     im.save(path)
 
 
@@ -270,10 +263,12 @@ def main():
             if src is None:
                 continue   # not recorded in this job
             st = stats.get(key)
-            if key not in bad and st and st["frames"] >= 200:
+            smooth = bool(st and st["mean"] <= 33.4 and st["p95"] <= 50.0)
+            if key not in bad and st and st["frames"] >= 200 and smooth:
                 ok[take["suffix"]] = (src, st)
             else:
-                print("skip take %s (%s)" % (key, "off-world" if key in bad else "short or no stats"), flush=True)
+                reason = "off-world" if key in bad else ("frame-time gate failed" if st and not smooth else "short or no stats")
+                print("skip take %s (%s)" % (key, reason), flush=True)
         for o in sc["outputs"]:
             out = os.path.join(a.out, "%s-%s.mp4" % (base, o["name"]))
             try:

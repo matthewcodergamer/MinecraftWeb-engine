@@ -8,6 +8,9 @@ name: Shorts batch (vertical promo videos)
 # keeps the headless runner's display from capping the frame rate) and its measured
 # FPS goes into shorts.csv. Finished files go to the release named by `release`.
 on:
+  push:
+    branches:
+      - feat/shorts-natural-adventure
   workflow_dispatch:
     inputs:
       batch:
@@ -39,7 +42,7 @@ jobs:
     steps:
       - id: m
         env:
-          JOBS: ${{ github.event.inputs.jobs }}
+          JOBS: ${{ github.event.inputs.jobs || '0 1 2 3 4' }}
         run: echo "matrix=$(python3 -c "import json,os;print(json.dumps([int(x) for x in os.environ['JOBS'].split()]))")" >> "$GITHUB_OUTPUT"
 
   record:
@@ -64,13 +67,13 @@ jobs:
         env:
           MW_PERF_DIAG: "1"
           CHROME_FLAGS: "--autoplay-policy=no-user-gesture-required"
-          BATCH: ${{ github.event.inputs.batch }}
+          BATCH: ${{ github.event.inputs.batch || '5' }}
           JOB: ${{ matrix.job }}
         run: |
           set -uo pipefail
           mkdir -p build/videos build/shots
           SEED=$(python3 scripts/shorts_plan.py seed "$BATCH" "$JOB")
-          URL="https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?shaders=1&tutorial=0&rd=6&pacing=unlocked&scale=0.7&adaptive=0&seed=${SEED}&name=Shorts${BATCH}${JOB}&type=normal&mode=creative&commands=1"
+          URL="https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?shaders=1&tutorial=0&rd=6&pacing=unlocked&scale=0.65&adaptive=1&seed=${SEED}&name=Shorts${BATCH}${JOB}&type=normal&mode=creative&commands=1"
           SHOTS=$(python3 scripts/shorts_plan.py shots "$BATCH" "$JOB")
           echo "scenes: $(python3 scripts/shorts_plan.py list "$BATCH" "$JOB" | tr '\n' ' ')"
           python3 scripts/cdp.py "${URL}" \
@@ -85,7 +88,7 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          python3 -c "import json,sys;sys.path.insert(0,'scripts');import shorts_plan as p;print(json.dumps([s for s in p.all_scenes() if s['batch']==${{ github.event.inputs.batch }} and s['job']==${{ matrix.job }}]))" > build/plan.json
+          python3 -c "import json,sys;sys.path.insert(0,'scripts');import shorts_plan as p;print(json.dumps([s for s in p.all_scenes() if s['batch']==${{ github.event.inputs.batch || '5' }} and s['job']==${{ matrix.job }}]))" > build/plan.json
           ls build/videos | head -40
           python3 scripts/make_shorts.py --videos build/videos --log build/cdp.log --plan build/plan.json --out build/shorts
           test "$(find build/shorts -maxdepth 1 -name '*.mp4' | wc -l | tr -d ' ')" -gt 0 || { echo "ERROR: no Shorts were rendered"; exit 1; }
@@ -96,7 +99,7 @@ jobs:
             ffmpeg -hide_banner -loglevel error -y -ss 16 -i "$f" -frames:v 1 -vf scale=270:-2 -q:v 5 "${f%.mp4}.jpg" || continue
             echo "MWIMG-FILE ${f%.mp4}.jpg"; echo "MWIMG $(base64 < "${f%.mp4}.jpg" | tr -d '\n')"
           done
-          mv build/shorts/shorts.csv "build/shorts/shorts-b${{ github.event.inputs.batch }}-j${{ matrix.job }}.csv" 2>/dev/null || true
+          mv build/shorts/shorts.csv "build/shorts/shorts-b${{ github.event.inputs.batch || '5' }}-j${{ matrix.job }}.csv" 2>/dev/null || true
       - name: Verify finished Shorts
         if: always()
         run: |
@@ -110,18 +113,34 @@ jobs:
           # The preceding step renames shorts.csv per matrix job.
           csv_count=$(find build/shorts -maxdepth 1 -name 'shorts*.csv' -type f | wc -l | tr -d ' ')
           test "$csv_count" -gt 0 || { echo "No Shorts metadata CSV was generated"; exit 1; }
+          shot_count=$(find build/shots -maxdepth 1 -name "*.jpg" -type f | wc -l | tr -d " ")
+          echo "FINISHED_SCREENSHOTS=$shot_count"
+          test "$shot_count" -gt 0 || { echo "No in-game screenshots were captured"; exit 1; }
+      - name: Upload MP4 and screenshot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: minecraft-shorts-b${{ github.event.inputs.batch || '5' }}-job-${{ matrix.job }}
+          path: |
+            build/shorts/*.mp4
+            build/shots/*.jpg
+            build/cdp.log
+            build/plan.json
+          if-no-files-found: warn
+          retention-days: 30
       - name: Attach to the release
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_IN: ${{ github.event.inputs.release }}
-          BATCH: ${{ github.event.inputs.batch }}
+          BATCH: ${{ github.event.inputs.batch || '5' }}
         run: |
+          set -euo pipefail
           TAG="${TAG_IN:-promo-shorts-b${BATCH}}"
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "YouTube Shorts batch ${BATCH}" \
               --notes "Vertical 1080x1920 Shorts of Minecraft Web (batch ${BATCH}). shorts-*.csv has titles, descriptions, hashtags and the measured FPS of each take." --latest=false || true
-          for f in build/shorts/*.mp4 build/shorts/*.csv; do
-            [ -f "$f" ] && gh release upload "$TAG" "$f" -R "$GITHUB_REPOSITORY" --clobber
+          for f in build/shorts/*.mp4 build/shorts/*.csv build/shots/*.jpg; do
+            [ -f "$f" ] || continue
+            gh release upload "$TAG" "$f" -R "$GITHUB_REPOSITORY" --clobber
           done
-          true
