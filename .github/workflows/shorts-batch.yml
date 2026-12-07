@@ -133,7 +133,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_IN: ${{ github.event.inputs.release }}
-          BATCH: ${{ github.event.inputs.batch }}
+          BATCH: ${{ github.event.inputs.batch || '5' }}
         run: |
           set -euo pipefail
           TAG="${TAG_IN:-promo-shorts-b${BATCH}}"
