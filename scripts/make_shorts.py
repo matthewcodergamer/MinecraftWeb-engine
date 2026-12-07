@@ -61,27 +61,44 @@ def parse_log(path):
     return stats, bad
 
 
-def text_filters(tmp, ff, hook, label, enable=None):
-    """drawtext chain: two-line hook at the top, small label under it, URL at the bottom."""
-    def tf(name, text):
-        p = os.path.join(tmp, name)
-        with open(p, "w") as h:
-            h.write(text)
-        return p
-    hk = tf("hook-%d.txt" % abs(hash(hook)), hook)
-    lb = tf("label-%d.txt" % abs(hash(label)), label)
-    ur = tf("url.txt", URL_TEXT)
-    fontarg = ("fontfile='%s':" % ff) if ff else ""
-    en = (":enable='%s'" % enable) if enable else ""
-    return [
-        "drawtext=%stextfile='%s':fontsize=78:fontcolor=white:borderw=6:bordercolor=black@0.85:"
-        "line_spacing=14:x=(w-text_w)/2:y=170" % (fontarg, hk),
-        "drawtext=%stextfile='%s':fontsize=46:fontcolor=0xffe14d:borderw=5:bordercolor=black@0.85:"
-        "x=(w-text_w)/2:y=420%s" % (fontarg, lb, en),
-        "drawtext=%stextfile='%s':fontsize=44:fontcolor=white:borderw=4:bordercolor=black@0.8:"
-        "box=1:boxcolor=0x1f8a3b@0.85:boxborderw=22:x=(w-text_w)/2:y=h-560" % (fontarg, ur),
+def make_overlay(tmp, name, hook, label, include_header=True):
+    """Render captions to transparent PNGs so exports do not depend on FFmpeg drawtext."""
+    from PIL import Image, ImageDraw, ImageFont
+    path = os.path.join(tmp, name + ".png")
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    candidates = ([font()] if font() else []) + [
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     ]
-
+    def load(size):
+        for p in candidates:
+            if p and os.path.exists(p):
+                try: return ImageFont.truetype(p, size)
+                except OSError: pass
+        return ImageFont.load_default()
+    def centered(text, y, f, fill, stroke=5):
+        lines = text.splitlines() or [text]
+        bbox = d.multiline_textbbox((0, 0), "\\n".join(lines), font=f, spacing=14, stroke_width=stroke)
+        x = (W - (bbox[2] - bbox[0])) // 2
+        d.multiline_text((x, y), "\\n".join(lines), font=f, fill=fill, spacing=14,
+                         stroke_width=stroke, stroke_fill=(0, 0, 0, 220))
+    if include_header:
+        centered(hook, 170, load(78), (255, 255, 255, 255), 6)
+        centered(label, 420, load(46), (255, 225, 77, 255), 5)
+        url = URL_TEXT
+        f = load(44)
+        box = d.textbbox((0, 0), url, font=f, stroke_width=4)
+        x = (W - (box[2] - box[0])) // 2
+        y = H - 560
+        d.rounded_rectangle((x-24, y-16, x+(box[2]-box[0])+24, y+(box[3]-box[1])+20),
+                            radius=16, fill=(31, 138, 59, 220))
+        d.text((x, y), url, font=f, fill=(255,255,255,255),
+               stroke_width=4, stroke_fill=(0,0,0,200))
+    else:
+        centered(label, 420, load(46), (255, 225, 77, 255), 5)
+    im.save(path)
+    return path
 
 BASE_V = "scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d,fps=%d,setsar=1" % (W, H, W, H, FPS)
 AUDIO = "aresample=48000:async=1000,aformat=channel_layouts=stereo,volume=18dB,alimiter=limit=0.9:attack=5:release=60"
@@ -96,13 +113,16 @@ def has_audio(path):
 
 
 def single(src, out, tmp, ff, hook, label):
-    vf = ",".join([BASE_V] + text_filters(tmp, ff, hook, label) + ["format=yuv420p"])
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src]
+    overlay = make_overlay(tmp, "single-overlay", hook, label)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src,
+           "-loop", "1", "-framerate", str(FPS), "-i", overlay]
     if has_audio(src):
-        cmd += ["-filter_complex", "[0:v]%s[v];[0:a]%s[a]" % (vf, AUDIO), "-map", "[v]", "-map", "[a]"]
+        fc = "[0:v]%s[base];[1:v]format=rgba[ov];[base][ov]overlay=shortest=1,format=yuv420p[v];[0:a]%s[a]" % (BASE_V, AUDIO)
+        cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]"]
     else:
-        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", "[0:v]%s[v]" % vf,
-                "-map", "[v]", "-map", "1:a", "-shortest"]
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-filter_complex", "[0:v]%s[base];[1:v]format=rgba[ov];[base][ov]overlay=shortest=1,format=yuv420p[v]" % BASE_V,
+                "-map", "[v]", "-map", "2:a", "-shortest"]
     run(cmd + ENC + [out])
 
 
@@ -110,24 +130,26 @@ def compare(off, on, out, tmp, ff, hook, label_a="SHADERS OFF", label_b="SHADERS
     d = min(duration(off), duration(on))
     half = max(3.0, d / 2.0)
     xf = 0.6
+    overlay_a = make_overlay(tmp, "compare-a", hook, label_a)
+    overlay_b = make_overlay(tmp, "compare-b", "", label_b, include_header=False)
     off_v = "[0:v]%s,trim=0:%.3f,setpts=PTS-STARTPTS[a]" % (BASE_V, half + xf)
     on_v = "[1:v]%s,trim=%.3f:%.3f,setpts=PTS-STARTPTS[b]" % (BASE_V, half, d)
-    texts = text_filters(tmp, ff, hook, label_a, "lt(t,%.3f)" % (half + xf / 2)) \
-        + text_filters(tmp, ff, hook, label_b, "gte(t,%.3f)" % (half + xf / 2))[1:2]
-    vchain = "[a][b]xfade=transition=wipeleft:duration=%.2f:offset=%.3f,%s,format=yuv420p[v]" % (xf, half, ",".join(texts))
+    vchain = ("[a][b]xfade=transition=wipeleft:duration=%.2f:offset=%.3f[x];"
+              "[2:v]format=rgba[oa];[3:v]format=rgba[ob];"
+              "[x][oa]overlay=shortest=1[x1];"
+              "[x1][ob]overlay=enable='gte(t,%.3f)':shortest=1,format=yuv420p[v]") % (xf, half, half + xf/2)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", off, "-i", on,
+           "-loop", "1", "-framerate", str(FPS), "-i", overlay_a,
+           "-loop", "1", "-framerate", str(FPS), "-i", overlay_b]
     if has_audio(off) and has_audio(on):
         achain = ("[0:a]atrim=0:%.3f,asetpts=PTS-STARTPTS[x];[1:a]atrim=%.3f:%.3f,asetpts=PTS-STARTPTS[y];"
                   "[x][y]acrossfade=d=%.2f,%s[au]" % (half + xf, half, d, xf, AUDIO))
-        maps = ["-map", "[v]", "-map", "[au]"]
-        fc = ";".join([off_v, on_v, vchain, achain])
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", off, "-i", on, "-filter_complex", fc]
-            + maps + ENC + [out])
+        run(cmd + ["-filter_complex", ";".join([off_v, on_v, vchain, achain]),
+                   "-map", "[v]", "-map", "[au]"] + ENC + [out])
     else:
-        fc = ";".join([off_v, on_v, vchain])
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", off, "-i", on,
-             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", fc,
-             "-map", "[v]", "-map", "2:a", "-shortest"] + ENC + [out])
-
+        run(cmd + ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                   "-filter_complex", ";".join([off_v, on_v, vchain]),
+                   "-map", "[v]", "-map", "4:a", "-shortest"] + ENC + [out])
 
 def main():
     ap = argparse.ArgumentParser()
