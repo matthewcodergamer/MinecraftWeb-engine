@@ -56,8 +56,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: ffmpeg
-        run: brew install ffmpeg > /dev/null 2>&1 || brew install ffmpeg
+      - name: ffmpeg and text renderer
+        run: |
+          brew install ffmpeg > /dev/null 2>&1 || brew install ffmpeg
+          python -m pip install --upgrade pillow
       - name: Record scenes
         env:
           MW_PERF_DIAG: "1"
@@ -94,6 +96,17 @@ jobs:
             echo "MWIMG-FILE ${f%.mp4}.jpg"; echo "MWIMG $(base64 < "${f%.mp4}.jpg" | tr -d '\n')"
           done
           mv build/shorts/shorts.csv "build/shorts/shorts-b${{ github.event.inputs.batch }}-j${{ matrix.job }}.csv" 2>/dev/null || true
+      - name: Verify finished Shorts
+        if: always()
+        run: |
+          set -euo pipefail
+          count=$(find build/shorts -maxdepth 1 -name '*.mp4' -type f | wc -l | tr -d ' ')
+          echo "FINISHED_SHORTS=$count"
+          test "$count" -gt 0 || { echo "No finished MP4s were generated"; exit 1; }
+          for f in build/shorts/*.mp4; do
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 "$f" >/dev/null
+          done
+          test -s build/shorts/shorts.csv
       - name: Attach to the release
         if: always()
         env:
