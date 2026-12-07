@@ -97,6 +97,19 @@ jobs:
             echo "MWIMG-FILE ${f%.mp4}.jpg"; echo "MWIMG $(base64 < "${f%.mp4}.jpg" | tr -d '\n')"
           done
           mv build/shorts/shorts.csv "build/shorts/shorts-b${{ github.event.inputs.batch }}-j${{ matrix.job }}.csv" 2>/dev/null || true
+      - name: Verify finished Shorts
+        if: always()
+        run: |
+          set -euo pipefail
+          count=$(find build/shorts -maxdepth 1 -name '*.mp4' -type f | wc -l | tr -d ' ')
+          echo "FINISHED_SHORTS=$count"
+          test "$count" -gt 0 || { echo "No finished MP4s were generated"; exit 1; }
+          for f in build/shorts/*.mp4; do
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 "$f" >/dev/null
+          done
+          # The preceding step renames shorts.csv per matrix job.
+          csv_count=$(find build/shorts -maxdepth 1 -name 'shorts*.csv' -type f | wc -l | tr -d ' ')
+          test "$csv_count" -gt 0 || { echo "No Shorts metadata CSV was generated"; exit 1; }
       - name: Attach to the release
         if: always()
         env:

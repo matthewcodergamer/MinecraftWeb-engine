@@ -15,6 +15,7 @@ A take is skipped when the log shows it ended off-world (death screen, menu) or
 has too few frames. Game sound is raised (it is mixed quietly, like vanilla).
 """
 import argparse, csv, json, os, re, subprocess, sys, tempfile
+from PIL import Image, ImageDraw, ImageFont
 
 W, H, FPS = 1080, 1920, 30
 URL_TEXT = "matthewcodergamer.github.io"
@@ -150,6 +151,102 @@ def compare(off, on, out, tmp, ff, hook, label_a="SHADERS OFF", label_b="SHADERS
         run(cmd + ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                    "-filter_complex", ";".join([off_v, on_v, vchain]),
                    "-map", "[v]", "-map", "4:a", "-shortest"] + ENC + [out])
+
+
+def _overlay_png(path, hook, label=None, url=False):
+    """Render text to RGBA with Pillow; this avoids depending on FFmpeg's optional drawtext."""
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    font_path = font()
+    def load(size):
+        try:
+            return ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default()
+        except OSError:
+            return ImageFont.load_default()
+    def centered(text, y, size, fill, stroke=5):
+        fnt = load(size)
+        # Wrap long hooks to keep the text within the portrait safe area.
+        words, lines, line = text.split(), [], ""
+        for word in words:
+            candidate = (line + " " + word).strip()
+            if d.textbbox((0, 0), candidate, font=fnt, stroke_width=stroke)[2] <= W - 100:
+                line = candidate
+            else:
+                if line: lines.append(line)
+                line = word
+        if line: lines.append(line)
+        yy = y
+        for part in lines[:3]:
+            box = d.textbbox((0, 0), part, font=fnt, stroke_width=stroke)
+            x = (W - (box[2] - box[0])) // 2
+            d.text((x, yy), part, font=fnt, fill=fill, stroke_width=stroke,
+                   stroke_fill=(0, 0, 0, 225))
+            yy += box[3] - box[1] + 16
+    if hook:
+        centered(hook, 150, 72, (255, 255, 255, 255), 6)
+    if label:
+        centered(label, 420, 44, (255, 225, 77, 255), 5)
+    if url:
+        fnt = load(40)
+        box = d.textbbox((0, 0), URL_TEXT, font=fnt, stroke_width=3)
+        tw, th = box[2] - box[0], box[3] - box[1]
+        x, y = (W - tw) // 2, H - 560
+        d.rounded_rectangle((x - 24, y - 14, x + tw + 24, y + th + 18),
+                            radius=16, fill=(31, 138, 59, 220))
+        d.text((x, y), URL_TEXT, font=fnt, fill=(255, 255, 255, 255),
+               stroke_width=3, stroke_fill=(0, 0, 0, 200))
+    im.save(path)
+
+
+def _overlay_input(path):
+    return ["-loop", "1", "-framerate", str(FPS), "-i", path]
+
+
+def single(src, out, tmp, ff, hook, label):
+    png = os.path.join(tmp, "single-overlay.png")
+    _overlay_png(png, hook, label, True)
+    vf = "[0:v]%s[v0];[v0][1:v]overlay=0:0:shortest=1,format=yuv420p[v]" % BASE_V
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src] + _overlay_input(png)
+    if has_audio(src):
+        fc = vf + ";[0:a]%s[a]" % AUDIO
+        cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]"]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-filter_complex", vf, "-map", "[v]", "-map", "2:a"]
+    run(cmd + ["-shortest"] + ENC + [out])
+
+
+def compare(off, on, out, tmp, ff, hook, label_a="SHADERS OFF", label_b="SHADERS ON"):
+    d = min(duration(off), duration(on))
+    half = max(3.0, d / 2.0)
+    xf = 0.6
+    static_png = os.path.join(tmp, "compare-static.png")
+    a_png = os.path.join(tmp, "compare-a.png")
+    b_png = os.path.join(tmp, "compare-b.png")
+    _overlay_png(static_png, hook, None, True)
+    _overlay_png(a_png, "", label_a, False)
+    _overlay_png(b_png, "", label_b, False)
+    off_v = "[0:v]%s,trim=0:%.3f,setpts=PTS-STARTPTS[a]" % (BASE_V, half + xf)
+    on_v = "[1:v]%s,trim=%.3f:%.3f,setpts=PTS-STARTPTS[b]" % (BASE_V, half, d)
+    chain = ("[a][b]xfade=transition=wipeleft:duration=%.2f:offset=%.3f[v0];"
+             "[v0][2:v]overlay=0:0:shortest=1[v1];"
+             "[v1][3:v]overlay=0:0:enable='lt(t,%.3f)'[v2];"
+             "[v2][4:v]overlay=0:0:enable='gte(t,%.3f)',format=yuv420p[v]") % (
+                 xf, half, half + xf / 2, half + xf / 2)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+           "-i", off, "-i", on] + _overlay_input(static_png) + _overlay_input(a_png) + _overlay_input(b_png)
+    if has_audio(off) and has_audio(on):
+        achain = ("[0:a]atrim=0:%.3f,asetpts=PTS-STARTPTS[x];"
+                  "[1:a]atrim=%.3f:%.3f,asetpts=PTS-STARTPTS[y];"
+                  "[x][y]acrossfade=d=%.2f,%s[au]") % (half + xf, half, d, xf, AUDIO)
+        fc = ";".join([off_v, on_v, chain, achain])
+        cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[au]"]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-filter_complex", ";".join([off_v, on_v, chain]),
+                "-map", "[v]", "-map", "5:a"]
+    run(cmd + ["-shortest"] + ENC + [out])
+
 
 def main():
     ap = argparse.ArgumentParser()
