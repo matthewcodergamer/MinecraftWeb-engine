@@ -56,10 +56,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: ffmpeg and text renderer
+      - name: ffmpeg and Pillow caption renderer
         run: |
           brew install ffmpeg > /dev/null 2>&1 || brew install ffmpeg
-          python -m pip install --upgrade pillow
+          python3 -m pip install --user --break-system-packages pillow
       - name: Record scenes
         env:
           MW_PERF_DIAG: "1"
@@ -88,6 +88,7 @@ jobs:
           python3 -c "import json,sys;sys.path.insert(0,'scripts');import shorts_plan as p;print(json.dumps([s for s in p.all_scenes() if s['batch']==${{ github.event.inputs.batch }} and s['job']==${{ matrix.job }}]))" > build/plan.json
           ls build/videos | head -40
           python3 scripts/make_shorts.py --videos build/videos --log build/cdp.log --plan build/plan.json --out build/shorts
+          test "$(find build/shorts -maxdepth 1 -name '*.mp4' | wc -l | tr -d ' ')" -gt 0 || { echo "ERROR: no Shorts were rendered"; exit 1; }
           grep -a "STATS [0-9]" build/cdp.log | sed 's/^.*STATS/STATS/' | cut -c1-160 | sort -u || true
           # One frame of every Short into the log for review.
           for f in build/shorts/*.mp4; do
@@ -106,7 +107,9 @@ jobs:
           for f in build/shorts/*.mp4; do
             ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 "$f" >/dev/null
           done
-          test -s build/shorts/shorts.csv
+          # The preceding step renames shorts.csv per matrix job.
+          csv_count=$(find build/shorts -maxdepth 1 -name 'shorts*.csv' -type f | wc -l | tr -d ' ')
+          test "$csv_count" -gt 0 || { echo "No Shorts metadata CSV was generated"; exit 1; }
       - name: Attach to the release
         if: always()
         env:
