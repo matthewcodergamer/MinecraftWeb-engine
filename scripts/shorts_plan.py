@@ -55,18 +55,35 @@ MOVES = {
     "creeper": "pan=2,0,3;wait=3;pan=-3,1,4;wait=4;pan=4,-1,4;wait=4;pan=-5,0,4;wait=4;pan=6,0,4;wait=5",
     "tnt": "pan=1.5,0.5,8;wait=8;pan=-2,0,7;wait=7;pan=4,-0.5,6;wait=6.5",
     "storm": "pan=6,1,22;wait=22.4",
+    "adventure": ("pan=5,0,1.2;down=KeyW;wait=1.4;pan=-5,0,1.8;wait=1.8;"
+                  "down=ControlLeft;down=KeyW;pan=7,-1,2.4;wait=2.4;tap=Space;wait=0.6;"
+                  "pan=-10,1,1.1;wait=1.1;up=ControlLeft;down=KeyW;wait=1.5;up=KeyW;"
+                  "pan=28,-4,1.2;wait=1.2;down=KeyW;wait=1;up=KeyW;"
+                  "btn=right900;wait=1;btn=left140;wait=0.45;btn=left140;wait=0.45;"
+                  "btn=right500;wait=0.6;down=ControlLeft;down=KeyW;pan=-16,2,2.2;wait=2.2;"
+                  "tap=Space;wait=0.5;up=ControlLeft;up=KeyW;pan=35,0,1.2;wait=1.2;"
+                  "down=KeyW;wait=1.3;up=KeyW;pan=-22,1,1.4;wait=1.4"),
 }
 BEFORE = {"third": "key=F5;wait=1;", "pano": "key=F1;wait=1;", "skyline": "key=F1;wait=1;",
           "reveal": "key=F1;wait=1;", "storm": "key=F1;wait=1;"}
 # Typed just before recording starts (a command typed during a take would show the chat
 # box in the clip): the explosions are timed by fuses and creeper walking distance.
 PRE = {
+    "adventure": ("cmd=/item replace entity @s weapon.mainhand with minecraft:iron_sword;"
+                 "cmd=/item replace entity @s weapon.offhand with minecraft:shield;"
+                 "cmd=/item replace entity @s armor.head with minecraft:iron_helmet;"
+                 "cmd=/item replace entity @s armor.chest with minecraft:iron_chestplate;"
+                 "cmd=/item replace entity @s armor.legs with minecraft:iron_leggings;"
+                 "cmd=/item replace entity @s armor.feet with minecraft:iron_boots;"
+                 "cmd=/effect give @s minecraft:resistance 99999 0 true;"
+                 "cmd=/summon minecraft:zombie ^ ^ ^10;cmd=/summon minecraft:zombie ^2 ^ ^14;"),
     "creeper": "cmd=/summon minecraft:creeper ^ ^ ^10;cmd=/summon minecraft:creeper ^4 ^ ^15 {powered:1b};",
     "tnt": ("cmd=/summon minecraft:tnt ^ ^ ^9 {fuse:110,Passengers:[{id:'minecraft:tnt',fuse:150},"
             "{id:'minecraft:tnt',fuse:190},{id:'minecraft:tnt',fuse:230}]};"),
 }
 AFTER = {"third": ";key=F5;wait=0.5;key=F5", "pano": ";key=F1", "skyline": ";key=F1",
-         "reveal": ";key=F1", "storm": ";key=F1"}
+         "reveal": ";key=F1", "storm": ";key=F1",
+         "adventure": ";cmd=/kill @e[type=minecraft:zombie,distance=..40];cmd=/effect clear @s"}
 
 HOOKS = {
     "seed": ["Save this seed:\n{what}", "Best 26.3 seed?\n{what}", "Type this seed\nright now", "This seed is INSANE"],
@@ -76,6 +93,7 @@ HOOKS = {
     "creeper": ["POV: a creeper\nfinds you in Chrome", "Creeper vs\nmy browser tab", "Don't look behind you..."],
     "tnt": ["TNT... in a\nweb browser", "Can a browser\nhandle this?", "4 TNT in a\nbrowser tab"],
     "storm": ["Thunderstorm\nwith shaders", "Minecraft rain\nin a browser", "Shaders in the rain"],
+    "adventure": ["Sword and shield.\nNo scripted camera.", "Real survival run\nwith shaders", "A zombie found me..."],
 }
 
 
@@ -268,6 +286,41 @@ def variety_scenes():
     return out
 
 
+# ----------------------------------------------------------------- batch 5: first-person survival adventure
+ADVENTURE_BIOMES = [
+    ("meadow", "Meadow"), ("cherry_grove", "Cherry Grove"),
+    ("old_growth_spruce_taiga", "Old Growth Taiga"), ("dark_forest", "Dark Forest"),
+    ("savanna", "Savanna"), ("jagged_peaks", "Jagged Peaks"),
+    ("bamboo_jungle", "Bamboo Jungle"), ("stony_peaks", "Stony Peaks"),
+    ("river", "River Valley"), ("sunflower_plains", "Sunflower Plains"),
+]
+
+
+def adventure_scenes():
+    out = []
+    for i, (biome, what) in enumerate(ADVENTURE_BIOMES):
+        place = {"goto": "biome:minecraft:" + biome, "time": 6000 + (i % 3) * 350,
+                 "style": "adventure"}
+        takes = [
+            {"suffix": "on", "shaders": True, "moves": "adventure"},
+            {"suffix": "off", "shaders": False, "moves": "adventure"},
+        ]
+        out.append({
+            "id": "adventure-" + slug(biome), "name": what, "label": "survival adventure",
+            "adventure": True, "place": place, "yaw": (i * 43 + 17) % 360 - 180,
+            "takes": takes,
+            "outputs": [
+                single("on", "sword-shield-shaders", hook("adventure", i), "SURVIVAL | SWORD + SHIELD | SHADERS",
+                       "Minecraft survival adventure with sword and shield (%s) - Java in a browser" % what),
+                single("off", "sword-shield-vanilla", "Vanilla survival. Sword ready.", "SURVIVAL | SWORD + SHIELD | VANILLA",
+                       "Vanilla Minecraft survival with sword and shield (%s)" % what),
+                compare("off", "on", "shaders-comparison", "Same adventure.\nVanilla vs shaders.", "VANILLA", "SHADERS ON",
+                        "Minecraft survival gameplay shaders comparison (%s)" % what),
+            ],
+        })
+    return out
+
+
 # ----------------------------------------------------------------- batches and jobs
 def job_scenes(batch, job):
     if batch in (1, 2):
@@ -280,6 +333,9 @@ def job_scenes(batch, job):
         v = variety_scenes()
         groups = [v[0:8], v[8:15], v[15:22], v[22:30], v[30:38]]
         return groups[job] if 0 <= job < len(groups) else []
+    if batch == 5:
+        v = adventure_scenes()
+        return v[job * 2:(job + 1) * 2] if 0 <= job < 5 else []
     return []
 
 
@@ -287,12 +343,16 @@ def first_index(batch, job):
     """Number of the job's first scene minus one (file names start with it)."""
     if batch in (1, 2):
         return ((batch - 1) * JOBS_PER_BATCH + job) * 8
+    if batch == 5:
+        return 500 + job * 10
     return batch * 100 + job * 10
 
 
 def job_seed(batch, job):
     if batch == 3:
         return SEEDS[job][0]
+    if batch == 5:
+        return str(2026120700 + job)
     return str(2026120600 + batch * 10 + job)
 
 
@@ -301,8 +361,8 @@ def take_shots(name, take, back):
     s = [back, SHADERS_ON if take.get("shaders", True) else SHADERS_OFF]
     if "time" in take:
         s.append("cmd=/time set %d" % take["time"])
-    s.append("wait=2;smooth=20,30;" + BEFORE.get(moves, "") + PRE.get(moves, "") + "statsreset;rec=" + name + ";" + MOVES[moves]
-             + ";recstop;stats=" + name + AFTER.get(moves, ""))
+    s.append("wait=2;smooth=90,30;" + BEFORE.get(moves, "") + PRE.get(moves, "") + "statsreset;shot=" + name + "-start;rec=" + name + ";" + MOVES[moves]
+             + ";shot=" + name + "-finish;recstop;stats=" + name + AFTER.get(moves, ""))
     s.append("js=('[TAKESCREEN] {} ' + ((String((w.__mc || {{}})['boot-state'] || '').match(/screen=\\S+/) "
              "|| ['screen=?'])[0]))".format(name))
     return s
@@ -338,11 +398,13 @@ def scene_shots(index, sc):
         if style == "skyline":
             s.append("cmd=/tp @s ~ ~20 ~ {} {}".format(yaw, pitch))
     s.append("wait=2;settle=60")
-    survival = style in ("walk", "third")
+    survival = style in ("walk", "third", "adventure")
     if survival:
         s.append("cmd=/gamemode survival")
     if sc.get("chaos"):
         s.append("cmd=/difficulty normal;cmd=/effect give @s minecraft:resistance infinite 255 true")
+    if sc.get("adventure"):
+        s.append("cmd=/difficulty normal;cmd=/gamerule doMobSpawning false")
     # The marker keeps the camera's position and direction: every take starts from it.
     s.append("cmd=/summon minecraft:marker ~ ~ ~ {{Tags:['{}']}};cmd=/tp @e[tag={},limit=1] ~ ~ ~ ~ ~".format(tag, tag))
     s.append(QUIET)
@@ -371,7 +433,7 @@ def job_shots(batch, job):
 
 def all_scenes():
     out = []
-    for b in (1, 2, 3, 4):
+    for b in (1, 2, 3, 4, 5):
         for j in range(JOBS_PER_BATCH):
             for i, sc in enumerate(job_scenes(b, j)):
                 d = dict(sc, index=first_index(b, j) + i + 1, batch=b, job=j)

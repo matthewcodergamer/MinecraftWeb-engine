@@ -270,10 +270,12 @@ def main():
             if src is None:
                 continue   # not recorded in this job
             st = stats.get(key)
-            if key not in bad and st and st["frames"] >= 200:
+            smooth = bool(st and st["mean"] <= 33.4 and st["p95"] <= 50.0)
+            if key not in bad and st and st["frames"] >= 200 and smooth:
                 ok[take["suffix"]] = (src, st)
             else:
-                print("skip take %s (%s)" % (key, "off-world" if key in bad else "short or no stats"), flush=True)
+                reason = "off-world" if key in bad else ("frame-time gate failed" if st and not smooth else "short or no stats")
+                print("skip take %s (%s)" % (key, reason), flush=True)
         for o in sc["outputs"]:
             out = os.path.join(a.out, "%s-%s.mp4" % (base, o["name"]))
             try:
