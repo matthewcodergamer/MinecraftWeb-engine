@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="robots" content="noindex,nofollow,noarchive">
-<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5025566183652379" crossorigin="anonymous"></script>
+<script async data-ad-frequency-hint="30s" src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5025566183652379" crossorigin="anonymous"></script>
+<script>
+  // H5 Games Ads must live in the same document as the game canvas.
+  window.adsbygoogle = window.adsbygoogle || [];
+  window.adBreak = window.adConfig = function (options) { window.adsbygoogle.push(options); };
+</script>
 <meta name="google-adsense-account" content="ca-pub-5025566183652379">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1299,6 +1304,25 @@
     // read across the origin, so publish just enough boot state for the launcher
     // to keep its gate up until Java has actually presented a frame.
     const hostEmbedded = window.parent && window.parent !== window;
+    // The Pages launcher embeds this document only after the player presses Play.
+    // Request the H5 preroll here, in the document that owns #mc-canvas; the
+    // top-level Pages document cannot make this request on the game's behalf.
+    if (hostEmbedded && typeof window.adConfig === 'function' && typeof window.adBreak === 'function') {
+      try {
+        window.adConfig({ preloadAdBreaks: 'on', sound: 'off' });
+        window.adBreak({
+          type: 'preroll',
+          name: 'minecraftweb_play_preroll',
+          adBreakDone: function (info) {
+            const status = info && info.breakStatus ? String(info.breakStatus) : 'unknown';
+            postToHost('ad-status', { placement: 'preroll', status: status });
+          }
+        });
+      } catch (error) {
+        console.warn('H5 preroll request failed:', error);
+        postToHost('ad-status', { placement: 'preroll', status: 'request-error' });
+      }
+    }
     let lastHostStage = '';
     let lastHostProgress = -1;
     function postToHost(type, payload) {
