@@ -3,11 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="robots" content="noindex,nofollow,noarchive">
-<script async data-ad-frequency-hint="30s" src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5025566183652379" crossorigin="anonymous"></script>
 <script>
   // H5 Games Ads must live in the same document as the game canvas.
   window.adsbygoogle = window.adsbygoogle || [];
   window.adBreak = window.adConfig = function (options) { window.adsbygoogle.push(options); };
+  // AdSense loads only for a real player who opened the game from the Pages launcher.
+  // Opened directly (test runners, recorders, the Space URL), by an automated or
+  // headless browser, or with ?noads=1 (the launcher adds it on the owner's devices),
+  // no ad is requested: those impressions count as invalid traffic.
+  (function () {
+    var q = location.search, parent = '';
+    try { parent = (location.ancestorOrigins && location.ancestorOrigins[0]) || document.referrer || ''; } catch (e) {}
+    var fromLauncher = window.parent !== window && /^https:\/\/matthewcodergamer\.github\.io(\/|$)/.test(parent);
+    var bot = navigator.webdriver || /HeadlessChrome|Lighthouse|PageSpeed|Googlebot|crawler|spider|puppeteer|playwright/i.test(navigator.userAgent || '');
+    if (!fromLauncher || bot || /[?&]noads=1\b/.test(q)) { window.__mwNoAds = true; return; }
+    var s = document.createElement('script');
+    s.async = true;
+    s.crossOrigin = 'anonymous';
+    s.setAttribute('data-ad-frequency-hint', '30s');
+    if (/[?&]adtest=on\b/.test(q)) s.setAttribute('data-adbreak-test', 'on');
+    s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5025566183652379';
+    document.head.appendChild(s);
+  })();
 </script>
 <meta name="google-adsense-account" content="ca-pub-5025566183652379">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -1307,7 +1324,7 @@
     // The Pages launcher embeds this document only after the player presses Play.
     // Request the H5 preroll here, in the document that owns #mc-canvas; the
     // top-level Pages document cannot make this request on the game's behalf.
-    if (hostEmbedded && typeof window.adConfig === 'function' && typeof window.adBreak === 'function') {
+    if (hostEmbedded && !window.__mwNoAds && typeof window.adConfig === 'function' && typeof window.adBreak === 'function') {
       try {
         window.adConfig({ preloadAdBreaks: 'on', sound: 'off' });
         window.adBreak({

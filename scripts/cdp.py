@@ -696,6 +696,11 @@ def main():
         ws.call("Inspector.enable", pump=pump)
         ws.call("Log.enable", pump=pump)
         ws.call("Network.enable", pump=pump)
+        # Automated browsers must never request ads: impressions from test runners and
+        # recorders are invalid traffic and get the AdSense account limited.
+        ws.call("Network.setBlockedURLs", {"urls": [
+            "*googlesyndication.com*", "*doubleclick.net*", "*googleadservices.com*",
+            "*adtrafficquality.google*", "*fundingchoicesmessages.google.com*", "*adservice.google.*"]}, pump=pump)
         # This timer is deliberately installed before page scripts. Its console events
         # are delivered by CDP without Runtime.evaluate polling: if the renderer's main
         # thread is monopolized, heartbeat ticks stop; when it yields, queued ticks resume.

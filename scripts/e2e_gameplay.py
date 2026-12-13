@@ -243,6 +243,10 @@ class E2E:
         ws = self.ws
         ws.call("Runtime.enable", pump=self.pump)
         ws.call("Page.enable", pump=self.pump)
+        # Never request ads from an automated browser (invalid traffic for AdSense).
+        ws.call("Network.enable", pump=self.pump)
+        ws.call("Network.setBlockedURLs", {"urls": ["*googlesyndication.com*", "*doubleclick.net*", "*googleadservices.com*",
+                                                    "*adtrafficquality.google*", "*adservice.google.*"]}, pump=self.pump)
         ws.call("Inspector.enable", pump=self.pump)
         ws.call("Log.enable", pump=self.pump)
         ws.call("Page.navigate", {"url": self.args.url}, pump=self.pump)
