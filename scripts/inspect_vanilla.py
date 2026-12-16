@@ -16,29 +16,21 @@ JAR = sys.argv[1]
 
 # Classes whose member lists (signatures only) are printed.
 SIGNATURE_CLASSES = [
-    "net.minecraft.network.Connection",
-    "net.minecraft.client.gui.screens.ConnectScreen",
-    "net.minecraft.client.multiplayer.resolver.ServerNameResolver",
-    "net.minecraft.client.multiplayer.resolver.ServerAddress",
-    "net.minecraft.client.multiplayer.resolver.ResolvedServerAddress",
-    "net.minecraft.client.multiplayer.ServerStatusPinger",
+    "net.minecraft.world.attribute.EnvironmentAttributeReader",
+    "net.minecraft.world.attribute.EnvironmentAttributes",
+    "net.minecraft.world.attribute.EnvironmentAttributeSystem",
+    "net.minecraft.world.level.NaturalSpawner",
+    "net.minecraft.network.protocol.PacketUtils",
 ]
-SIGNATURE_PATTERNS = [
-    r"^net/minecraft/.*EventLoopGroupHolder.*\.class$",
-    r"^net/minecraft/client/gui/screens/ConnectScreen\$[A-Za-z0-9]+\.class$",
-    r"^net/minecraft/network/Connection\$[A-Za-z0-9]+\.class$",
-]
+SIGNATURE_PATTERNS = []
 CALL_GRAPHS = [
-    ("net.minecraft.network.Connection", r"(?i)connect|configureSerialization|configurePacketHandler|configureInMemoryPipeline|setupCompression|setEncryptionKey|channelActive|initChannel|lambda"),
-    ("net.minecraft.client.gui.screens.ConnectScreen", r".*"),
-    ("net.minecraft.client.multiplayer.resolver.ServerNameResolver", r".*"),
-    ("net.minecraft.client.multiplayer.ServerStatusPinger", r"(?i)pingServer|lambda"),
+    ("net.minecraft.world.level.NaturalSpawner", r"(?i)createState|lambda|getRoughBiome|mobsAt|canSpawnMobAt"),
+    ("net.minecraft.world.attribute.EnvironmentAttributeReader", r".*"),
+    ("net.minecraft.world.attribute.EnvironmentAttributeSystem", r"(?i)getValue|lambda"),
+    ("net.minecraft.network.protocol.PacketUtils", r".*"),
 ]
-CALLERS_OF = [
-    "connectToServer",
-    "connect",
-]
-CALLER_SCAN = ("net/minecraft/network/", "net/minecraft/client/gui/screens/", "net/minecraft/client/multiplayer/")
+CALLERS_OF = ["NATURAL_MOB_SPAWNS"]
+CALLER_SCAN = ("net/minecraft/world/level/", "net/minecraft/server/level/", "net/minecraft/world/attribute/")
 
 MEMBER_REF = re.compile(r"//\s*(Method|InterfaceMethod|Field)\s+(\S+)")
 OPS = ("invokevirtual", "invokeinterface", "invokestatic", "invokespecial", "invokedynamic",
