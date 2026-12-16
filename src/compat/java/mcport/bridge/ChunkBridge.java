@@ -1054,6 +1054,18 @@ public final class ChunkBridge {
         return workerModeState == 1;
     }
 
+    /**
+     * The server worker could not start the world: run it on the page as before, for the rest of
+     * this session. The next title-screen pump creates or opens the same world with the
+     * integrated server.
+     */
+    public static void onWorkerFailed() {
+        workerModeState = 0;
+        worldRequested = false;
+        titleSeenAt = 0L;
+        BrowserRuntime.report("stage", "worker-fallback-to-page");
+    }
+
     private static GameType gameType(String mode) {
         if ("creative".equals(mode)) {
             return GameType.CREATIVE;

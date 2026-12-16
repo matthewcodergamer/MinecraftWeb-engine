@@ -220,6 +220,7 @@ public final class WorkerLink {
                     BrowserRuntime.report("error", "worker-world: " + serverError);
                     BrowserRuntime.report("stage", "worker-world-failed");
                     this.client.gui.setScreen(new TitleScreen());
+                    mcport.bridge.ChunkBridge.onWorkerFailed();
                     return;
                 }
                 if (!serverReady) {
@@ -238,6 +239,7 @@ public final class WorkerLink {
                     this.failed = true;
                     BrowserRuntime.report("error", "worker-connect: " + BrowserRuntime.describe(t));
                     this.client.gui.setScreen(new TitleScreen());
+                    mcport.bridge.ChunkBridge.onWorkerFailed();
                 }
                 return;
             }
