@@ -1019,6 +1019,7 @@
       if (line === lines[n] && /left-hand operand of type '[^']*float[^']*' and a right operand of type '[^']*\bint'/.test(msg)) {
         line = line.replace(new RegExp('(' + FLOAT_LIT + '\\s*[-+*/]\\s*)(\\([^()]*\\))', 'g'), '$1float$2');
       }
+      if (line === lines[n] && /operand of type 'const (u?int)'/.test(msg)) line = floatLits(lines[n]);
       if (line === lines[n]) line = castInts(lines[n], ints, true);
       if (line === lines[n] && (/cannot convert from '[^']*int[^']*' to '[^']*(float|vec)/.test(msg) || overload)) line = floatLits(lines[n]);
       if (line !== lines[n]) { lines[n] = line; changed = true; }

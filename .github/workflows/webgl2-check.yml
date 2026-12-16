@@ -91,6 +91,7 @@ jobs:
           python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?${WORLD_QUERY}&diag=1&adaptive=0&tier=1" \
             --gpu --emulate-focus --cpu-throttle 2 --window-size 1440,900 --timeout 1800 \
             --soak-seconds 60 --walk-seconds 30 --soak-screenshot build/soak.png \
+            --cpu-profile build/profile.json --cpu-profile-seconds 15 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --actions "wait=window.__mc && document.body.classList.contains('java-ui')" --actions-timeout 1500 \
             --screenshot build/world.png \
@@ -98,7 +99,7 @@ jobs:
             --eval "JSON.stringify(document.getElementById('mc-brain').contentWindow.__mcWebGL2 ? document.getElementById('mc-brain').contentWindow.__mcWebGL2.snapshot() : null)" \
             --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
             --assert-js "window.__mc && window.__mc.javaStage === 'world-level-and-player-ready'" \
-            2>&1 | grep -v "^PROFILE\|^HEAP" | tee build/cdp.log
+            2>&1 | grep -v "^HEAP" | tee build/cdp.log
 
   ios:
     runs-on: macos-26
