@@ -138,7 +138,15 @@ jobs:
             tier: "1"
             throttle: "2"
             extra: ""
-          # The world in its own Web Worker (?server=worker), same scenario.
+          - name: betterpc-seed
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: "2"
+            throttle: "1"
+            extra: ""
+          # The world in its own Web Worker (?server=worker), same scenario as macbook2018-seed.
           - name: macbook2018-worker
             os: macos-latest
             gpu: "1"
