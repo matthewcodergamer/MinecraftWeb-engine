@@ -32,6 +32,10 @@
       shaderMs: 0, pipelineMs: 0, cpuCopies: 0, syncReads: 0, segments: 0, segmentBytes: 0, repaired: 0 },
   };
   globalThis.__mcWebGL2 = W;
+  // last operations, printed when the context is lost (which call killed the GPU process)
+  const TRACE = [];
+  function trace(t) { TRACE.push(t); if (TRACE.length > 40) TRACE.shift(); }
+  W.trace = TRACE;
 
   // ------------------------------------------------------------------ handles
   function countLive(kind, d) {
@@ -117,8 +121,8 @@
       gl.cullFace(gl.BACK);
       c.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();
-        W.lost = { message: 'WebGL context lost' };
-        console.error('WebGL2 context lost');
+        W.lost = { message: 'WebGL context lost at frame ' + W.frame };
+        console.error('WebGL2 context lost at frame ' + W.frame + '; last operations: ' + TRACE.join(' | '));
       });
       W.ready = true;
       // The Java backend talks to this object through the same interface as the WebGPU one.
@@ -259,6 +263,7 @@
   W.createBuffer = function (size, usage, label) {
     const gl = W.gl;
     const b = { kind: 'buffer', size, usage, label: label || '', glbuf: null, ebo: null, shadow: 0, version: 0 };
+    if (size >= (1 << 20)) trace('buf ' + (label || '') + ' ' + size + ' u' + usage);
     const uniformOnly = !!(usage & B_UNIFORM) && !(usage & (B_INDEX | B_VERTEX | B_TEXEL));
     const generic = !uniformOnly && (!(usage & B_INDEX) || (usage & (B_VERTEX | B_UNIFORM | B_TEXEL)));
     const alloc = Math.max(16, Math.ceil(size / 16) * 16);
@@ -515,6 +520,7 @@
     const cube = !!(usage & T_CUBE);
     const target = cube ? gl.TEXTURE_CUBE_MAP : layers > 1 ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
     const tex = gl.createTexture();
+    trace('tex ' + (label || '') + ' ' + f.name + ' ' + w + 'x' + h + 'x' + layers + ' m' + mips);
     const t = { kind: 'texture', tex, target, f, w, h, layers, mips, cube, label: label || '', base: 0, max: mips - 1, fbos: new Set() };
     bindForEdit(t);
     if (target === gl.TEXTURE_2D_ARRAY) gl.texStorage3D(target, mips, f.ifmt, w, h, layers);
@@ -952,6 +958,8 @@
     const rx = /\b(u?int|[iu]vec[234])\s+([A-Za-z_]\w*)\s*(?=[;,=)\[])/g;
     let m;
     while ((m = rx.exec(src))) if (!out.has(m[2])) out.set(m[2], m[1]);
+    out.set('gl_VertexID', 'int');
+    out.set('gl_InstanceID', 'int');
     return out;
   }
   const FLOAT_LIT = '(?:\\d+\\.\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?';
@@ -1005,6 +1013,12 @@
       if (!intVsFloat && !overload && !/cannot convert/.test(msg)) continue;
       seen.add(n);
       let line = castInts(lines[n], ints, false);
+      if (line === lines[n] && /of type '[^']*\bint' and a right operand of type '[^']*float/.test(msg)) {
+        line = line.replace(new RegExp('(?<![\\w)])(\\([^()]*\\))(\\s*[-+*/]\\s*' + FLOAT_LIT + ')', 'g'), 'float$1$2');
+      }
+      if (line === lines[n] && /left-hand operand of type '[^']*float[^']*' and a right operand of type '[^']*\bint'/.test(msg)) {
+        line = line.replace(new RegExp('(' + FLOAT_LIT + '\\s*[-+*/]\\s*)(\\([^()]*\\))', 'g'), '$1float$2');
+      }
       if (line === lines[n]) line = castInts(lines[n], ints, true);
       if (line === lines[n] && (/cannot convert from '[^']*int[^']*' to '[^']*(float|vec)/.test(msg) || overload)) line = floatLits(lines[n]);
       if (line !== lines[n]) { lines[n] = line; changed = true; }
@@ -1087,6 +1101,7 @@
   W.createPipeline = function (json) {
     const gl = W.gl;
     const desc = JSON.parse(json);
+    trace('pipe ' + desc.name);
     const p = { kind: 'pipeline', desc, error: null, prog: null, linked: false, units: [], ubos: [], texel: new Map(), attribs: [] };
     const t0 = performance.now();
     try {
@@ -1139,6 +1154,7 @@
   function finishLink(p) {
     if (p.linked || p.error) return !p.error;
     const gl = W.gl;
+    trace('link ' + p.desc.name);
     p.linked = true;
     if (!gl.getProgramParameter(p.prog, gl.LINK_STATUS)) {
       // compile errors: repair the failing stage(s) and link again
@@ -1163,11 +1179,14 @@
       W.stats.programErrors++;
       if (W.errors.length < 50) W.errors.push(p.desc.name + ': ' + p.error);
       console.warn('[WebGL2] pipeline ' + p.desc.name + ' failed to link: ' + p.error);
-      const lines = String(log).match(/ERROR: \d+:(\d+)/g) || [];
-      for (const l of lines.slice(0, 2)) {
-        const n = Number(l.split(':')[2]) - 1;
-        const src = (l && /vertex|VERTEX/.test(log) ? p.vsrc : p.fsrc) || '';
-        console.warn('[WebGL2]   ' + l + ' -> ' + (src.split('\n')[n] || '').trim().slice(0, 200));
+      for (const [key, srcKey] of [['vs', 'vsrc'], ['fs', 'fsrc']]) {
+        const slog = gl.getShaderInfoLog(p[key]) || '';
+        const lines = slog.match(/ERROR: \d+:(\d+)/g) || [];
+        const src = (p[srcKey] || '').split('\n');
+        for (const l of lines.slice(0, 3)) {
+          const n = Number(l.replace(/^ERROR: \d+:/, '')) - 1;
+          console.warn('[WebGL2]   ' + key + ' ' + l + ' -> ' + [src[n - 1], src[n], src[n + 1]].map((x) => (x || '').trim().slice(0, 160)).join(' // '));
+        }
       }
       return false;
     }
@@ -1243,6 +1262,7 @@
     if (d.depth) { const v = W.obj[d.depth[0]]; if (v) depth = [v.t, v.baseMip]; }
     const e = fboFor(colors, depth);
     bindDrawFbo(e.fbo);
+    if (W.frame < 4) trace('pass ' + e.key);
     const first = colors.find((c) => c) || (depth ? [depth[0], depth[1]] : null);
     const tw = first ? Math.max(1, first[0].w >> first[1]) : 1, th = first ? Math.max(1, first[0].h >> first[1]) : 1;
     if (st.vw !== tw || st.vh !== th) { gl.viewport(0, 0, tw, th); st.vw = tw; st.vh = th; }
@@ -1597,17 +1617,37 @@
     const sw = Math.max(1, t.w >> v.baseMip), sh = Math.max(1, t.h >> v.baseMip);
     const dw = gl.drawingBufferWidth, dh = gl.drawingBufferHeight;
     gl.blitFramebuffer(0, 0, sw, sh, 0, 0, dw, dh, gl.COLOR_BUFFER_BIT, sw === dw && sh === dh ? gl.NEAREST : gl.LINEAR);
+    W.lastBlit = { t, level: v.baseMip, w: sw, h: sh };
     if (CAP.want.length) captureNow();
   };
 
   // exact-frame capture (screenshots): read the canvas in the same task that drew it
   const CAP = { want: [] };
+  /** The last frame Java presented, read from its color texture (it stays intact, unlike the canvas). */
   W.captureFrame = function () {
     return new Promise((resolve, reject) => {
       if (!W.gl || W.lost) { reject(new Error('no WebGL2 context')); return; }
+      const b = W.lastBlit;
+      if (b && !b.t.dead) {
+        try { resolve(readFrame(b)); } catch (e) { reject(e); }
+        return;
+      }
       CAP.want.push({ resolve, reject });
     });
   };
+  function readFrame(b) {
+    const gl = W.gl;
+    endPass();
+    bindReadFbo(fboFor([[b.t, b.level, 0]], null).fbo);
+    bindPack(null);
+    const w = b.w, h = b.h;
+    const px = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    for (let i = 3; i < out.length; i += 4) out[i] = 255;
+    return { width: w, height: h, data: out };
+  }
   function captureNow() {
     const gl = W.gl;
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
