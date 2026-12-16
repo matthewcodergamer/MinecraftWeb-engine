@@ -67,7 +67,8 @@ public final class BrowserRuntime {
     public static native String captureStack();
 
     /** Captures tab visibility and focus at the exact Java fiber suspension point. */
-    @JSBody(script = "return 'visibilityState=' + document.visibilityState + ' hasFocus=' + document.hasFocus();")
+    @JSBody(script = "if (typeof document === 'undefined') return 'no document (worker)';"
+            + " return 'visibilityState=' + document.visibilityState + ' hasFocus=' + document.hasFocus();")
     public static native String suspendDocumentState();
 
     /**

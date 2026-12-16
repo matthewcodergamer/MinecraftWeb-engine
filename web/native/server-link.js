@@ -121,6 +121,7 @@
       const tag = document.querySelector('script[src*="native/' + name + '"]');
       return tag ? tag.src : new URL(name, base).href;
     });
+    const serverDataMiB = resources ? Math.round(resources.data.byteLength / 1048576) : 0;
     worker.postMessage({
       t: 'init',
       module,
@@ -129,7 +130,7 @@
       resources,
       verbose: !!globalThis.__mcVerbose,
     }, resources ? [resources.data] : []);
-    log('worker started (' + (resources ? Math.round(resources.data.byteLength / 1048576) : 0) + ' MiB of server data)');
+    log('worker started (' + serverDataMiB + ' MiB of server data)');
     const queued = pending;
     pending = [];
     for (const [m, transfer] of queued) worker.postMessage(m, transfer || []);
