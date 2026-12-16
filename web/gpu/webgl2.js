@@ -1816,8 +1816,9 @@
     sampleFrameCounters();
     warmPrograms();
     if ((W.frame & 63) === 0) trimUniformWrites();
-    // GPU latency: one fence in flight, polled every task until it signals
-    if (gl && !W.lost && !gpuProbe) {
+    // GPU latency, sampled every 15th frame: one fence, polled until it signals. getSyncParameter is a
+    // round trip to the GPU process in Safari, so it is not polled every frame.
+    if (gl && !W.lost && !gpuProbe && W.frame % 15 === 0) {
       gpuProbe = { sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), at: t1 };
       gl.flush();
       const poll = () => {
@@ -1830,9 +1831,9 @@
           gpuProbe = null;
           return;
         }
-        setTimeout(poll, 1);
+        setTimeout(poll, 2);
       };
-      setTimeout(poll, 1);
+      setTimeout(poll, 2);
     }
     if (GL_DEBUG && (W.frame & 255) === 0 && gl) {
       const err = gl.getError();
