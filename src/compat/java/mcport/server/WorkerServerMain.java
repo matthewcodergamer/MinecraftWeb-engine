@@ -272,9 +272,10 @@ public final class WorkerServerMain {
         if (message == null) {
             return;
         }
-        boolean keepInventory = "true".equals(Pipe.worldField(message, "keepinv"));
+        // Same keys and defaults as ChunkBridge's setting readers (server-link.js resolves mobs).
+        boolean keepInventory = "true".equals(Pipe.worldField(message, "keepInv"));
         boolean daylight = !"false".equals(Pipe.worldField(message, "daylight"));
-        boolean mobs = !"false".equals(Pipe.worldField(message, "mobs"));
+        boolean mobs = "true".equals(Pipe.worldField(message, "mobs"));
         current.execute(() -> {
             ServerLevel level = current.overworld();
             if (level == null) {

@@ -38,7 +38,8 @@
     start(folder, user, uuid, view, sim) {
       ensureWorker();
       const world = Object.assign({}, globalThis.__mcWorldRequested || {}, { folder });
-      world.mobs = params.get('mobs') === '0' ? false : (world.mobs !== false);
+      // Same rule as ChunkBridge.settingMobs: mobs only when asked for (?mobs=1, which game.html adds).
+      world.mobs = params.get('mobs') === '1' || !!world.mobs;
       pipe.send({ t: 'start', id: 0, world, user, uuid, view, sim });
     },
   };
