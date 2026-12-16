@@ -1294,6 +1294,8 @@
       p.attribs.push({ loc: a.location, slot: a.slot, offset: a.offset, size: vf[0], type: gl[vf[1]], norm: !!vf[2],
         integer: active.get(a.location) && !!vf[3], stride: vb.stride, divisor: vb.step || 0 });
     }
+    // Pipelines with the same vertex format share pointer state: compare by layout, not by object.
+    for (const a of p.attribs) a.key = [a.size, a.type, a.norm, a.integer, a.stride].join(',');
     p.attribMask = p.attribs.map((a) => a.loc);
     return true;
   }
@@ -1538,12 +1540,12 @@
       const off = base + a.offset + (a.divisor ? firstInstance * a.stride : baseVertex * a.stride);
       if (off < 0) return false;
       const cur = st.attr[a.loc];
-      if (!cur || cur[0] !== glb || cur[1] !== off || cur[2] !== a) {
+      if (!cur || cur[0] !== glb || cur[1] !== off || cur[2] !== a.key) {
         bindArrayBuf(glb);
         if (a.integer) gl.vertexAttribIPointer(a.loc, a.size, a.type, a.stride, off);
         else gl.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, off);
         if (!cur || cur[3] !== a.divisor) gl.vertexAttribDivisor(a.loc, a.divisor);
-        st.attr[a.loc] = [glb, off, a, a.divisor];
+        st.attr[a.loc] = [glb, off, a.key, a.divisor];
         W.stats.attribSets++;
       }
       if (!st.attrOn[a.loc]) { gl.enableVertexAttribArray(a.loc); st.attrOn[a.loc] = true; }
