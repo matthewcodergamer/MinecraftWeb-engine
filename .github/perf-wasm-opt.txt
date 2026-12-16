@@ -1,0 +1,3 @@
+# One Binaryen flag set per line; perf-mac measures each against the unoptimized module.
+-O2
+--closed-world -O3

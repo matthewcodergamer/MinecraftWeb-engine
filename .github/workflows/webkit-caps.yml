@@ -1,0 +1,150 @@
+name: WebKit graphics capabilities
+
+# What the macOS runners' GPU and Safari actually offer: the Metal device and the
+# GPU families it supports, Safari's WebGPU adapter (or why there is none), and
+# Safari's WebGL2 renderer, on macOS and in the iOS Simulator. Decides which
+# Safari paths can be tested in CI.
+on:
+  push:
+    branches: ["ci/webkit-caps"]
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: "Space-separated macOS runner labels"
+        required: false
+        default: "macos-26 macos-15"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          RUNNERS: ${{ github.event.inputs.runners || 'macos-26 macos-15' }}
+        run: |
+          python3 -c "import json,os; print('matrix=' + json.dumps({'os': os.environ['RUNNERS'].split()}))" >> "$GITHUB_OUTPUT"
+  caps:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    name: caps ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Metal devices
+        run: |
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string || true
+          cat > /tmp/metal.swift <<'SWIFT'
+          import Metal
+          let fams: [(String, MTLGPUFamily)] = [("Apple1", .apple1), ("Apple2", .apple2), ("Apple3", .apple3), ("Apple4", .apple4),
+            ("Apple5", .apple5), ("Apple6", .apple6), ("Apple7", .apple7), ("Apple8", .apple8), ("Apple9", .apple9),
+            ("Mac2", .mac2), ("Common1", .common1), ("Common2", .common2), ("Common3", .common3), ("Metal3", .metal3)]
+          let devs = MTLCopyAllDevices()
+          print("METAL devices: \(devs.count)")
+          for d in devs {
+            print("METAL name=\(d.name) lowPower=\(d.isLowPower) headless=\(d.isHeadless) unified=\(d.hasUnifiedMemory) maxBuffer=\(d.maxBufferLength) workingSet=\(d.recommendedMaxWorkingSetSize)")
+            print("METAL families: " + fams.filter { d.supportsFamily($0.1) }.map { $0.0 }.joined(separator: " "))
+            print("METAL bc=\(d.supportsBCTextureCompression) depth24s8=\(d.isDepth24Stencil8PixelFormatSupported) argBuffers=\(d.argumentBuffersSupport.rawValue)")
+          }
+          if let d = MTLCreateSystemDefaultDevice() { print("METAL default=\(d.name)") } else { print("METAL default=nil") }
+          SWIFT
+          swift /tmp/metal.swift || echo "METAL swift probe failed"
+      - name: Safari
+        run: |
+          set -uo pipefail
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" /Applications/Safari.app/Contents/Info.plist || true
+          sudo safaridriver --enable
+          python3 -m pip install --quiet --break-system-packages selenium || python3 -m pip install --quiet selenium
+          mkdir -p /tmp/site && cp .github/ci/caps_page.html /tmp/site/index.html
+          python3 -m http.server 8768 --directory /tmp/site > /tmp/site.log 2>&1 &
+          sleep 2
+          python3 - <<'PY'
+          import json, time
+          from selenium import webdriver
+          d = webdriver.Safari()
+          d.get("http://127.0.0.1:8768/index.html")
+          end = time.time() + 90
+          r = None
+          while time.time() < end:
+              r = d.execute_script("return window.__caps || null")
+              if r: break
+              time.sleep(1)
+          print("SAFARICAPS", json.dumps(json.loads(r), indent=1) if r else "timeout")
+          d.quit()
+          PY
+      - name: Chrome (for comparison)
+        run: |
+          set -uo pipefail
+          CH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          test -x "$CH" || { echo "no Chrome"; exit 0; }
+          "$CH" --headless=new --use-angle=metal --enable-unsafe-webgpu --enable-gpu --ignore-gpu-blocklist \
+            --remote-debugging-port=9333 --user-data-dir=/tmp/chprof about:blank > /tmp/chrome.log 2>&1 &
+          sleep 4
+          python3 - <<'PY'
+          import json, time, urllib.request
+          import subprocess, sys
+          subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--break-system-packages", "websocket-client"], check=False)
+          import websocket
+          tabs = json.load(urllib.request.urlopen("http://127.0.0.1:9333/json"))
+          ws = websocket.create_connection(tabs[0]["webSocketDebuggerUrl"])
+          n = [0]
+          def call(m, p=None):
+              n[0] += 1
+              ws.send(json.dumps({"id": n[0], "method": m, "params": p or {}}))
+              while True:
+                  r = json.loads(ws.recv())
+                  if r.get("id") == n[0]: return r
+          call("Page.navigate", {"url": "http://127.0.0.1:8768/index.html"})
+          end = time.time() + 90
+          while time.time() < end:
+              r = call("Runtime.evaluate", {"expression": "window.__caps || null", "returnByValue": True})
+              v = r.get("result", {}).get("result", {}).get("value")
+              if v:
+                  print("CHROMECAPS", json.dumps(json.loads(v), indent=1)); break
+              time.sleep(1)
+          PY
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 30
+    name: caps ios-simulator
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot an iPhone simulator and load the page
+        run: |
+          set -uo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          best=None
+          for rt,devs in d.items():
+              if 'iOS' not in rt: continue
+              v=tuple(int(x) for x in re.findall(r'(\d+)', rt.split('iOS')[-1])[:2])
+              for dv in devs:
+                  if dv['name'].startswith('iPhone') and (best is None or v>best[0]):
+                      best=(v,dv['udid'],dv['name'],rt)
+          print(best[1]); print(best, file=sys.stderr)")
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          mkdir -p /tmp/site && cp .github/ci/caps_page.html /tmp/site/index.html
+          python3 -m http.server 8768 --directory /tmp/site > /tmp/site.log 2>&1 &
+          sleep 2
+          xcrun simctl openurl "$UDID" "http://127.0.0.1:8768/index.html"
+          for i in $(seq 1 40); do
+            sleep 3
+            if grep -q "/__caps?d=" /tmp/site.log; then break; fi
+          done
+          python3 - <<'PY'
+          import re, urllib.parse, json
+          lines = [l for l in open('/tmp/site.log', errors='replace') if '/__caps?d=' in l]
+          if lines:
+              d = urllib.parse.unquote(re.search(r'/__caps\?d=(\S+)', lines[-1]).group(1))
+              print("IOSCAPS", json.dumps(json.loads(d), indent=1))
+          else:
+              print("IOSCAPS none")
+          PY

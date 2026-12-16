@@ -21,6 +21,8 @@ on:
       - "patches/**"
       - "tools/src/**"
       - ".github/workflows/perf-mac.yml"
+      - ".github/perf-wasm-opt.txt"
+      - ".github/ci/**"
   workflow_dispatch:
     inputs:
       artifact_run_id:
@@ -30,7 +32,7 @@ on:
         description: "Runner for both scenarios (blank = macos-latest). ubuntu-latest has no GPU: compare CPU, heap and allocation numbers only"
         required: false
       wasm_opt:
-        description: "Experiment: Binaryen wasm-opt flags applied to the downloaded module before measuring (blank = none)"
+        description: "Experiment: Binaryen wasm-opt flag sets, separated by || (each is measured against the unoptimized module; blank = .github/perf-wasm-opt.txt or none)"
         required: false
 
 concurrency:
@@ -47,11 +49,32 @@ jobs:
     timeout-minutes: 90
     outputs:
       run_id: ${{ steps.pick.outputs.run_id }}
+      opt_matrix: ${{ steps.variants.outputs.opt_matrix }}
+      variants: ${{ steps.variants.outputs.variants }}
+      has_opt: ${{ steps.variants.outputs.has_opt }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Binaryen variants
+        id: variants
+        env:
+          INPUT_FLAGS: ${{ github.event.inputs.wasm_opt }}
+        run: |
+          python3 - <<'PY2'
+          import json, os
+          flags = [l.strip() for l in (os.environ.get('INPUT_FLAGS') or '').split('||') if l.strip()]
+          if not flags and os.path.exists('.github/perf-wasm-opt.txt'):
+              flags = [l.strip() for l in open('.github/perf-wasm-opt.txt') if l.strip() and not l.startswith('#')]
+          opt = [{'variant': 'opt%d' % (i + 1), 'flags': f} for i, f in enumerate(flags)]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as o:
+              o.write('opt_matrix=' + json.dumps({'include': opt or [{'variant': 'none', 'flags': ''}]}) + '\n')
+              o.write('variants=' + json.dumps(['base'] + [v['variant'] for v in opt]) + '\n')
+              o.write('has_opt=' + ('1' if opt else '') + '\n')
+          for v in opt: print(v['variant'], v['flags'])
+          PY2
 
       - name: Pick the Java build to measure
         id: pick
@@ -120,13 +143,50 @@ jobs:
             sleep 60
           done
 
-  mac:
+  optimize:
     needs: pick-build
+    if: ${{ needs.pick-build.outputs.has_opt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.pick-build.outputs.opt_matrix) }}
+    name: wasm-opt ${{ matrix.variant }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ needs.pick-build.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Optimize with Binaryen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAGS: ${{ matrix.flags }}
+        run: bash .github/ci/wasm_opt_candidate.sh artifact/minecraft-java-edition-v26.3.wasm out/minecraft-java-edition-v26.3.wasm
+      - name: Upload the candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-${{ matrix.variant }}
+          path: out/minecraft-java-edition-v26.3.wasm
+          retention-days: 7
+
+  mac:
+    needs: [pick-build, optimize]
+    if: ${{ always() && needs.pick-build.result == 'success' && needs.optimize.result != 'failure' && needs.optimize.result != 'cancelled' }}
     runs-on: ${{ github.event.inputs.os || matrix.os }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
+        name: [macbook2018-seed, betterpc-seed]
+        variant: ${{ fromJSON(needs.pick-build.outputs.variants) }}
         include:
           # Fixed seed (a lilac forest: dense cutout vegetation) so branches are
           # compared on the same terrain.
@@ -146,7 +206,7 @@ jobs:
             tier: "2"
             throttle: "1"
             extra: ""
-    name: ${{ matrix.name }}
+    name: ${{ matrix.name }} ${{ matrix.variant }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -172,30 +232,15 @@ jobs:
           cp artifact/* build/web/
           ls -la build/web/minecraft-java-edition-v26.3*
 
-      - name: Optimize the module with Binaryen (experiment)
-        if: ${{ github.event.inputs.wasm_opt != '' && github.event.inputs.wasm_opt != null }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FLAGS: ${{ github.event.inputs.wasm_opt }}
-        run: |
-          set -euo pipefail
-          case "$(uname -sm)" in
-            "Darwin arm64") pat='*arm64-macos.tar.gz' ;;
-            "Darwin x86_64") pat='*x86_64-macos.tar.gz' ;;
-            *) pat='*x86_64-linux.tar.gz' ;;
-          esac
-          mkdir -p "$RUNNER_TEMP/binaryen"
-          gh release download -R WebAssembly/binaryen --pattern "$pat" --dir "$RUNNER_TEMP/binaryen"
-          tar xzf "$RUNNER_TEMP"/binaryen/*.tar.gz -C "$RUNNER_TEMP/binaryen"
-          WO=$(find "$RUNNER_TEMP/binaryen" -name wasm-opt -type f | head -1)
-          "$WO" --version
-          W=build/web/minecraft-java-edition-v26.3.wasm
-          before=$(wc -c < "$W")
-          start=$(date +%s)
-          # shellcheck disable=SC2086
-          "$WO" $FLAGS "$W" -o "$W.opt"
-          mv "$W.opt" "$W"
-          echo "WASMOPT flags=[$FLAGS] bytes $before -> $(wc -c < "$W") in $(( $(date +%s) - start ))s"
+      - name: Use the Binaryen candidate
+        if: ${{ matrix.variant != 'base' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-${{ matrix.variant }}
+          path: build/web
+
+      - name: Module in use
+        run: ls -la build/web/minecraft-java-edition-v26.3.wasm && shasum -a 256 build/web/minecraft-java-edition-v26.3.wasm
 
       - name: Machine
         run: |
@@ -270,7 +315,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### ${{ matrix.name }}"
+            echo "### ${{ matrix.name }} ${{ matrix.variant }}"
             echo '```'
             grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete" build/cdp.log | grep -v MWIMG | head -460 || true
             echo '```'

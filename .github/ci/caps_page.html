@@ -1,0 +1,75 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>caps</title></head>
+<body><pre id="out">running</pre>
+<script>
+// Reports what this browser's graphics stack offers: WebGPU adapter (and why not),
+// WebGL2 renderer and limits, and a short WebGL2 draw-call timing. Results go to
+// window.__caps (WebDriver) and, every 3 s, to /__caps?d=... (iOS Simulator).
+(async function () {
+  const out = { ua: navigator.userAgent, t0: Date.now() };
+  try {
+    out.webgpu = { api: !!navigator.gpu };
+    if (navigator.gpu) {
+      for (const pp of ['high-performance', undefined, 'low-power']) {
+        try {
+          const a = await navigator.gpu.requestAdapter(pp ? { powerPreference: pp } : undefined);
+          out.webgpu['adapter_' + (pp || 'default')] = a ? {
+            info: a.info ? { vendor: a.info.vendor, architecture: a.info.architecture, device: a.info.device, description: a.info.description } : null,
+            fallback: !!a.isFallbackAdapter,
+            features: Array.from(a.features || []),
+            maxBufferSize: a.limits && a.limits.maxBufferSize,
+            maxStorageBufferBindingSize: a.limits && a.limits.maxStorageBufferBindingSize,
+          } : null;
+        } catch (e) { out.webgpu['adapter_' + (pp || 'default')] = 'error ' + e; }
+      }
+    }
+  } catch (e) { out.webgpu = 'error ' + e; }
+  try {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 512;
+    const gl = c.getContext('webgl2', { antialias: false });
+    if (!gl) out.webgl2 = null;
+    else {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      out.webgl2 = {
+        renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+        vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+        version: gl.getParameter(gl.VERSION),
+        maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+        maxUBO: gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE),
+        maxUBOBindings: gl.getParameter(gl.MAX_UNIFORM_BUFFER_BINDINGS),
+        uboAlign: gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT),
+        maxTexUnits: gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS),
+        maxVertexAttribs: gl.getParameter(gl.MAX_VERTEX_ATTRIBS),
+        exts: gl.getSupportedExtensions(),
+      };
+      // 2000 tiny draws per frame for 30 frames: CPU cost of the WebGL2 call path.
+      const vs = '#version 300 es\nin vec2 p; uniform vec2 o; void main(){ gl_Position = vec4(p*0.01+o,0.,1.); }';
+      const fs = '#version 300 es\nprecision mediump float; out vec4 c; void main(){ c = vec4(1.,0.5,0.,1.); }';
+      const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+      const pr = gl.createProgram();
+      gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs));
+      gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr); gl.useProgram(pr);
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      const uo = gl.getUniformLocation(pr, 'o');
+      const t = performance.now();
+      for (let f = 0; f < 30; f++) {
+        for (let i = 0; i < 2000; i++) { gl.uniform2f(uo, (i % 50) / 25 - 1, (i / 50 | 0) / 20 - 1); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+        gl.flush();
+      }
+      const px = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      out.webgl2.drawMsPer2000 = +((performance.now() - t) / 30).toFixed(2);
+    }
+  } catch (e) { out.webgl2 = 'error ' + e; }
+  try {
+    out.wasmGC = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 95, 1, 127, 0]));
+    out.memory = { deviceMemory: navigator.deviceMemory || null, cores: navigator.hardwareConcurrency || null };
+  } catch (e) { out.wasmGC = 'error ' + e; }
+  out.done = true;
+  window.__caps = JSON.stringify(out);
+  document.getElementById('out').textContent = JSON.stringify(out, null, 1);
+  setInterval(function () { try { new Image().src = '/__caps?d=' + encodeURIComponent(window.__caps); } catch (e) {} }, 3000);
+})();
+</script></body></html>
