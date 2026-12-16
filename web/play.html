@@ -302,6 +302,7 @@
 <script src="native/shaders.js?v=20261205a"></script>
 <script src="native/stb.js?v=20261129a"></script>
 <script src="gpu/webgpu.js?v=20261205b"></script>
+<script src="gpu/webgl2.js?v=20261216a"></script>
 <script src="bridge.js"></script>
 <script src="touch.js?v=20261204a"></script>
 <script src="native/audio.js?v=20261206a"></script>
@@ -991,10 +992,16 @@ function installMemoryWatch() {
     await __mcShaders.init('');
     msg('Starting graphics…');
     const webgpu = await __mcWebGPU.init();
-    console.log(webgpu ? 'Graphics: WebGPU (' + __mcWebGPU.adapterName + ')' : 'Graphics: WebGPU unavailable, using WebGL2');
-    if (!webgpu) {
-      throw new Error('WebGPU could not start in this browser: ' + (__mcWebGPU.error || 'unknown reason') +
-        '. Minecraft 26.3 needs WebGPU: Safari 26+ (iOS 26+) or Chrome 113+, on a device with a real GPU.');
+    const webgpuError = __mcWebGPU.error || 'unknown reason';
+    // No WebGPU (Safari before macOS 26 / iOS 26, GPUs Safari keeps off WebGPU, ?gpu=webgl2):
+    // the WebGL2 backend implements the same interface, so the Java client is unchanged.
+    const webgl2 = !webgpu && !!(window.__mcWebGL2 && await __mcWebGL2.init());
+    console.log(webgpu ? 'Graphics: WebGPU (' + __mcWebGPU.adapterName + ')'
+      : webgl2 ? 'Graphics: WebGL2 (' + __mcWebGL2.adapterName + '); WebGPU unavailable: ' + webgpuError
+        : 'Graphics: no WebGPU or WebGL2');
+    if (!webgpu && !webgl2) {
+      throw new Error('Graphics could not start in this browser. WebGPU: ' + webgpuError + '. WebGL2: ' +
+        ((window.__mcWebGL2 && __mcWebGL2.error) || 'unavailable') + '.');
     }
     await resourcesPromise;
     bar(0.75);

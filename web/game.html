@@ -3299,9 +3299,10 @@
     (async () => {
       try {
         // Fail with an actionable sentence instead of a wasm stack trace when
-        // the phone is older than iOS 26 / has WebGPU switched off.
-        if (!navigator.gpu) {
-          throw new Error('This browser has no WebGPU. Minecraft 26.3 needs Safari 26+ (iOS/iPadOS 26+), or on iOS 18 turn on Settings \u203a Apps \u203a Safari \u203a Advanced \u203a Feature Flags \u203a WebGPU. Chrome 113+ also works.');
+        // the browser has neither WebGPU nor WebGL2. Without WebGPU (Safari
+        // before macOS 26 / iOS 26) the game runs on its WebGL2 backend.
+        if (!navigator.gpu && typeof WebGL2RenderingContext === 'undefined') {
+          throw new Error('This browser has no WebGPU or WebGL2. Update Safari (iOS/iPadOS 15+) or use Chrome 113+.');
         }
 
         let javaDeployed = false;
@@ -3362,6 +3363,7 @@
             if (params.get('gpuverify') === '1') brainQuery += '&gpuverify=1';
             if (params.get('basevertex') === 'offset') brainQuery += '&basevertex=offset';
             if (params.get('transient') === 'keep') brainQuery += '&transient=keep';
+            if (params.get('gpu') === 'webgl2') brainQuery += '&gpu=webgl2';
             // Browser shaders: ?shaders=1/0 sets (and saves) the toggle in the game frame.
             if (params.get('shaders') === '1' || params.get('shaders') === '0') brainQuery += '&shaders=' + params.get('shaders');
             // QA: start a world with a fixed seed straight from the title screen

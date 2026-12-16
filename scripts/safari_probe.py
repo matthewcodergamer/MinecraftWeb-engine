@@ -31,6 +31,16 @@ function grab(win, tag) {
 }
 grab(window, 'host');
 if (w !== window) grab(w, 'brain');
+out.gl2 = (function (g) {
+  if (!g || !g.ready) return null;
+  const s = g.snapshot();
+  return { frame: s.frame, draws: s.draws, programs: s.programs, programErrors: s.programErrors, passes: s.passes,
+    adapter: s.adapter, errors: (g.errors || []).slice(-10), gpuAvg: s.gpuAvg, intervalAvg: s.intervalAvg };
+})(w.__mcWebGL2);
+out.gl2warn = ((w.__probe && w.__probe.lines) || []).filter(function (l) {
+  return l.indexOf('[WebGL2]') >= 0 || l.indexOf('GLSL') >= 0 || l.indexOf('Graphics:') >= 0;
+}).slice(0, 60);
+out.frame = (w.__mcWebGPU && w.__mcWebGPU.frame) || 0;
 out.features = {
   webgpu: !!navigator.gpu,
   resizableAB: (() => { try { return new ArrayBuffer(8, { maxByteLength: 16 }).resizable === true; } catch (e) { return false; } })(),
@@ -67,6 +77,7 @@ def main():
     ap.add_argument("--minutes", type=float, default=8)
     ap.add_argument("--shots", default="build/safari")
     ap.add_argument("--tag", default="safari")
+    ap.add_argument("--soak", type=float, default=0, help="seconds to keep measuring after the world is ready")
     a = ap.parse_args()
     os.makedirs(a.shots, exist_ok=True)
     driver = webdriver.Safari()
@@ -99,6 +110,27 @@ def main():
             n += 1
             if brain.get("javaStage") == "world-level-and-player-ready" or (info.get("host") or {}).get("stage") == "failed":
                 break
+        if a.soak > 0 and (driver.execute_script(PROBE_JS) or "").find('"failed"') < 0:
+            # frames per second in 5 s windows while the player stands in the new world
+            shot(driver, a.tag + "-world", a.shots)
+            t_end = time.time() + a.soak
+            samples = []
+            prev = json.loads(driver.execute_script(PROBE_JS))
+            prev_t = time.time()
+            while time.time() < t_end:
+                time.sleep(5)
+                cur = json.loads(driver.execute_script(PROBE_JS))
+                now = time.time()
+                fps = (cur.get("frame", 0) - prev.get("frame", 0)) / max(0.001, now - prev_t)
+                samples.append(fps)
+                g = cur.get("gl2") or {}
+                print("SOAK {:5.1f}s fps={:.1f} gpuMs={} intervalMs={} draws={} programErrors={}".format(
+                    a.soak - (t_end - now), fps, g.get("gpuAvg"), g.get("intervalAvg"), g.get("draws"), g.get("programErrors")), flush=True)
+                prev, prev_t = cur, now
+            if samples:
+                print("SOAK complete: {} samples, mean {:.1f} fps".format(len(samples), sum(samples) / len(samples)), flush=True)
+            info = json.loads(driver.execute_script(PROBE_JS))
+            print("GL2WARN", json.dumps(((info.get("brain") or {}).get("gl2warn")) or info.get("gl2warn"))[:12000], flush=True)
         shot(driver, a.tag + "-final", a.shots)
         print("PROBE final", json.dumps(driver.execute_script(PROBE_JS)) if True else "", flush=True)
     finally:
