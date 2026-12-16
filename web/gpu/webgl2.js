@@ -128,6 +128,7 @@
         console.error('WebGL2 context lost at frame ' + W.frame + '; last operations: ' + TRACE.join(' | '));
       });
       W.ready = true;
+      if (/[?&]gltime=1/.test((globalThis.location && location.search) || '')) timeEntryPoints();
       // The Java backend talks to this object through the same interface as the WebGPU one.
       W.api = 'WebGPU';
       globalThis.__mcGPU = W;
@@ -141,6 +142,23 @@
       return false;
     }
   };
+
+  // ?gltime=1: time spent inside this backend (GL calls and the JS around them), summed per frame.
+  // Rounded clocks (Safari) still average out: the error of each reading is uniform around zero.
+  function timeEntryPoints() {
+    W.stats.glMs = 0;
+    let depth = 0;
+    const skip = new Set(['init', 'info', 'snapshot', 'stats', 'captureFrame', 'captureImage']);
+    for (const k of Object.keys(W)) {
+      const f = W[k];
+      if (typeof f !== 'function' || skip.has(k)) continue;
+      W[k] = function () {
+        if (depth++) { try { return f.apply(this, arguments); } finally { depth--; } }
+        const t = performance.now();
+        try { return f.apply(this, arguments); } finally { depth--; W.stats.glMs += performance.now() - t; }
+      };
+    }
+  }
 
   W.info = function () {
     return JSON.stringify({
@@ -286,6 +304,7 @@
     b.segs = [];
     b.writes = [];
     b.writeSerial = 0;
+    b.dirtyLo = Infinity; b.dirtyHi = 0;
     return put(b);
   };
 
@@ -337,6 +356,8 @@
     }
     if (b.uniformMode) {
       b.writes.push(dstOffset, dstOffset + n, ++b.writeSerial);
+      if (dstOffset < b.dirtyLo) b.dirtyLo = dstOffset;
+      if (dstOffset + n > b.dirtyHi) b.dirtyHi = dstOffset + n;
       b.version++;
       return;
     }
@@ -475,6 +496,11 @@
    * CPU copy; a draw binds a segment of the current bytes. A segment stays valid until a later write
    * overlaps it, so unchanged uniforms are uploaded once.
    */
+  // A segment is a snapshot of [from, to) of the CPU copy. It still serves [off, end) as long as no later
+  // write touched [off, end): writes elsewhere in the span do not change those bytes.
+  // On a miss the new segment also takes in everything written since the last one (when that stays under
+  // UNIFORM_SPAN_MAX), so a frame that fills its uniform ring and then draws uploads it once, not per draw.
+  const UNIFORM_SPAN_MAX = 1 << 20;
   function uniformSeg(b, off, size) {
     const end = off + size;
     for (let i = b.segs.length - 1; i >= 0; i--) {
@@ -483,11 +509,18 @@
       let stale = false;
       for (let k = b.writes.length - 3; k >= 0; k -= 3) {
         if (b.writes[k + 2] <= sg.serial) break;
-        if (b.writes[k] < sg.to && sg.from < b.writes[k + 1]) { stale = true; break; }
+        if (b.writes[k] < end && off < b.writes[k + 1]) { stale = true; break; }
       }
       if (!stale) return sg;
     }
-    const from = off - (off % ALIGN), to = Math.min(b.size, Math.max(end, off + 16));
+    let from = off, to = Math.max(end, off + 16);
+    if (b.dirtyHi > b.dirtyLo) {
+      const lo = Math.min(from, b.dirtyLo), hi = Math.max(to, b.dirtyHi);
+      if (hi - lo <= UNIFORM_SPAN_MAX) { from = lo; to = hi; }
+    }
+    from -= from % ALIGN;
+    to = Math.min(b.size, to);
+    b.dirtyLo = Infinity; b.dirtyHi = 0;
     const seg = { from, to, serial: b.writeSerial, buf: newSeg('other', heapBytes(b.shadow + from, to - from)) };
     b.segs.push(seg);
     if (b.segs.length > 48) retire('other', b.segs.shift().buf);
@@ -1705,18 +1738,20 @@
   // counters per frame over the last 60 presented frames
   let pfBase = null;
   const PF_KEYS = ['draws', 'passes', 'submits', 'segments', 'segmentBytes', 'levelChanges', 'fboBinds', 'gpuCopies', 'blits',
-    'texUploads', 'bufferWrites', 'bufferWriteBytes', 'attribSets', 'indexStreamBytes', 'readbacks'];
+    'texUploads', 'bufferWrites', 'bufferWriteBytes', 'attribSets', 'indexStreamBytes', 'readbacks', 'glMs'];
   let pfLast = null;
   function perFrame() { return pfLast; }
   function sampleFrameCounters() {
-    if (!pfBase) { pfBase = { frame: W.frame }; for (const k of PF_KEYS) pfBase[k] = W.stats[k]; return; }
-    const n = W.frame - pfBase.frame;
-    if (n < 60) return;
-    const o = {};
-    for (const k of PF_KEYS) o[k] = +((W.stats[k] - pfBase[k]) / n).toFixed(1);
-    pfLast = o;
-    pfBase = { frame: W.frame };
-    for (const k of PF_KEYS) pfBase[k] = W.stats[k];
+    const now = performance.now();
+    if (pfBase) {
+      const n = W.frame - pfBase.frame;
+      if (n < 60) return;
+      const o = { frameMs: +((now - pfBase.t) / n).toFixed(1) };
+      for (const k of PF_KEYS) o[k] = +(((W.stats[k] || 0) - pfBase[k]) / n).toFixed(1);
+      pfLast = o;
+    }
+    pfBase = { frame: W.frame, t: now };
+    for (const k of PF_KEYS) pfBase[k] = W.stats[k] || 0;
   }
   let gpuProbe = null;
   W.present = function () {
