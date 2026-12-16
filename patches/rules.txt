@@ -504,3 +504,12 @@ BODY net.minecraft.world.entity.boss.enderdragon.phases.EnderDragonPhase createI
 # (Accessibility right after Resource Packs) gets one extra vanilla Button cell, which opens
 # the browser page's shader pack screen. See mcport.rt.patch.OptionsScreenPatches.
 REDIRECT net.minecraft.client.gui.layouts.GridLayout$RowHelper addChild(Lnet/minecraft/client/gui/layouts/LayoutElement;)Lnet/minecraft/client/gui/layouts/LayoutElement; -> mcport.rt.patch.OptionsScreenPatches addChild
+
+# --- Server worker (?server=worker) -----------------------------------------------------------
+# A world in the server worker is joined over a connection, without an IntegratedServer on the
+# page. isLocalServer() is what makes the client treat it as singleplayer (Save and Quit returns
+# to the title screen). Without a worker it answers from singleplayerServer, which doWorldLoad sets
+# together with the field. disconnect() clears the server a few statements before the field (while
+# it shows the saving screen and waits for the server to stop); that teardown window is the only
+# place where the answer can differ.
+BODY net.minecraft.client.Minecraft isLocalServer()Z -> mcport.server.WorkerLink isLocalServer

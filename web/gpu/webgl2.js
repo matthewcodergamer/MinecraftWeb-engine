@@ -125,7 +125,8 @@
       c.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();
         W.lost = { message: 'WebGL context lost at frame ' + W.frame };
-        console.error('WebGL2 context lost at frame ' + W.frame + '; last operations: ' + TRACE.join(' | '));
+        console.error('WebGL2 context lost at frame ' + W.frame + ' (' + W.stats.programs + ' programs compiled); last operations, newest first: '
+          + TRACE.slice().reverse().join(' | '));
       });
       W.ready = true;
       if (/[?&]gltime=1/.test((globalThis.location && location.search) || '')) timeEntryPoints();
@@ -1157,17 +1158,13 @@
       }
       if (!vsrc) throw new Error('no vertex shader');
       if (!fsrc) fsrc = GLSL_HEADER + 'void main() {}\n';
-      const prog = gl.createProgram();
       vsrc = REPAIRED.get(vsrc) || vsrc;
       fsrc = REPAIRED.get(fsrc) || fsrc;
-      const vs = compile(gl, gl.VERTEX_SHADER, vsrc, desc.name);
-      const fs = compile(gl, gl.FRAGMENT_SHADER, fsrc, desc.name);
-      gl.attachShader(prog, vs);
-      gl.attachShader(prog, fs);
-      for (const a of inputs) gl.bindAttribLocation(prog, a.location, a.name);
-      gl.linkProgram(prog);
-      Object.assign(p, { prog, vs, fs, vsrc, fsrc, inputs });
-      W.stats.programs++;
+      // Compiled on first use (or by warmPrograms between frames), not here: the client creates
+      // every pipeline it might ever need while it boots (~200), and compiling them all at once
+      // lost the WebGL context in Safari on the iOS Simulator before the second frame.
+      Object.assign(p, { vsrc, fsrc, inputs });
+      UNCOMPILED.add(p);
     } catch (e) {
       p.error = String(e && e.message || e);
       console.warn('[WebGL2] pipeline ' + desc.name + ' unavailable: ' + p.error);
@@ -1189,6 +1186,32 @@
     W.pipelines.add(p);
     return put(p);
   };
+
+  const UNCOMPILED = new Set();
+  /** Creates, compiles and links the pipeline's program (linking may finish in the background). */
+  function startCompile(p) {
+    UNCOMPILED.delete(p);
+    if (p.prog || p.error) return;
+    const gl = W.gl;
+    const t0 = performance.now();
+    const prog = gl.createProgram();
+    const vs = compile(gl, gl.VERTEX_SHADER, p.vsrc, p.desc.name);
+    const fs = compile(gl, gl.FRAGMENT_SHADER, p.fsrc, p.desc.name);
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    for (const a of p.inputs) gl.bindAttribLocation(prog, a.location, a.name);
+    gl.linkProgram(prog);
+    Object.assign(p, { prog, vs, fs });
+    W.stats.programs++;
+    W.stats.shaderMs += performance.now() - t0;
+    trace('compile ' + p.desc.name);
+  }
+  /** Between frames, compiles a few pipelines nobody has drawn with yet, so a later first use does not stall. */
+  function warmPrograms() {
+    if (!UNCOMPILED.size || W.frame < 120 || W.lost) return;
+    let n = (W.frame % 4 === 0) ? 1 : 0;
+    for (const p of UNCOMPILED) { if (n-- <= 0) break; startCompile(p); }
+  }
 
   /** Link status and the program's uniform/attribute tables, the first time the pipeline is used. */
   function finishLink(p) {
@@ -1273,6 +1296,7 @@
     if (!p) return;
     W.pipelines.delete(p);
     const gl = W.gl;
+    UNCOMPILED.delete(p);
     if (p.prog) { if (st.prog === p.prog) st.prog = null; if (st.pipe === p) st.pipe = null; gl.deleteProgram(p.prog); }
     if (p.vs) gl.deleteShader(p.vs);
     if (p.fs) gl.deleteShader(p.fs);
@@ -1522,8 +1546,9 @@
   function prepare(baseVertex, firstInstance) {
     if (!pass || !pass.fboOk || W.lost) return null;
     const p = pass.pipeline;
-    if (!p || p.error || !p.prog) return null;
-    if (!finishLink(p)) return null;
+    if (!p || p.error) return null;
+    if (!p.prog) startCompile(p);
+    if (!p.prog || !finishLink(p)) return null;
     applyPipelineState(p);
     if (!bindResources(p)) return null;
     if (!bindAttribs(p, baseVertex, firstInstance)) return null;
@@ -1772,6 +1797,7 @@
     if (globalThis.__mcSched) globalThis.__mcSched.onPresent();
     recycleRetired();
     sampleFrameCounters();
+    warmPrograms();
     if ((W.frame & 63) === 0) trimUniformWrites();
     // GPU latency: one fence in flight, polled every task until it signals
     if (gl && !W.lost && !gpuProbe) {

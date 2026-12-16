@@ -3365,6 +3365,7 @@
             if (params.get('transient') === 'keep') brainQuery += '&transient=keep';
             if (params.get('gpu') === 'webgl2') brainQuery += '&gpu=webgl2';
             if (params.get('gltime') === '1') brainQuery += '&gltime=1';
+            if (params.get('server') === 'worker') brainQuery += '&server=worker';
             if (params.get('gldebug') === '1') brainQuery += '&gldebug=1';
             // Browser shaders: ?shaders=1/0 sets (and saves) the toggle in the game frame.
             if (params.get('shaders') === '1' || params.get('shaders') === '0') brainQuery += '&shaders=' + params.get('shaders');
