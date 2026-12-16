@@ -148,6 +148,14 @@
   // Rounded clocks (Safari) still average out: the error of each reading is uniform around zero.
   function timeEntryPoints() {
     W.stats.glMs = 0;
+    // Count every WebGL call by name too (W.glCalls), so the per-frame report shows which ones dominate.
+    const gl = W.gl, counts = W.glCalls = Object.create(null);
+    for (const k in gl) {
+      const f = gl[k];
+      if (typeof f !== 'function') continue;
+      counts[k] = 0;
+      gl[k] = function () { counts[k]++; return f.apply(gl, arguments); };
+    }
     let depth = 0;
     const skip = new Set(['init', 'info', 'snapshot', 'stats', 'captureFrame', 'captureImage']);
     for (const k of Object.keys(W)) {
@@ -1773,10 +1781,19 @@
       if (n < 60) return;
       const o = { frameMs: +((now - pfBase.t) / n).toFixed(1) };
       for (const k of PF_KEYS) o[k] = +(((W.stats[k] || 0) - pfBase[k]) / n).toFixed(1);
+      if (W.glCalls && pfBase.calls) {
+        const per = [];
+        let total = 0;
+        for (const k in W.glCalls) { const d = W.glCalls[k] - (pfBase.calls[k] || 0); if (d) { per.push([k, d / n]); total += d / n; } }
+        per.sort((a, b) => b[1] - a[1]);
+        o.glCallsPerFrame = Math.round(total);
+        o.topGl = per.slice(0, 12).map(([k, v]) => k + ':' + v.toFixed(1)).join(' ');
+      }
       pfLast = o;
     }
     pfBase = { frame: W.frame, t: now };
     for (const k of PF_KEYS) pfBase[k] = W.stats[k] || 0;
+    if (W.glCalls) pfBase.calls = Object.assign({}, W.glCalls);
   }
   let gpuProbe = null;
   W.present = function () {
