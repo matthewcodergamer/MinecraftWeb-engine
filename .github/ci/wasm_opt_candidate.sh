@@ -15,7 +15,7 @@ WO=$(find "$RUNNER_TEMP/binaryen" -name wasm-opt -type f | head -1)
 HELP=$("$WO" --help)
 FEAT="-all"
 for f in custom-descriptors strings stack-switching shared-everything fp16 memory64 multimemory relaxed-simd threads \
-         relaxed-atomics compact-imports call-indirect-overlong bulk-memory-opt; do
+         relaxed-atomics compact-imports; do
   if grep -q -- "--disable-$f" <<< "$HELP"; then FEAT="$FEAT --disable-$f"; fi
 done
 echo "features: $FEAT"
