@@ -51,7 +51,39 @@ out.features = {
 return JSON.stringify(out);
 """
 
+CANVAS_JS = """
+const done = arguments[arguments.length - 1];
+try {
+  const f = document.getElementById('mc-brain');
+  const w = (f && f.contentWindow) || window;
+  const g = w.__mcWebGPU;
+  if (!g || !g.captureImage || !(g.frame > 0)) { done(''); return; }
+  const t = setTimeout(() => done(''), 8000);
+  g.captureImage('image/jpeg', 0.85).then((u) => { clearTimeout(t); done(u || ''); }, () => { clearTimeout(t); done(''); });
+} catch (e) { done(''); }
+"""
+
+def canvas_shot(driver, name, outdir):
+    """The exact presented game frame (a WebGL2 canvas is blank in page screenshots once composited)."""
+    try:
+        driver.set_script_timeout(20)
+        url = driver.execute_async_script(CANVAS_JS)
+    except Exception as exc:
+        print("CANVAS shot failed:", type(exc).__name__, str(exc)[:200], flush=True)
+        return
+    if not (isinstance(url, str) and url.startswith("data:image/jpeg;base64,")):
+        return
+    data = base64.b64decode(url.split(",", 1)[1])
+    with open(os.path.join(outdir, name + "-canvas.jpg"), "wb") as f:
+        f.write(data)
+    enc = base64.b64encode(data).decode()
+    print("MWIMG-BEGIN {}-canvas.jpg {}".format(name, len(data)), flush=True)
+    for i in range(0, len(enc), 8000):
+        print("MWIMG " + enc[i:i + 8000], flush=True)
+    print("MWIMG-END {}-canvas.jpg".format(name), flush=True)
+
 def shot(driver, name, outdir):
+    canvas_shot(driver, name, outdir)
     path = os.path.join(outdir, name + ".png")
     driver.save_screenshot(path)
     try:
@@ -102,13 +134,14 @@ def main():
                 print("PROBE", json.dumps(info)[:4000], flush=True)
                 last_stage = stage
             else:
-                print("PROBE t={} stage={} java={} heapMB={} errors={}".format(info.get("t"), stage[0], stage[1],
-                      brain.get("heapMB"), len(brain.get("errors") or [])), flush=True)
+                print("PROBE t={} stage={} java={} host-java={} frame={} heapMB={} errors={}".format(info.get("t"), stage[0], stage[1],
+                      (info.get("host") or {}).get("javaStage"), info.get("frame"), brain.get("heapMB"), len(brain.get("errors") or [])), flush=True)
             if time.time() >= next_shot:
                 shot(driver, "{}-{:02d}".format(a.tag, n), a.shots)
                 next_shot = time.time() + 45
             n += 1
-            if brain.get("javaStage") == "world-level-and-player-ready" or (info.get("host") or {}).get("stage") == "failed":
+            host = info.get("host") or {}
+            if "world-level-and-player-ready" in (brain.get("javaStage"), host.get("javaStage")) or host.get("stage") == "failed":
                 break
         if a.soak > 0 and (driver.execute_script(PROBE_JS) or "").find('"failed"') < 0:
             # frames per second in 5 s windows while the player stands in the new world

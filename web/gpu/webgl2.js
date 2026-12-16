@@ -961,7 +961,7 @@
       if (out.indexOf(name) < 0) continue;
       const to = INT_TYPES[type];
       const rxs = broad
-        ? [new RegExp('(?<![\\w.])' + name + '(?![\\w\\[(.])(?=\\s*[-+*/)<>,]|\\s*$)', 'g')]
+        ? [new RegExp('(?<![\\w.])' + name + '(?![\\w\\[(.])(?=\\s*[-+*/)<>,;]|\\s*$)', 'g')]
         : [new RegExp('(?<![\\w.])' + name + '(?![\\w\\[(.])(?=\\s*[-+*/]\\s*(?:' + FLOAT_LIT + '|vec[234]\\(|float\\())', 'g'),
           new RegExp('(?<=(?:' + FLOAT_LIT + '|\\))\\s*[-+*/]\\s*)' + name + '(?![\\w\\[(.])', 'g')];
       for (const rx of rxs) out = out.replace(rx, (m0, off, str) => {
@@ -1671,17 +1671,23 @@
     if (globalThis.__mcSched) globalThis.__mcSched.onPresent();
     recycleRetired();
     if ((W.frame & 63) === 0) trimUniformWrites();
-    // GPU latency: one fence in flight, measured when it is seen signalled at a later present
-    if (gl && !W.lost) {
-      if (gpuProbe) {
-        if (gl.getSyncParameter(gpuProbe.sync, gl.SYNC_STATUS) === gl.SIGNALED) {
-          const ms = t1 - gpuProbe.at;
+    // GPU latency: one fence in flight, polled every task until it signals
+    if (gl && !W.lost && !gpuProbe) {
+      gpuProbe = { sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), at: t1 };
+      gl.flush();
+      const poll = () => {
+        if (!gpuProbe || W.lost) { gpuProbe = null; return; }
+        const now = performance.now();
+        if (gl.getSyncParameter(gpuProbe.sync, gl.SYNC_STATUS) === gl.SIGNALED || now - gpuProbe.at > 2000) {
+          const ms = now - gpuProbe.at;
           W.gpuAvg = W.gpuAvg ? W.gpuAvg * 0.9 + ms * 0.1 : ms;
           gl.deleteSync(gpuProbe.sync);
           gpuProbe = null;
+          return;
         }
-      }
-      if (!gpuProbe) gpuProbe = { sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), at: t1 };
+        setTimeout(poll, 1);
+      };
+      setTimeout(poll, 1);
     }
     if ((W.frame & 255) === 0 && gl) {
       const err = gl.getError();
