@@ -934,12 +934,22 @@ def main():
             except Exception:
                 java_ui = False
             frame_png = b""
+            # The exact presented frame first: a WebGL2 canvas reads back black outside the task
+            # that drew it, and a WebGPU canvas can mix two frames.
             try:
-                url = js_value(iframe_canvas_js, timeout_sec=min(30, timeout_sec))
+                url = js_await(frame_capture_js.replace("'image/jpeg', 0.92", "'image/png'"),
+                               timeout_sec=min(30, timeout_sec))
                 if isinstance(url, str) and url.startswith("data:image/png;base64,"):
                     frame_png = base64.b64decode(url.split(",", 1)[1])
             except Exception:
                 pass
+            if not frame_png:
+                try:
+                    url = js_value(iframe_canvas_js, timeout_sec=min(30, timeout_sec))
+                    if isinstance(url, str) and url.startswith("data:image/png;base64,"):
+                        frame_png = base64.b64decode(url.split(",", 1)[1])
+                except Exception:
+                    pass
             if not java_ui:
                 try:
                     url = js_value(top_canvas_js, timeout_sec=min(30, timeout_sec))

@@ -29,7 +29,7 @@
       liveBuffers: 0, liveTextures: 0, liveViews: 0, liveSamplers: 0, livePipelines: 0,
       transientBytes: 0, transientChunks: 0, bufferWrites: 0, bufferWriteBytes: 0, textureWrites: 0,
       textureWriteBytes: 0, textureCopies: 0, readbacks: 0, indexStreamBytes: 0, attribSets: 0,
-      shaderMs: 0, pipelineMs: 0, cpuCopies: 0, syncReads: 0 },
+      shaderMs: 0, pipelineMs: 0, cpuCopies: 0, syncReads: 0, segments: 0, segmentBytes: 0, repaired: 0 },
   };
   globalThis.__mcWebGL2 = W;
 
@@ -106,6 +106,7 @@
         maxAttribs: gl.getParameter(gl.MAX_VERTEX_ATTRIBS),
         maxDrawBuffers: gl.getParameter(gl.MAX_DRAW_BUFFERS),
       };
+      ALIGN = W.limits.uboAlign;
       TBW = W.limits.maxTex >= 4096 ? 4096 : 2048;
       TBW_SHIFT = TBW === 4096 ? 12 : 11;
       W.vao = gl.createVertexArray();
@@ -258,7 +259,8 @@
   W.createBuffer = function (size, usage, label) {
     const gl = W.gl;
     const b = { kind: 'buffer', size, usage, label: label || '', glbuf: null, ebo: null, shadow: 0, version: 0 };
-    const generic = !(usage & B_INDEX) || (usage & (B_VERTEX | B_UNIFORM | B_TEXEL));
+    const uniformOnly = !!(usage & B_UNIFORM) && !(usage & (B_INDEX | B_VERTEX | B_TEXEL));
+    const generic = !uniformOnly && (!(usage & B_INDEX) || (usage & (B_VERTEX | B_UNIFORM | B_TEXEL)));
     const alloc = Math.max(16, Math.ceil(size / 16) * 16);
     if (generic) {
       b.glbuf = gl.createBuffer();
@@ -270,7 +272,12 @@
       bindElem(b.ebo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, alloc, gl.STATIC_DRAW);
     }
-    if (usage & (B_INDEX | B_INDIRECT | B_TEXEL | B_MAP_READ | B_MAP_WRITE)) b.shadow = H().calloc(Math.max(16, alloc));
+    if (usage & (B_INDEX | B_INDIRECT | B_TEXEL | B_MAP_READ | B_MAP_WRITE | B_UNIFORM)) b.shadow = H().calloc(Math.max(16, alloc));
+    // uniform-only buffers: reads go through segments of the CPU copy (see uniformSeg)
+    b.uniformMode = uniformOnly;
+    b.segs = [];
+    b.writes = [];
+    b.writeSerial = 0;
     return put(b);
   };
 
@@ -284,6 +291,7 @@
     if (b.ebo) { if (st.elem === b.ebo) st.elem = null; gl.deleteBuffer(b.ebo); }
     if (b.shadow) H().free(b.shadow);
     if (b.texel) { gl.deleteTexture(b.texel.tex); b.texel = null; }
+    if (b.segs) { for (const sg of b.segs) retire('other', sg.buf); b.segs.length = 0; }
     b.dead = true;
   };
 
@@ -304,10 +312,13 @@
     W.stats.bufferWrites++;
     W.stats.bufferWriteBytes += size;
     if (b.chunk) {
-      // A write into a transient chunk: its CPU copy is authoritative; re-upload the range on next use.
+      // A write into a transient chunk: its CPU copy is authoritative; the range is uploaded on next use.
       const c = b.chunk;
       if (srcAddr !== c.shadow + dstOffset) H().u8.copyWithin(c.shadow + dstOffset, srcAddr, srcAddr + size);
-      if (dstOffset < c.synced) c.synced = Math.min(c.synced, dstOffset);
+      if (dstOffset < c.synced) {
+        // rewritten after its upload: drop the segments that hold the old bytes
+        c.segs = c.segs.filter((sg) => { const keep = sg.to <= dstOffset || sg.from >= dstOffset + size; if (!keep) retire('other', sg.buf); return keep; });
+      }
       if (dstOffset + size > c.used) c.used = dstOffset + size;
       return;
     }
@@ -315,6 +326,11 @@
     if (n <= 0) return;
     if (b.shadow && !(srcAddr >= b.shadow && srcAddr < b.shadow + b.size + 16)) {
       H().u8.copyWithin(b.shadow + dstOffset, srcAddr, srcAddr + n);
+    }
+    if (b.uniformMode) {
+      b.writes.push(dstOffset, dstOffset + n, ++b.writeSerial);
+      b.version++;
+      return;
     }
     const bytes = heapBytes(srcAddr, n);
     if (b.glbuf) { bindCopyWrite(b.glbuf); gl.bufferSubData(gl.COPY_WRITE_BUFFER, dstOffset, bytes); }
@@ -342,17 +358,15 @@
     const s = W.obj[src], d = W.obj[dst];
     if (!s || !d || size <= 0) return;
     const gl = W.gl;
-    if (!d.chunk && !d.ebo && !d.shadow && d.glbuf) {
+    if (!d.chunk && !d.ebo && !d.shadow && d.glbuf && (s.chunk || (s.glbuf && !s.uniformMode))) {
       // GPU copy (staging -> vertex pool, the common path)
-      if (s.chunk) syncChunk(s.chunk, srcOff + size);
-      const sb = s.chunk ? s.chunk.glbuf : s.glbuf;
-      if (sb) {
-        bindCopyRead(sb);
-        bindCopyWrite(d.glbuf);
-        gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, srcOff, dstOff, Math.min(size, d.size - dstOff));
-        d.version++;
-        return;
-      }
+      let sb = s.glbuf, so = srcOff;
+      if (s.chunk) { const sg = chunkSeg(s.chunk, srcOff, srcOff + size); sb = sg.buf; so = srcOff - sg.from; }
+      bindCopyRead(sb);
+      bindCopyWrite(d.glbuf);
+      gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, so, dstOff, Math.min(size, d.size - dstOff));
+      d.version++;
+      return;
     }
     W.stats.cpuCopies++;
     const r = cpuBytesOf(s, srcOff, size);
@@ -360,9 +374,36 @@
     if (r.temp) H().free(r.temp);
   };
 
-  // ------------------------------------------------------------------ transient chunks
-  // Java writes into the chunk's CPU copy (native heap); ranges are uploaded right before a draw or copy
-  // reads them. A submit recycles the chunk: its GL storage is orphaned so the driver never stalls on it.
+  // ------------------------------------------------------------------ streamed data (segments)
+  // Writing into a GL buffer that draws earlier in the frame still read makes ANGLE/Metal (and other
+  // tilers) end the render pass, copy, and start it again: hundreds of times a frame that took the GPU
+  // 300-900 ms. Data that changes during a frame therefore never goes into a buffer in use: every new
+  // range is uploaded into its own small buffer ("segment") with bufferData, which gives the driver
+  // fresh storage. Segment buffer objects are pooled and reused two frames later.
+  const POOL = { other: [], elem: [] };
+  const RETIRED = [];
+  let ALIGN = 16;
+  function newSeg(kind, bytes) {
+    const gl = W.gl;
+    const buf = POOL[kind].pop() || gl.createBuffer();
+    if (kind === 'elem') { bindElem(buf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes, gl.STREAM_DRAW); }
+    else { bindCopyWrite(buf); gl.bufferData(gl.COPY_WRITE_BUFFER, bytes, gl.STREAM_DRAW); }
+    W.stats.segments++;
+    W.stats.segmentBytes += bytes.length;
+    return buf;
+  }
+  function retire(kind, buf) { RETIRED.push(kind, buf, W.frame); }
+  function recycleRetired() {
+    let n = 0;
+    while (n < RETIRED.length && RETIRED[n + 2] <= W.frame - 2) {
+      POOL[RETIRED[n]].push(RETIRED[n + 1]);
+      n += 3;
+    }
+    if (n) RETIRED.splice(0, n);
+  }
+
+  // Transient chunks: Java writes into the chunk's CPU copy (native heap). Bytes written since the last
+  // upload become one segment the first time a draw or copy needs them.
   const CHUNK = 4 << 20;
   W.transientAlloc = function (size, alignment) {
     alignment = Math.max(16, alignment | 0);
@@ -373,13 +414,9 @@
       if (off + size <= c.size) { chunk = c; break; }
     }
     if (!chunk) {
-      const gl = W.gl;
       const csize = Math.max(CHUNK, Math.ceil(size / CHUNK) * CHUNK);
-      const glbuf = gl.createBuffer();
-      bindCopyWrite(glbuf);
-      gl.bufferData(gl.COPY_WRITE_BUFFER, csize, gl.STREAM_DRAW);
-      chunk = { glbuf, size: csize, used: 0, synced: 0, shadow: H().malloc(csize, 256), lastUsed: W.frame };
-      chunk.id = put({ kind: 'buffer', size: csize, usage: -1, chunk, glbuf, shadow: chunk.shadow, version: 0 });
+      chunk = { size: csize, used: 0, synced: 0, segs: [], shadow: H().malloc(csize, 256), lastUsed: W.frame };
+      chunk.id = put({ kind: 'buffer', size: csize, usage: -1, chunk, glbuf: null, shadow: chunk.shadow, version: 0 });
       W.transient.push(chunk);
       W.stats.transientBytes += csize;
       W.stats.transientChunks = W.transient.length;
@@ -393,57 +430,78 @@
   W.lastTransientId = () => W.lastTransient.id;
   W.lastTransientAddress = () => W.lastTransient.shadow;
 
-  /** Upload the chunk's bytes written since the last sync, up to at least `upTo`. */
-  function syncChunk(c, upTo) {
-    const end = Math.max(c.used, upTo | 0);
-    if (end <= c.synced) return;
-    const gl = W.gl;
-    const from = c.synced, n = Math.min(end, c.size) - from;
-    if (n <= 0) return;
-    bindCopyWrite(c.glbuf);
-    gl.bufferSubData(gl.COPY_WRITE_BUFFER, from, heapBytes(c.shadow + from, n));
-    c.synced = from + n;
-    c.obj = c.obj || W.obj[c.id];
-    if (c.obj) c.obj.version++;
-  }
-  /** Exact upload of one uniform slice (Java may refill a slice after an earlier draw synced the chunk). */
-  function syncRange(c, off, size) {
-    if (off + size <= c.synced) {
-      const gl = W.gl;
-      bindCopyWrite(c.glbuf);
-      gl.bufferSubData(gl.COPY_WRITE_BUFFER, off, heapBytes(c.shadow + off, size));
-      return;
+  /** Segment holding chunk bytes [off, end), uploading what was written since the last upload. */
+  function chunkSeg(c, off, end) {
+    if (c.used > c.synced && end > c.synced) {
+      const from = c.synced - (c.synced % ALIGN), to = c.used;
+      const seg = { from, to, buf: newSeg('other', heapBytes(c.shadow + from, to - from)) };
+      c.segs.push(seg);
+      c.synced = to;
+      const o = W.obj[c.id];
+      if (o) o.version++;
     }
-    syncChunk(c, off + size);
+    for (let i = c.segs.length - 1; i >= 0; i--) {
+      const sg = c.segs[i];
+      if (sg.from <= off && end <= sg.to) return sg;
+    }
+    // a range that straddles two uploads (or was written after its upload): upload it on its own
+    const from = off - (off % ALIGN), to = Math.min(c.size, Math.max(end, off + 16));
+    const seg = { from, to, buf: newSeg('other', heapBytes(c.shadow + from, to - from)) };
+    c.segs.push(seg);
+    return seg;
   }
   function recycleTransient() {
-    const gl = W.gl;
     for (const c of W.transient) {
-      if (c.used === 0 && c.synced === 0) continue;
-      bindCopyWrite(c.glbuf);
-      gl.bufferData(gl.COPY_WRITE_BUFFER, c.size, gl.STREAM_DRAW);
+      if (c.segs.length) {
+        for (const sg of c.segs) retire('other', sg.buf);
+        c.segs.length = 0;
+      }
       c.used = 0;
       c.synced = 0;
     }
   }
 
-  // Index data that lives in transient chunks is streamed here (WebGL keeps index buffers separate).
-  const IDX = { buf: null, size: 0, pos: 0 };
-  function streamIndices(addr, bytes) {
-    const gl = W.gl;
-    if (!IDX.buf || IDX.pos + bytes > IDX.size) {
-      if (!IDX.buf) IDX.buf = gl.createBuffer();
-      IDX.size = Math.max(IDX.size, 4 << 20, Math.ceil(bytes * 2 / 65536) * 65536);
-      bindElem(IDX.buf);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, IDX.size, gl.STREAM_DRAW);
-      IDX.pos = 0;
+  /**
+   * Uniform buffers Java writes during the frame (mapped ring buffers, dynamic uniforms) live in their
+   * CPU copy; a draw binds a segment of the current bytes. A segment stays valid until a later write
+   * overlaps it, so unchanged uniforms are uploaded once.
+   */
+  function uniformSeg(b, off, size) {
+    const end = off + size;
+    for (let i = b.segs.length - 1; i >= 0; i--) {
+      const sg = b.segs[i];
+      if (sg.from > off || end > sg.to) continue;
+      let stale = false;
+      for (let k = b.writes.length - 3; k >= 0; k -= 3) {
+        if (b.writes[k + 2] <= sg.serial) break;
+        if (b.writes[k] < sg.to && sg.from < b.writes[k + 1]) { stale = true; break; }
+      }
+      if (!stale) return sg;
     }
-    bindElem(IDX.buf);
-    const off = IDX.pos;
-    gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, off, heapBytes(addr, bytes));
-    IDX.pos = Math.ceil((off + bytes) / 4) * 4;
+    const from = off - (off % ALIGN), to = Math.min(b.size, Math.max(end, off + 16));
+    const seg = { from, to, serial: b.writeSerial, buf: newSeg('other', heapBytes(b.shadow + from, to - from)) };
+    b.segs.push(seg);
+    if (b.segs.length > 48) retire('other', b.segs.shift().buf);
+    return seg;
+  }
+  function trimUniformWrites() {
+    for (const p of W.obj) {
+      if (!p || p.kind !== 'buffer' || !p.uniformMode || !p.writes.length) continue;
+      let oldest = Infinity;
+      for (const sg of p.segs) if (sg.serial < oldest) oldest = sg.serial;
+      let k = 0;
+      while (k < p.writes.length && p.writes[k + 2] <= oldest) k += 3;
+      if (k) p.writes.splice(0, k);
+    }
+  }
+
+  /** Index data without its own element buffer (transient chunks, CPU-side buffers): an element segment. */
+  function streamIndices(addr, bytes) {
+    const buf = newSeg('elem', heapBytes(addr, bytes));
+    retire('elem', buf);
+    bindElem(buf);
     W.stats.indexStreamBytes += bytes;
-    return off;
+    return 0;
   }
 
   // ------------------------------------------------------------------ textures
@@ -580,15 +638,15 @@
     W.stats.textureCopies++;
     const gl = W.gl, f = t.f;
     const rowLen = (srcRowLength || w);
-    const glb = b.chunk ? b.chunk.glbuf : b.glbuf;
+    let glb = b.uniformMode ? null : b.glbuf, srcOff = srcOffset;
+    if (b.chunk) { const sg = chunkSeg(b.chunk, srcOffset, srcOffset + rowLen * f.bpt * h); glb = sg.buf; srcOff = srcOffset - sg.from; }
     if (glb && !f.conv && srcOffset % f.bpt === 0) {
-      if (b.chunk) syncChunk(b.chunk, srcOffset + rowLen * f.bpt * h);
       bindUnpack(glb);
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH, rowLen !== w ? rowLen : 0);
       bindForEdit(t);
-      if (t.target === gl.TEXTURE_2D_ARRAY) gl.texSubImage3D(t.target, mip, x, y, layer | 0, w, h, 1, f.fmt, f.type, srcOffset);
-      else if (t.cube) gl.texSubImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + (layer | 0), mip, x, y, w, h, f.fmt, f.type, srcOffset);
-      else gl.texSubImage2D(gl.TEXTURE_2D, mip, x, y, w, h, f.fmt, f.type, srcOffset);
+      if (t.target === gl.TEXTURE_2D_ARRAY) gl.texSubImage3D(t.target, mip, x, y, layer | 0, w, h, 1, f.fmt, f.type, srcOff);
+      else if (t.cube) gl.texSubImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + (layer | 0), mip, x, y, w, h, f.fmt, f.type, srcOff);
+      else gl.texSubImage2D(gl.TEXTURE_2D, mip, x, y, w, h, f.fmt, f.type, srcOff);
       if (rowLen !== w) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
       bindUnpack(null);
       return;
@@ -859,6 +917,9 @@
         return (parts.length ? 'layout(' + parts.join(', ') + ')' : '') + quals + kind;
       });
     s = s.replace(/\bnoperspective\s+/g, '');
+    // Vulkan GLSL built-ins (shaderc accepted them) -> GL names. WebGL has no base vertex, and
+    // the backend folds baseVertex into the attribute offsets, so gl_VertexID is the same index.
+    s = s.replace(/\bgl_VertexIndex\b/g, 'gl_VertexID').replace(/\bgl_InstanceIndex\b/g, 'gl_InstanceID');
     // texel buffers -> 2D integer/float textures addressed by element index
     for (const [name, tb] of texelBuffers) {
       const rx = new RegExp('\\buniform\\s+(?:(?:highp|mediump|lowp)\\s+)?([iu]?)samplerBuffer\\s+' + name + '\\s*;');
@@ -879,6 +940,97 @@
       if (s !== before) s += '\nvoid main() { mc_main(); gl_Position.z = 2.0 * gl_Position.z - gl_Position.w; }\n';
     }
     return head + s;
+  }
+
+  // ---- GLSL ES repair: desktop GLSL converts int to float implicitly, GLSL ES does not.
+  // Lines the compiler rejects get their int operands cast (uv / 256.0 -> vec2(uv) / 256.0) and
+  // integer literals in float context written as floats; then the shader is compiled again.
+  const REPAIRED = new Map();
+  const INT_TYPES = { int: 'float', uint: 'float', ivec2: 'vec2', ivec3: 'vec3', ivec4: 'vec4', uvec2: 'vec2', uvec3: 'vec3', uvec4: 'vec4' };
+  function intDecls(src) {
+    const out = new Map();
+    const rx = /\b(u?int|[iu]vec[234])\s+([A-Za-z_]\w*)\s*(?=[;,=)\[])/g;
+    let m;
+    while ((m = rx.exec(src))) if (!out.has(m[2])) out.set(m[2], m[1]);
+    return out;
+  }
+  const FLOAT_LIT = '(?:\\d+\\.\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?';
+  function castInts(line, ints, broad) {
+    let out = line;
+    for (const [name, type] of ints) {
+      if (out.indexOf(name) < 0) continue;
+      const to = INT_TYPES[type];
+      const rxs = broad
+        ? [new RegExp('(?<![\\w.])' + name + '(?![\\w\\[(.])(?=\\s*[-+*/)<>,]|\\s*$)', 'g')]
+        : [new RegExp('(?<![\\w.])' + name + '(?![\\w\\[(.])(?=\\s*[-+*/]\\s*(?:' + FLOAT_LIT + '|vec[234]\\(|float\\())', 'g'),
+          new RegExp('(?<=(?:' + FLOAT_LIT + '|\\))\\s*[-+*/]\\s*)' + name + '(?![\\w\\[(.])', 'g')];
+      for (const rx of rxs) out = out.replace(rx, (m0, off, str) => {
+        // already cast, or a declaration of the variable itself
+        if (/(?:float|vec[234])\(\s*$/.test(str.slice(0, off)) || new RegExp('\\b' + type + '\\s*$').test(str.slice(0, off))) return m0;
+        return to + '(' + name + ')';
+      });
+    }
+    return out;
+  }
+  function floatLits(line) {
+    const eq = line.indexOf('=');
+    const head = eq >= 0 ? line.slice(0, eq + 1) : '';
+    let tail = eq >= 0 ? line.slice(eq + 1) : line;
+    let depth = 0, out = '';
+    for (let i = 0; i < tail.length; i++) {
+      const ch = tail[i];
+      if (ch === '[') depth++;
+      if (ch === ']') depth--;
+      if (!depth && /\d/.test(ch) && !/[\w.]/.test(tail[i - 1] || '')) {
+        let j = i;
+        while (j < tail.length && /\d/.test(tail[j])) j++;
+        if (!/[\w.]/.test(tail[j] || '')) { out += tail.slice(i, j) + '.0'; i = j - 1; continue; }
+      }
+      out += ch;
+    }
+    return head + out;
+  }
+  function repairES(src, log) {
+    const lines = src.split('\n');
+    const ints = intDecls(src);
+    let changed = false;
+    const rx = /ERROR: \d+:(\d+): (.*)/g;
+    let m;
+    const seen = new Set();
+    while ((m = rx.exec(log))) {
+      const n = Number(m[1]) - 1, msg = m[2];
+      if (n < 0 || n >= lines.length || seen.has(n)) continue;
+      const intVsFloat = /int/.test(msg) && /float/.test(msg);
+      const overload = /no matching overloaded function/.test(msg);
+      if (!intVsFloat && !overload && !/cannot convert/.test(msg)) continue;
+      seen.add(n);
+      let line = castInts(lines[n], ints, false);
+      if (line === lines[n]) line = castInts(lines[n], ints, true);
+      if (line === lines[n] && (/cannot convert from '[^']*int[^']*' to '[^']*(float|vec)/.test(msg) || overload)) line = floatLits(lines[n]);
+      if (line !== lines[n]) { lines[n] = line; changed = true; }
+    }
+    return changed ? lines.join('\n') : null;
+  }
+  /** Compile, and on failure repair and compile again (a few rounds); the result is remembered per source. */
+  function compileRepaired(type, src) {
+    const gl = W.gl;
+    const known = REPAIRED.get(src);
+    let code = known || src;
+    for (let round = 0; round < 6; round++) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, code);
+      gl.compileShader(sh);
+      if (gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        if (code !== src) { REPAIRED.set(src, code); W.stats.repaired++; }
+        return { sh, code, ok: true };
+      }
+      const log = gl.getShaderInfoLog(sh) || '';
+      const fixed = repairES(code, log);
+      if (!fixed || round === 5) return { sh, code, ok: false, log };
+      gl.deleteShader(sh);
+      code = fixed;
+    }
+    return { sh: null, code, ok: false, log: 'repair failed' };
   }
 
   const SPV_INPUT = 1, DEC_LOCATION = 30, DEC_BUILTIN = 11;
@@ -951,6 +1103,8 @@
       if (!vsrc) throw new Error('no vertex shader');
       if (!fsrc) fsrc = GLSL_HEADER + 'void main() {}\n';
       const prog = gl.createProgram();
+      vsrc = REPAIRED.get(vsrc) || vsrc;
+      fsrc = REPAIRED.get(fsrc) || fsrc;
       const vs = compile(gl, gl.VERTEX_SHADER, vsrc, desc.name);
       const fs = compile(gl, gl.FRAGMENT_SHADER, fsrc, desc.name);
       gl.attachShader(prog, vs);
@@ -986,6 +1140,23 @@
     if (p.linked || p.error) return !p.error;
     const gl = W.gl;
     p.linked = true;
+    if (!gl.getProgramParameter(p.prog, gl.LINK_STATUS)) {
+      // compile errors: repair the failing stage(s) and link again
+      let retried = false;
+      for (const [key, type] of [['vs', gl.VERTEX_SHADER], ['fs', gl.FRAGMENT_SHADER]]) {
+        if (gl.getShaderParameter(p[key], gl.COMPILE_STATUS)) continue;
+        const srcKey = key === 'vs' ? 'vsrc' : 'fsrc';
+        const r = compileRepaired(type, p[srcKey]);
+        if (!r.ok) continue;
+        gl.detachShader(p.prog, p[key]);
+        gl.deleteShader(p[key]);
+        gl.attachShader(p.prog, r.sh);
+        p[key] = r.sh;
+        p[srcKey] = r.code;
+        retried = true;
+      }
+      if (retried) gl.linkProgram(p.prog);
+    }
     if (!gl.getProgramParameter(p.prog, gl.LINK_STATUS)) {
       const log = (gl.getShaderInfoLog(p.vs) || '') + (gl.getShaderInfoLog(p.fs) || '') + (gl.getProgramInfoLog(p.prog) || '');
       p.error = 'GLSL ES: ' + log.trim().split('\n').slice(0, 8).join(' | ');
@@ -1201,16 +1372,21 @@
       if (uKind[i] !== 1) return false;
       const b = obj[uA[i]];
       if (!b) return false;
-      let off = uB[i], size = Math.max(uC[i], p.ubos[k].size);
-      const glb = b.chunk ? b.chunk.glbuf : b.glbuf;
+      const off = uB[i];
+      let size = Math.max(uC[i], p.ubos[k].size);
+      size = Math.min(Math.ceil(size / 16) * 16, (b.chunk ? b.chunk.size : b.size) - off);
+      let glb = b.glbuf, boff = off;
+      if (b.chunk || b.uniformMode) {
+        const sg = b.chunk ? chunkSeg(b.chunk, off, off + size) : uniformSeg(b, off, size);
+        glb = sg.buf;
+        boff = off - sg.from;
+        size = Math.min(size, sg.to - off);
+      }
       if (!glb) return false;
-      const cap = (b.chunk ? b.chunk.size : b.size) - off;
-      size = Math.min(Math.ceil(size / 16) * 16, cap);
-      if (b.chunk) syncRange(b.chunk, off, size);
       const cur = st.ubo[i];
-      if (!cur || cur[0] !== glb || cur[1] !== off || cur[2] !== size) {
-        gl.bindBufferRange(gl.UNIFORM_BUFFER, i, glb, off, size);
-        st.ubo[i] = [glb, off, size];
+      if (!cur || cur[0] !== glb || cur[1] !== boff || cur[2] !== size) {
+        gl.bindBufferRange(gl.UNIFORM_BUFFER, i, glb, boff, size);
+        st.ubo[i] = [glb, boff, size];
       }
     }
     for (let k = 0; k < p.units.length; k++) {
@@ -1263,10 +1439,10 @@
       const vb = pass.vertex[a.slot];
       if (!vb || !vb[0]) return false;
       const b = vb[0];
-      const glb = b.chunk ? b.chunk.glbuf : b.glbuf;
+      let glb = b.glbuf, base = vb[1];
+      if (b.chunk) { const sg = chunkSeg(b.chunk, vb[1], vb[1] + 1); glb = sg.buf; base = vb[1] - sg.from; }
       if (!glb) return false;
-      if (b.chunk) syncChunk(b.chunk, 0);
-      const off = vb[1] + a.offset + (a.divisor ? firstInstance * a.stride : baseVertex * a.stride);
+      const off = base + a.offset + (a.divisor ? firstInstance * a.stride : baseVertex * a.stride);
       if (off < 0) return false;
       const cur = st.attr[a.loc];
       if (!cur || cur[0] !== glb || cur[1] !== off || cur[2] !== a) {
@@ -1469,6 +1645,8 @@
       textureWrites: s.textureWrites, textureWriteMB: +(s.textureWriteBytes / 1048576).toFixed(1), textureCopies: s.textureCopies,
       readbacks: s.readbacks, indexStreamMB: +(s.indexStreamBytes / 1048576).toFixed(1), attribSets: s.attribSets,
       cpuCopies: s.cpuCopies, syncReads: s.syncReads, shaderMs: +s.shaderMs.toFixed(1),
+      segments: s.segments, segmentMB: +(s.segmentBytes / 1048576).toFixed(1), repaired: s.repaired, retired: RETIRED.length / 3,
+      pooled: POOL.other.length + POOL.elem.length,
       sched: (function (q) { return q ? { off: q.off, target: q.target, pauses: q.pauses, pausedMs: Math.round(q.pausedMs), ran: q.ran } : null; })(globalThis.__mcSched),
       lost: W.lost ? W.lost.message : '', errors: W.errors.slice(-3),
     };
@@ -1491,6 +1669,8 @@
     }
     W.lastPresentAt = t1;
     if (globalThis.__mcSched) globalThis.__mcSched.onPresent();
+    recycleRetired();
+    if ((W.frame & 63) === 0) trimUniformWrites();
     // GPU latency: one fence in flight, measured when it is seen signalled at a later present
     if (gl && !W.lost) {
       if (gpuProbe) {
@@ -1508,6 +1688,7 @@
       if (err && W.errors.length < 50) { W.errors.push('GL error 0x' + err.toString(16) + ' at frame ' + W.frame); console.warn('[WebGL2] GL error 0x' + err.toString(16)); }
     }
   };
+  W._test = { repairES, castInts, floatLits, intDecls, toES };
   W.drainErrors = function () { return W.errors.splice(0).join('\n'); };
   W.errorsList = W.errors;
   void resetStateCache;
