@@ -118,6 +118,8 @@
       TBW_SHIFT = TBW === 4096 ? 12 : 11;
       W.vao = gl.createVertexArray();
       gl.bindVertexArray(W.vao);
+      SCRATCH = { vao: W.vao, elem: undefined };
+      st.vaoEntry = SCRATCH;
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
       gl.frontFace(gl.CCW);
@@ -243,7 +245,7 @@
     blend: null, depthOn: null, depthFunc: -1, depthMask: null, cull: null, mask: -1, poly: null,
     scissorOn: null, sx: -1, sy: -1, sw: -1, sh: -1, vw: -1, vh: -1,
     unitTex: [], unitTarget: [], unitSampler: [], activeUnit: -1,
-    ubo: [], elem: null,
+    ubo: [], vaoEntry: null,
     attr: [], attrOn: [],
     copyRead: null, copyWrite: null, arrayBuf: null, unpackBuf: undefined, packBuf: undefined,
   };
@@ -251,8 +253,12 @@
     st.prog = null; st.pipe = null; st.readFbo = undefined; st.drawFbo = undefined; st.drawBuffersKey = '';
     st.blend = null; st.depthOn = null; st.depthFunc = -1; st.depthMask = null; st.cull = null; st.mask = -1; st.poly = null;
     st.scissorOn = null; st.sx = st.sy = st.sw = st.sh = -1; st.vw = st.vh = -1;
-    st.unitTex = []; st.unitTarget = []; st.unitSampler = []; st.activeUnit = -1; st.ubo = []; st.elem = null;
+    st.unitTex = []; st.unitTarget = []; st.unitSampler = []; st.activeUnit = -1; st.ubo = [];
     st.attr = []; st.attrOn = []; st.copyRead = null; st.copyWrite = null; st.arrayBuf = null;
+    if (SCRATCH) SCRATCH.elem = undefined;
+    dropVaos();
+    if (W.gl && W.vao) { W.gl.bindVertexArray(W.vao); }
+    st.vaoEntry = SCRATCH || { elem: undefined };
     st.unpackBuf = undefined; st.packBuf = undefined;
   }
   function setScissorTest(on) {
@@ -272,7 +278,8 @@
   function bindCopyRead(b) { if (st.copyRead !== b) { W.gl.bindBuffer(W.gl.COPY_READ_BUFFER, b); st.copyRead = b; } }
   function bindCopyWrite(b) { if (st.copyWrite !== b) { W.gl.bindBuffer(W.gl.COPY_WRITE_BUFFER, b); st.copyWrite = b; } }
   function bindArrayBuf(b) { if (st.arrayBuf !== b) { W.gl.bindBuffer(W.gl.ARRAY_BUFFER, b); st.arrayBuf = b; } }
-  function bindElem(b) { if (st.elem !== b) { W.gl.bindBuffer(W.gl.ELEMENT_ARRAY_BUFFER, b); st.elem = b; } }
+  // The element buffer binding belongs to the bound vertex array object: st.vaoEntry.elem tracks it.
+  function bindElem(b) { const v = st.vaoEntry; if (v.elem !== b) { W.gl.bindBuffer(W.gl.ELEMENT_ARRAY_BUFFER, b); v.elem = b; } }
   function bindUnpack(b) { if (st.unpackBuf !== b) { W.gl.bindBuffer(W.gl.PIXEL_UNPACK_BUFFER, b); st.unpackBuf = b; } }
   function bindPack(b) { if (st.packBuf !== b) { W.gl.bindBuffer(W.gl.PIXEL_PACK_BUFFER, b); st.packBuf = b; } }
   function activeUnit(u) { if (st.activeUnit !== u) { W.gl.activeTexture(W.gl.TEXTURE0 + u); st.activeUnit = u; } }
@@ -323,8 +330,9 @@
     release(id);
     const gl = W.gl;
     if (b.glbuf) { if (st.copyWrite === b.glbuf) st.copyWrite = null; if (st.copyRead === b.glbuf) st.copyRead = null;
-      if (st.arrayBuf === b.glbuf) st.arrayBuf = null; if (st.unpackBuf === b.glbuf) st.unpackBuf = undefined; gl.deleteBuffer(b.glbuf); }
-    if (b.ebo) { if (st.elem === b.ebo) st.elem = null; gl.deleteBuffer(b.ebo); }
+      if (st.arrayBuf === b.glbuf) st.arrayBuf = null; if (st.unpackBuf === b.glbuf) st.unpackBuf = undefined;
+      dropVaosOf(b.glbuf); gl.deleteBuffer(b.glbuf); }
+    if (b.ebo) { if (st.vaoEntry && st.vaoEntry.elem === b.ebo) st.vaoEntry.elem = undefined; gl.deleteBuffer(b.ebo); }
     if (b.shadow) H().free(b.shadow);
     if (b.texel) { gl.deleteTexture(b.texel.tex); b.texel = null; }
     if (b.segs) { for (const sg of b.segs) retire('other', sg.buf); b.segs.length = 0; }
@@ -1296,6 +1304,7 @@
     }
     // Pipelines with the same vertex format share pointer state: compare by layout, not by object.
     for (const a of p.attribs) a.key = [a.size, a.type, a.norm, a.integer, a.stride].join(',');
+    p.vaoLayout = p.attribs.map((a) => a.loc + '/' + a.key + '/' + a.divisor).join(';');
     p.attribMask = p.attribs.map((a) => a.loc);
     return true;
   }
@@ -1523,7 +1532,82 @@
   }
 
   /** Attribute pointers for the draw; baseVertex/firstInstance are folded into the offsets (no base-vertex draws in WebGL2). */
+  // Vertex array objects for draws whose vertex data sits in persistent buffers (chunk sections,
+  // static meshes): binding one replaces a vertexAttribPointer per attribute, which in Safari is a
+  // round trip to the GPU process (~15 us each, ~600 a frame). Keyed by the pipeline's vertex
+  // layout and each attribute's buffer and offset, so a section drawn every frame keeps its VAO.
+  // Transient vertex data (different offsets every frame) keeps using the scratch VAO (W.vao).
+  const USE_VAOS = !/[?&]vao=0/.test((globalThis.location && location.search) || '');
+  let SCRATCH = null;
+  const VAOS = new Map();
+  let bufSerial = 0;
+  function dropVaos() {
+    const gl = W.gl;
+    for (const e of VAOS.values()) gl.deleteVertexArray(e.vao);
+    VAOS.clear();
+  }
+  function dropVaosOf(glb) {
+    const keys = glb && glb.__mcVaos;
+    if (!keys) return;
+    const gl = W.gl;
+    for (const k of keys) {
+      const e = VAOS.get(k);
+      if (!e) continue;
+      VAOS.delete(k);
+      if (st.vaoEntry === e) { gl.bindVertexArray(W.vao); st.vaoEntry = SCRATCH; }
+      gl.deleteVertexArray(e.vao);
+    }
+    glb.__mcVaos = null;
+  }
+  function useScratch() {
+    if (st.vaoEntry !== SCRATCH) { W.gl.bindVertexArray(W.vao); st.vaoEntry = SCRATCH; }
+  }
+  function bindCachedVao(p, baseVertex, firstInstance) {
+    const gl = W.gl;
+    let key = p.vaoLayout;
+    for (let k = 0; k < p.attribs.length; k++) {
+      const a = p.attribs[k];
+      const vb = pass.vertex[a.slot];
+      if (!vb || !vb[0] || vb[0].chunk || !vb[0].glbuf) return 0;
+      const glb = vb[0].glbuf;
+      if (!glb.__mcId) glb.__mcId = ++bufSerial;
+      key += '|' + glb.__mcId + ':' + (vb[1] + a.offset + (a.divisor ? firstInstance * a.stride : baseVertex * a.stride));
+    }
+    let e = VAOS.get(key);
+    if (!e) {
+      if (VAOS.size >= 4096) dropVaos();
+      e = { vao: gl.createVertexArray(), elem: undefined };
+      gl.bindVertexArray(e.vao);
+      st.vaoEntry = e;
+      for (let k = 0; k < p.attribs.length; k++) {
+        const a = p.attribs[k];
+        const vb = pass.vertex[a.slot];
+        const glb = vb[0].glbuf;
+        const off = vb[1] + a.offset + (a.divisor ? firstInstance * a.stride : baseVertex * a.stride);
+        if (off < 0) { useScratch(); gl.deleteVertexArray(e.vao); return -1; }
+        bindArrayBuf(glb);
+        if (a.integer) gl.vertexAttribIPointer(a.loc, a.size, a.type, a.stride, off);
+        else gl.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, off);
+        if (a.divisor) gl.vertexAttribDivisor(a.loc, a.divisor);
+        gl.enableVertexAttribArray(a.loc);
+        (glb.__mcVaos || (glb.__mcVaos = [])).push(key);
+        W.stats.attribSets++;
+      }
+      VAOS.set(key, e);
+      W.stats.vaosCreated = (W.stats.vaosCreated || 0) + 1;
+      return 1;
+    }
+    if (st.vaoEntry !== e) { gl.bindVertexArray(e.vao); st.vaoEntry = e; }
+    return 1;
+  }
+
   function bindAttribs(p, baseVertex, firstInstance) {
+    if (USE_VAOS) {
+      const r = bindCachedVao(p, baseVertex, firstInstance);
+      if (r > 0) return true;
+      if (r < 0) return false;
+      useScratch();
+    }
     const gl = W.gl;
     const want = p.attribMask;
     for (let loc = 0; loc < st.attrOn.length; loc++) {
@@ -1773,7 +1857,7 @@
   // counters per frame over the last 60 presented frames
   let pfBase = null;
   const PF_KEYS = ['draws', 'passes', 'submits', 'segments', 'segmentBytes', 'levelChanges', 'fboBinds', 'gpuCopies', 'blits',
-    'texUploads', 'bufferWrites', 'bufferWriteBytes', 'attribSets', 'indexStreamBytes', 'readbacks', 'glMs'];
+    'texUploads', 'bufferWrites', 'bufferWriteBytes', 'attribSets', 'indexStreamBytes', 'readbacks', 'glMs', 'vaosCreated'];
   let pfLast = null;
   function perFrame() { return pfLast; }
   function sampleFrameCounters() {
