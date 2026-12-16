@@ -1,0 +1,12 @@
+net.minecraft.client.server.IntegratedServer
+net.minecraft.server.MinecraftServer
+net.minecraft.client.Minecraft#doWorldLoad
+net.minecraft.client.gui.screens.worldselection.WorldOpenFlows
+net.minecraft.client.gui.screens.ConnectScreen
+net.minecraft.network.Connection
+net.minecraft.server.network.ServerConnectionListener
+net.minecraft.server.Main
+net.minecraft.server.dedicated.DedicatedServer
+net.minecraft.server.Services
+net.minecraft.server.WorldLoader
+net.minecraft.server.packs.repository.ServerPacksSource
