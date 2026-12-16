@@ -35,7 +35,7 @@ jobs:
       matrix:
         os: [macos-26, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     name: safari ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +60,7 @@ jobs:
           python3 -m http.server 8767 --directory build/web > /dev/null 2>&1 &
           for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
           python3 scripts/safari_probe.py "http://127.0.0.1:8767/game.html?${WORLD_QUERY}" \
-            --minutes 20 --soak 60 --tag "gl2-${{ matrix.os }}" 2>&1 | tee build/safari.log
+            --minutes 20 --soak 180 --tag "gl2-${{ matrix.os }}" 2>&1 | tee build/safari.log
 
   chrome-m1:
     runs-on: macos-latest

@@ -15,6 +15,8 @@
 'use strict';
 (function () {
   const H = () => globalThis.__mcHeap;
+  // gl.getError() waits for the GPU to finish everything queued: only when asked for (?gldebug=1)
+  const GL_DEBUG = /[?&]gldebug=1/.test((globalThis.location && location.search) || '');
   const W = {
     backend: 'webgl2', api: null, ready: false, error: '',
     gl: null, canvas: null, ext: {},
@@ -29,7 +31,8 @@
       liveBuffers: 0, liveTextures: 0, liveViews: 0, liveSamplers: 0, livePipelines: 0,
       transientBytes: 0, transientChunks: 0, bufferWrites: 0, bufferWriteBytes: 0, textureWrites: 0,
       textureWriteBytes: 0, textureCopies: 0, readbacks: 0, indexStreamBytes: 0, attribSets: 0,
-      shaderMs: 0, pipelineMs: 0, cpuCopies: 0, syncReads: 0, segments: 0, segmentBytes: 0, repaired: 0 },
+      shaderMs: 0, pipelineMs: 0, cpuCopies: 0, syncReads: 0, segments: 0, segmentBytes: 0, repaired: 0,
+      levelChanges: 0, fboBinds: 0, gpuCopies: 0, blits: 0, texUploads: 0, attribSkips: 0 },
   };
   globalThis.__mcWebGL2 = W;
   // last operations, printed when the context is lost (which call killed the GPU process)
@@ -238,7 +241,7 @@
     if (st.depthMask !== on) { W.gl.depthMask(on); st.depthMask = on; }
   }
   function bindReadFbo(f) { if (st.readFbo !== f) { const gl = W.gl; gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f); st.readFbo = f; } }
-  function bindDrawFbo(f) { if (st.drawFbo !== f) { const gl = W.gl; gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, f); st.drawFbo = f; } }
+  function bindDrawFbo(f) { if (st.drawFbo !== f) { const gl = W.gl; gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, f); st.drawFbo = f; W.stats.fboBinds++; } }
   function bindCopyRead(b) { if (st.copyRead !== b) { W.gl.bindBuffer(W.gl.COPY_READ_BUFFER, b); st.copyRead = b; } }
   function bindCopyWrite(b) { if (st.copyWrite !== b) { W.gl.bindBuffer(W.gl.COPY_WRITE_BUFFER, b); st.copyWrite = b; } }
   function bindArrayBuf(b) { if (st.arrayBuf !== b) { W.gl.bindBuffer(W.gl.ARRAY_BUFFER, b); st.arrayBuf = b; } }
@@ -370,6 +373,7 @@
       bindCopyRead(sb);
       bindCopyWrite(d.glbuf);
       gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, so, dstOff, Math.min(size, d.size - dstOff));
+      W.stats.gpuCopies++;
       d.version++;
       return;
     }
@@ -597,6 +601,7 @@
 
   function texUpload(t, mip, x, y, w, h, layer, pixels) {
     const gl = W.gl, f = t.f;
+    W.stats.texUploads++;
     bindForEdit(t);
     if (t.target === gl.TEXTURE_2D_ARRAY) gl.texSubImage3D(t.target, mip, x, y, layer | 0, w, h, 1, f.fmt, f.type, pixels);
     else if (t.cube) gl.texSubImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + (layer | 0), mip, x, y, w, h, f.fmt, f.type, pixels);
@@ -780,6 +785,7 @@
     if (!depth) setMask(15); else setDepthMask(true);
     const bits = depth ? (s.f.kind === 'ds' ? gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT : gl.DEPTH_BUFFER_BIT) : gl.COLOR_BUFFER_BIT;
     gl.blitFramebuffer(sx, sy, sx + w, sy + h, dx, dy, dx + w, dy + h, bits, gl.NEAREST);
+    W.stats.blits++;
   };
 
   /** Texture -> buffer readback: readPixels into a pixel-pack buffer, collected once its fence has signalled. */
@@ -1435,6 +1441,7 @@
           gl.texParameteri(target, gl.TEXTURE_BASE_LEVEL, v.baseMip);
           gl.texParameteri(target, gl.TEXTURE_MAX_LEVEL, maxL);
           t.base = v.baseMip; t.max = maxL;
+          W.stats.levelChanges++;
         }
       }
       if (st.unitTex[i] !== tex || st.unitTarget[i] !== target) {
@@ -1687,12 +1694,30 @@
       readbacks: s.readbacks, indexStreamMB: +(s.indexStreamBytes / 1048576).toFixed(1), attribSets: s.attribSets,
       cpuCopies: s.cpuCopies, syncReads: s.syncReads, shaderMs: +s.shaderMs.toFixed(1),
       segments: s.segments, segmentMB: +(s.segmentBytes / 1048576).toFixed(1), repaired: s.repaired, retired: RETIRED.length / 3,
+      levelChanges: s.levelChanges, fboBinds: s.fboBinds, gpuCopies: s.gpuCopies, blits: s.blits, texUploads: s.texUploads,
+      perFrame: perFrame(),
       pooled: POOL.other.length + POOL.elem.length,
       sched: (function (q) { return q ? { off: q.off, target: q.target, pauses: q.pauses, pausedMs: Math.round(q.pausedMs), ran: q.ran } : null; })(globalThis.__mcSched),
       lost: W.lost ? W.lost.message : '', errors: W.errors.slice(-3),
     };
   };
 
+  // counters per frame over the last 60 presented frames
+  let pfBase = null;
+  const PF_KEYS = ['draws', 'passes', 'submits', 'segments', 'segmentBytes', 'levelChanges', 'fboBinds', 'gpuCopies', 'blits',
+    'texUploads', 'bufferWrites', 'bufferWriteBytes', 'attribSets', 'indexStreamBytes', 'readbacks'];
+  let pfLast = null;
+  function perFrame() { return pfLast; }
+  function sampleFrameCounters() {
+    if (!pfBase) { pfBase = { frame: W.frame }; for (const k of PF_KEYS) pfBase[k] = W.stats[k]; return; }
+    const n = W.frame - pfBase.frame;
+    if (n < 60) return;
+    const o = {};
+    for (const k of PF_KEYS) o[k] = +((W.stats[k] - pfBase[k]) / n).toFixed(1);
+    pfLast = o;
+    pfBase = { frame: W.frame };
+    for (const k of PF_KEYS) pfBase[k] = W.stats[k];
+  }
   let gpuProbe = null;
   W.present = function () {
     const t0 = performance.now();
@@ -1711,6 +1736,7 @@
     W.lastPresentAt = t1;
     if (globalThis.__mcSched) globalThis.__mcSched.onPresent();
     recycleRetired();
+    sampleFrameCounters();
     if ((W.frame & 63) === 0) trimUniformWrites();
     // GPU latency: one fence in flight, polled every task until it signals
     if (gl && !W.lost && !gpuProbe) {
@@ -1730,7 +1756,7 @@
       };
       setTimeout(poll, 1);
     }
-    if ((W.frame & 255) === 0 && gl) {
+    if (GL_DEBUG && (W.frame & 255) === 0 && gl) {
       const err = gl.getError();
       if (err && W.errors.length < 50) { W.errors.push('GL error 0x' + err.toString(16) + ' at frame ' + W.frame); console.warn('[WebGL2] GL error 0x' + err.toString(16)); }
     }

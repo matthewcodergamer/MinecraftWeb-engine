@@ -35,7 +35,7 @@ out.gl2 = (function (g) {
   if (!g || !g.ready) return null;
   const s = g.snapshot();
   return { frame: s.frame, draws: s.draws, programs: s.programs, programErrors: s.programErrors, passes: s.passes,
-    adapter: s.adapter, errors: (g.errors || []).slice(-10), gpuAvg: s.gpuAvg, intervalAvg: s.intervalAvg };
+    adapter: s.adapter, errors: (g.errors || []).slice(-10), gpuAvg: s.gpuAvg, intervalAvg: s.intervalAvg, perFrame: s.perFrame };
 })(w.__mcWebGL2);
 out.gl2warn = ((w.__probe && w.__probe.lines) || []).filter(function (l) {
   return l.indexOf('[WebGL2]') >= 0 || l.indexOf('GLSL') >= 0 || l.indexOf('Graphics:') >= 0;
@@ -57,10 +57,11 @@ try {
   const f = document.getElementById('mc-brain');
   const w = (f && f.contentWindow) || window;
   const g = w.__mcWebGPU;
-  if (!g || !g.captureImage || !(g.frame > 0)) { done(''); return; }
-  const t = setTimeout(() => done(''), 8000);
-  g.captureImage('image/jpeg', 0.85).then((u) => { clearTimeout(t); done(u || ''); }, () => { clearTimeout(t); done(''); });
-} catch (e) { done(''); }
+  if (!g || !g.captureImage || !(g.frame > 0)) { done('skip: ' + (g ? 'frame ' + g.frame : 'no renderer')); return; }
+  const t = setTimeout(() => done('timeout'), 8000);
+  g.captureImage('image/jpeg', 0.85).then((u) => { clearTimeout(t); done(u || 'empty'); },
+    (e) => { clearTimeout(t); done('rejected: ' + (e && e.message || e)); });
+} catch (e) { done('error: ' + (e && e.message || e)); }
 """
 
 def canvas_shot(driver, name, outdir):
@@ -72,6 +73,7 @@ def canvas_shot(driver, name, outdir):
         print("CANVAS shot failed:", type(exc).__name__, str(exc)[:200], flush=True)
         return
     if not (isinstance(url, str) and url.startswith("data:image/jpeg;base64,")):
+        print("CANVAS shot {}: {}".format(name, str(url)[:200]), flush=True)
         return
     data = base64.b64decode(url.split(",", 1)[1])
     with open(os.path.join(outdir, name + "-canvas.jpg"), "wb") as f:
@@ -157,8 +159,9 @@ def main():
                 fps = (cur.get("frame", 0) - prev.get("frame", 0)) / max(0.001, now - prev_t)
                 samples.append(fps)
                 g = cur.get("gl2") or {}
-                print("SOAK {:5.1f}s fps={:.1f} gpuMs={} intervalMs={} draws={} programErrors={}".format(
-                    a.soak - (t_end - now), fps, g.get("gpuAvg"), g.get("intervalAvg"), g.get("draws"), g.get("programErrors")), flush=True)
+                print("SOAK {:5.1f}s fps={:.1f} gpuMs={} intervalMs={} draws={} programErrors={} perFrame={}".format(
+                    a.soak - (t_end - now), fps, g.get("gpuAvg"), g.get("intervalAvg"), g.get("draws"), g.get("programErrors"),
+                    json.dumps(g.get("perFrame"))), flush=True)
                 prev, prev_t = cur, now
             if samples:
                 print("SOAK complete: {} samples, mean {:.1f} fps".format(len(samples), sum(samples) / len(samples)), flush=True)
