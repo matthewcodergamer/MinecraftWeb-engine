@@ -739,6 +739,26 @@ async function loadWasmBrain() {
   if (!window.TeaVM || !TeaVM.wasmGC || typeof TeaVM.wasmGC.load !== 'function') {
     throw new Error('TeaVM Wasm GC runtime did not expose TeaVM.wasmGC.load');
   }
+  // Keep the compiled module: the server worker (?server=worker) instantiates the same one.
+  for (const name of ['compile', 'compileStreaming']) {
+    const original = WebAssembly[name];
+    if (typeof original !== 'function' || original.__mcKeeps) continue;
+    const keep = function () {
+      return original.apply(this, arguments).then((module) => {
+        // TeaVM also compiles a one-function probe module; keep the one with the most exports.
+        try {
+          const n = WebAssembly.Module.exports(module).length;
+          if (!window.__mcWasmModule || n > (window.__mcWasmModuleExports || 0)) {
+            window.__mcWasmModule = module;
+            window.__mcWasmModuleExports = n;
+          }
+        } catch (e) { /* not a module */ }
+        return module;
+      });
+    };
+    keep.__mcKeeps = true;
+    WebAssembly[name] = keep;
+  }
   const options = {
     installImports(imports) {
       imports.mcHeap = {

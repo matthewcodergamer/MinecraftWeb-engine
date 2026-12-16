@@ -76,7 +76,8 @@
   function ensureWorker() {
     if (worker) return;
     const teavm = globalThis.__mcTeaVM;
-    if (!teavm || !teavm.module) throw new Error('server worker: the WebAssembly module is not loaded');
+    const module = (teavm && teavm.module) || globalThis.__mcWasmModule;
+    if (!module) throw new Error('server worker: the WebAssembly module is not loaded');
     const base = new URL('native/', location.href);
     worker = new Worker(new URL('server-worker.js' + location.search, base).href);
     worker.onmessage = (e) => {
@@ -122,7 +123,7 @@
     });
     worker.postMessage({
       t: 'init',
-      module: teavm.module,
+      module,
       runtime,
       scripts,
       resources,
