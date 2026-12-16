@@ -2,6 +2,7 @@ package mcport.server;
 
 import com.mojang.authlib.GameProfile;
 import java.net.Proxy;
+import java.nio.file.Path;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import net.minecraft.SharedConstants;
@@ -175,6 +176,16 @@ public final class WorkerServer extends MinecraftServer {
     @Override
     public boolean isPublished() {
         return false;
+    }
+
+    @Override
+    public int getMaxPlayers() {
+        return 8;
+    }
+
+    @Override
+    public Path getServerDirectory() {
+        return Path.of("/minecraft");
     }
 
     @Override
