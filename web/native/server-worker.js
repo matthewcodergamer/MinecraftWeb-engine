@@ -85,5 +85,13 @@ async function init(m) {
   WebAssembly.compile = compile;
   self.__mcTeaVM = teavm;
   self.postMessage({ t: 'stage', id: 0, s: 'worker-module-instantiated' });
+  // The worker's own JavaScript heap (Chrome exposes performance.memory in workers too).
+  if (performance.memory) {
+    setInterval(() => {
+      const m = performance.memory;
+      post('worker heap ' + Math.round(m.usedJSHeapSize / 1048576) + ' MB used, '
+        + Math.round(m.totalJSHeapSize / 1048576) + ' MB total');
+    }, 30000);
+  }
   teavm.exports.main(['server-worker']);
 }
