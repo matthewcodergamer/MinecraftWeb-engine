@@ -70,10 +70,13 @@ final class ServerPipe {
             Pipe.send("close", id);
             return;
         }
+        // A named local address, so the server's end of this connection is not taken for an
+        // in-process memory connection (WorkerLink.isMemoryConnection).
         Channel channel = new Bootstrap()
                 .group(EventLoopGroupHolder.local().eventLoopGroup())
                 .channel(LocalChannel.class)
                 .handler(new PipeHandler(id))
+                .localAddress(new LocalAddress(WorkerLink.PIPE_PREFIX + "-" + id))
                 .connect(address)
                 .syncUninterruptibly()
                 .channel();

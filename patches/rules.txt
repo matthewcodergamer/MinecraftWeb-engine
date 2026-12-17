@@ -513,3 +513,7 @@ REDIRECT net.minecraft.client.gui.layouts.GridLayout$RowHelper addChild(Lnet/min
 # it shows the saving screen and waits for the server to stop); that teardown window is the only
 # place where the answer can differ.
 BODY net.minecraft.client.Minecraft isLocalServer()Z -> mcport.server.WorkerLink isLocalServer
+# The worker pipes are local Netty channels that carry a serialized connection; isMemoryConnection()
+# must say no for them (the client then loads registries and tags from the packets). For every other
+# connection the answer is unchanged; see mcport.server.WorkerLink.isMemoryConnection.
+BODY net.minecraft.network.Connection isMemoryConnection()Z -> mcport.server.WorkerLink isMemoryConnection

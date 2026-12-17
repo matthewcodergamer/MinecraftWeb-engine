@@ -52,6 +52,26 @@ public final class WorkerLink {
     @JSBody(script = "return !!(globalThis.__mcServerLink && globalThis.__mcServerLink.enabled);")
     public static native boolean enabled();
 
+    /** Local Netty addresses of the worker pipes start with this (see {@link #isMemoryConnection}). */
+    static final String PIPE_PREFIX = "mc-worker-pipe";
+
+    /**
+     * Body of {@code Connection.isMemoryConnection()} (patches/rules.txt). Vanilla answers
+     * {@code channel instanceof LocalChannel || channel instanceof LocalServerChannel}; the channel
+     * field is set together with the remote address (channelActive), so for every other connection
+     * "the remote address is a LocalAddress" is the same answer. The worker pipes are local Netty
+     * channels too, but they carry a real serialized connection between two Java instances: the
+     * client must load registries and tags from the packets, as from a remote server, instead of
+     * expecting to share an integrated server's static registries.
+     */
+    public static boolean isMemoryConnection(Connection connection) {
+        java.net.SocketAddress address = connection.getRemoteAddress();
+        if (!(address instanceof LocalAddress)) {
+            return false;
+        }
+        return !((LocalAddress) address).id().startsWith(PIPE_PREFIX);
+    }
+
     /** Body of {@code Minecraft.isLocalServer()} (patches/rules.txt): true for a worker world too. */
     public static boolean isLocalServer(Minecraft minecraft) {
         return minecraft.getSingleplayerServer() != null || (connection != null && connection.isConnected());
@@ -164,7 +184,7 @@ public final class WorkerLink {
                     }
                 })
                 .group(EventLoopGroupHolder.local().eventLoopGroup())
-                .localAddress(LocalAddress.ANY)
+                .localAddress(new LocalAddress(PIPE_PREFIX + "-page"))
                 .bind()
                 .syncUninterruptibly();
         pipeAddress = (LocalAddress) bound.channel().localAddress();
