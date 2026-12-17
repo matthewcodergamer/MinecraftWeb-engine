@@ -129,6 +129,11 @@
         W.lost = { message: 'WebGL context lost at frame ' + W.frame };
         console.error('WebGL2 context lost at frame ' + W.frame + ' (' + W.stats.programs + ' programs compiled); last operations, newest first: '
           + TRACE.slice().reverse().join(' | '));
+        // Nothing more can be drawn: say so instead of leaving a frozen picture.
+        if (typeof globalThis.__mcFail === 'function') {
+          globalThis.__mcFail('The browser stopped the game\'s graphics (WebGL context lost). '
+            + 'Reload the page; on iPhone/iPad, updating to iOS 26 lets the game use WebGPU instead.');
+        }
       });
       W.ready = true;
       if (/[?&]gltime=1/.test((globalThis.location && location.search) || '')) timeEntryPoints();
