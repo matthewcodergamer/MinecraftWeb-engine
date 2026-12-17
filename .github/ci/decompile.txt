@@ -1,3 +1,5 @@
-net.minecraft.resources.RegistryDataLoader#printFullDetailsToLog
-net.minecraft.resources.RegistryDataLoader#logErrors
-net.minecraft.client.multiplayer.RegistryDataCollector
+net.minecraft.client.multiplayer.ClientSuggestionProvider
+net.minecraft.server.permissions.PermissionCheck
+net.minecraft.client.multiplayer.ClientPacketListener#sendUnattendedCommand
+net.minecraft.client.multiplayer.ClientPacketListener#handleEntityEvent
+net.minecraft.client.player.LocalPlayer#permissions
