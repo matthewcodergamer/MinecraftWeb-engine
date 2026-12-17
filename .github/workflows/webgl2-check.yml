@@ -220,7 +220,7 @@ jobs:
           for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8768/index.html && break; sleep 1; done
           xcrun simctl launch "$UDID" com.apple.mobilesafari > /dev/null 2>&1 || true
           sleep 20
-          for v in "v=plain" "v=mem600&mem=600" "v=mem1200&mem=1200" "v=d24&depth=24" "v=noclip&clip=0"; do
+          for v in "v=big&ubo=big" "v=max&ubo=max" "v=base&ubo=base" "v=big16&ubo=big16" "v=nodraw&ubo=big&nodraw=1" "v=mem600b&mem=600"; do
             : > build/gl/server.log
             for try in 1 2 3; do
               xcrun simctl openurl "$UDID" "http://127.0.0.1:8768/index.html?$v" && break
