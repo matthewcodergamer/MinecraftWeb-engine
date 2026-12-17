@@ -1,5 +1,3 @@
-net.minecraft.client.multiplayer.ClientSuggestionProvider
-net.minecraft.server.permissions.PermissionCheck
-net.minecraft.client.multiplayer.ClientPacketListener#sendUnattendedCommand
-net.minecraft.client.multiplayer.ClientPacketListener#handleEntityEvent
-net.minecraft.client.player.LocalPlayer#permissions
+net.minecraft.client.multiplayer.ClientPacketListener#ClientPacketListener
+net.minecraft.server.permissions.PermissionSet
+net.minecraft.server.permissions.LevelBasedPermissionSet
