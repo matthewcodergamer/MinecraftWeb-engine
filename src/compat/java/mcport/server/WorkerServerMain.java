@@ -193,7 +193,13 @@ public final class WorkerServerMain {
         ServerPipe.reset();
         announceReady = false;
         try {
-            current.halt(true);
+            // halt(true) would Thread.join the server thread, and a join (Object.wait) can strand a
+            // TeaVM fiber; poll until the server thread has saved and stopped instead.
+            current.halt(false);
+            long deadline = System.currentTimeMillis() + 120_000L;
+            while (!current.isStopped() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20L);
+            }
         } catch (Throwable t) {
             Pipe.sendText("error", 0, "halt: " + describe(t));
         }

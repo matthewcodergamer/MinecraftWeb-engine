@@ -114,6 +114,15 @@ public final class WorkerLink {
         }
     }
 
+    private static final long WORKER_SILENCE_MS = 120_000L;
+
+    /** Milliseconds since the worker last sent anything (0 before it was started). */
+    @JSBody(script = "var l = globalThis.__mcServerLink; return l && l.lastMessageAt ? performance.now() - l.lastMessageAt : 0;")
+    private static native double silentMs();
+
+    @JSBody(script = "var l = globalThis.__mcServerLink; if (l && l.terminate) l.terminate();")
+    private static native void stopWorker();
+
     @JSBody(params = {"view", "sim"}, script = "var p = globalThis.__mcPipe; if (p) p.send({t: 'dist', id: 0, view: view, sim: sim});")
     private static native void sendDistances(int view, int simulation);
 
@@ -244,6 +253,16 @@ public final class WorkerLink {
                     return;
                 }
                 if (!serverReady) {
+                    // The worker reports every stage of loading; minutes of silence mean it died
+                    // (a crashed or killed worker posts nothing). Run the world on the page instead.
+                    if (silentMs() > WORKER_SILENCE_MS) {
+                        this.failed = true;
+                        BrowserRuntime.report("error", "worker-world: no message from the server worker for "
+                                + (WORKER_SILENCE_MS / 1000) + " s");
+                        stopWorker();
+                        this.client.gui.setScreen(new TitleScreen());
+                        mcport.bridge.ChunkBridge.onWorkerFailed();
+                    }
                     return;
                 }
                 try {
