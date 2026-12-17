@@ -218,9 +218,14 @@ jobs:
           cp scripts/ios_gltest.html build/gl/index.html
           python3 -m http.server 8768 --directory build/gl > build/gl/server.log 2>&1 &
           for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8768/index.html && break; sleep 1; done
+          xcrun simctl launch "$UDID" com.apple.mobilesafari > /dev/null 2>&1 || true
+          sleep 20
           for v in "v=plain" "v=mem600&mem=600" "v=mem1200&mem=1200" "v=d24&depth=24" "v=noclip&clip=0"; do
             : > build/gl/server.log
-            xcrun simctl openurl "$UDID" "http://127.0.0.1:8768/index.html?$v"
+            for try in 1 2 3; do
+              xcrun simctl openurl "$UDID" "http://127.0.0.1:8768/index.html?$v" && break
+              echo "openurl failed (try $try)"; sleep 15
+            done
             sleep 45
             xcrun simctl io "$UDID" screenshot "build/gl/${v%%&*}.png" > /dev/null 2>&1 || true
             python3 - "$v" <<'PY'
