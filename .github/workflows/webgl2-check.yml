@@ -25,8 +25,8 @@ permissions:
   actions: read
 
 env:
-  BUILD_RUN: ${{ github.event.inputs.run_id || '49068199880' }}
-  WORLD_QUERY: "wasm=1&tutorial=0&gpu=webgl2&gltime=1&seed=8675309&name=CI8675309&type=normal&mode=survival"
+  BUILD_RUN: ${{ github.event.inputs.run_id || '49942588499' }}
+  WORLD_QUERY: "wasm=1&tutorial=0&gpu=webgl2&gltime=1&server=worker&seed=8675309&name=CI8675309&type=normal&mode=survival"
 
 jobs:
   safari:
