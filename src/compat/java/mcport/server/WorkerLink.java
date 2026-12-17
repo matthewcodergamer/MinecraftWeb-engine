@@ -222,6 +222,29 @@ public final class WorkerLink {
     }
 
     /**
+     * Static fields of server-side interfaces the client reads. With an integrated server on the page,
+     * the server's own startup initialized them before the client ever looked; without one, the first
+     * read came from ClientPacketListener's constructor and found PermissionSet.NO_PERMISSIONS null
+     * (a WebAssembly null trap the first time a command was checked). Reading them here, from code
+     * that runs first, makes TeaVM run their initializers.
+     */
+    private static void initServerSideStatics() {
+        Object[] values = {
+                net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS,
+                net.minecraft.server.permissions.PermissionSet.ALL_PERMISSIONS,
+                net.minecraft.server.permissions.LevelBasedPermissionSet.ALL,
+                net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER,
+        };
+        int missing = 0;
+        for (Object value : values) {
+            if (value == null) {
+                missing++;
+            }
+        }
+        BrowserRuntime.report("worker-statics", missing == 0 ? "ok" : missing + " still null");
+    }
+
+    /**
      * "Loading world" screen while the worker prepares the world; it then connects and, like
      * ConnectScreen, ticks the connection through login and configuration until the client's own
      * level loading screen replaces it.
@@ -267,6 +290,7 @@ public final class WorkerLink {
                 }
                 try {
                     BrowserRuntime.report("stage", "worker-connect-enter");
+                    initServerSideStatics();
                     this.pending = connect();
                     connection = this.pending;
                     this.pending.initiateServerboundPlayConnection("worker", 0,
