@@ -517,3 +517,9 @@ BODY net.minecraft.client.Minecraft isLocalServer()Z -> mcport.server.WorkerLink
 # must say no for them (the client then loads registries and tags from the packets). For every other
 # connection the answer is unchanged; see mcport.server.WorkerLink.isMemoryConnection.
 BODY net.minecraft.network.Connection isMemoryConnection()Z -> mcport.server.WorkerLink isMemoryConnection
+
+# --- Animated atlas sprites: refresh the small mip levels less often ------------------------
+# TextureAtlas.uploadAnimationFrames redraws each changed animated sprite into all five mip levels
+# (one draw each). Level 0 keeps updating on every frame change; levels 1/2/3+ on every 2nd/4th/8th
+# change of that sprite (mcport.rt.patch.AnimationPatches). ?animmips=1 restores vanilla.
+REDIRECT net.minecraft.client.renderer.texture.SpriteContents$AnimationState drawToAtlas(Lcom/mojang/renderpearl/api/commands/RenderPass;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;)V -> mcport.rt.patch.AnimationPatches drawToAtlas

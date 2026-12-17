@@ -472,6 +472,15 @@ public final class ChunkBridge {
                 minecraft.options.entityShadows().set(Boolean.FALSE);
             } catch (Throwable ignored) {
             }
+            // Entity models are built on the CPU every frame (ModelPart.render was 12% of the
+            // page's main thread). Weak laptops and phones draw mobs out to 75% of the vanilla
+            // distance; at their render distance of 4 that still covers ~48 blocks.
+            if (weak || mobile) {
+                try {
+                    minecraft.options.entityDistanceScaling().set(0.75);
+                } catch (Throwable ignored) {
+                }
+            }
             // Clouds are part of the sky, not an optional effect. Older builds
             // forced them OFF because the texel-buffer lowering read the cloud
             // cells as unsigned bytes; that is fixed now, so restore the
