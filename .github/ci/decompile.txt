@@ -1,2 +1,3 @@
-net.minecraft.client.renderer.texture.TextureAtlas
-net.minecraft.client.renderer.texture.SpriteContents
+net.minecraft.client.multiplayer.ClientLevel#animateTick
+net.minecraft.client.multiplayer.ClientLevel#doAnimateTick
+net.minecraft.client.Options#mipmapLevels
