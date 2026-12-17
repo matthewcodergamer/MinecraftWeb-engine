@@ -1,8 +1,8 @@
 // Page side of the server worker (?server=worker).
 //
 // The integrated server normally runs as green threads on the page's one JavaScript thread, next
-// to the client: a third to half of every frame went to ticking the world. With ?server=worker the
-// world runs in a Web Worker instead, in a second instance of the same WebAssembly module
+// to the client: a third to half of every frame went to ticking the world. With the server worker
+// (default on desktops; ?server=page / ?server=worker choose) the world runs in a Web Worker instead, in a second instance of the same WebAssembly module
 // (mcport.server.WorkerServerMain), and the client joins it over a connection
 // (mcport.server.WorkerLink). This script starts that worker and carries the messages:
 //   * __mcPipe: the page's message queue, read by WorkerLink's pipe thread; send() posts to the worker.
@@ -13,7 +13,11 @@
 (function () {
   let params;
   try { params = new URLSearchParams(location.search); } catch (e) { params = new URLSearchParams(''); }
-  const enabled = params.get('server') === 'worker';
+  // On by default on desktops (?server=page turns it off, ?server=worker forces it). Phones keep
+  // the world on the page until the second WebAssembly instance is measured on them.
+  const mode = params.get('server');
+  const touch = (navigator.maxTouchPoints || 0) > 1 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  const enabled = mode === 'worker' || (mode !== 'page' && !touch && typeof Worker === 'function');
   const pipe = globalThis.__mcPipe = {
     items: [],
     waiters: [],
@@ -35,6 +39,14 @@
     stats: '',
     stage: '',
     ready: false,
+    lastMessageAt: 0,
+    /** Stops the worker for good (the page then runs worlds itself). */
+    terminate() {
+      if (worker) { try { worker.terminate(); } catch (e) { /* already gone */ } }
+      worker = null;
+      L.enabled = false;
+      L.ready = false;
+    },
     start(folder, user, uuid, view, sim) {
       ensureWorker();
       const world = Object.assign({}, globalThis.__mcWorldRequested || {}, { folder });
@@ -80,8 +92,10 @@
     if (!module) throw new Error('server worker: the WebAssembly module is not loaded');
     const base = new URL('native/', location.href);
     worker = new Worker(new URL('server-worker.js' + location.search, base).href);
+    L.lastMessageAt = performance.now();
     worker.onmessage = (e) => {
       const m = e.data || {};
+      L.lastMessageAt = performance.now();
       switch (m.t) {
         case 'log': log(m.s); break;
         case 'stage':

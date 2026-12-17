@@ -114,6 +114,15 @@ public final class WorkerLink {
         }
     }
 
+    private static final long WORKER_SILENCE_MS = 120_000L;
+
+    /** Milliseconds since the worker last sent anything (0 before it was started). */
+    @JSBody(script = "var l = globalThis.__mcServerLink; return l && l.lastMessageAt ? performance.now() - l.lastMessageAt : 0;")
+    private static native double silentMs();
+
+    @JSBody(script = "var l = globalThis.__mcServerLink; if (l && l.terminate) l.terminate();")
+    private static native void stopWorker();
+
     @JSBody(params = {"view", "sim"}, script = "var p = globalThis.__mcPipe; if (p) p.send({t: 'dist', id: 0, view: view, sim: sim});")
     private static native void sendDistances(int view, int simulation);
 
@@ -213,6 +222,29 @@ public final class WorkerLink {
     }
 
     /**
+     * Static fields of server-side interfaces the client reads. With an integrated server on the page,
+     * the server's own startup initialized them before the client ever looked; without one, the first
+     * read came from ClientPacketListener's constructor and found PermissionSet.NO_PERMISSIONS null
+     * (a WebAssembly null trap the first time a command was checked). Reading them here, from code
+     * that runs first, makes TeaVM run their initializers.
+     */
+    private static void initServerSideStatics() {
+        Object[] values = {
+                net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS,
+                net.minecraft.server.permissions.PermissionSet.ALL_PERMISSIONS,
+                net.minecraft.server.permissions.LevelBasedPermissionSet.ALL,
+                net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER,
+        };
+        int missing = 0;
+        for (Object value : values) {
+            if (value == null) {
+                missing++;
+            }
+        }
+        BrowserRuntime.report("worker-statics", missing == 0 ? "ok" : missing + " still null");
+    }
+
+    /**
      * "Loading world" screen while the worker prepares the world; it then connects and, like
      * ConnectScreen, ticks the connection through login and configuration until the client's own
      * level loading screen replaces it.
@@ -244,10 +276,21 @@ public final class WorkerLink {
                     return;
                 }
                 if (!serverReady) {
+                    // The worker reports every stage of loading; minutes of silence mean it died
+                    // (a crashed or killed worker posts nothing). Run the world on the page instead.
+                    if (silentMs() > WORKER_SILENCE_MS) {
+                        this.failed = true;
+                        BrowserRuntime.report("error", "worker-world: no message from the server worker for "
+                                + (WORKER_SILENCE_MS / 1000) + " s");
+                        stopWorker();
+                        this.client.gui.setScreen(new TitleScreen());
+                        mcport.bridge.ChunkBridge.onWorkerFailed();
+                    }
                     return;
                 }
                 try {
                     BrowserRuntime.report("stage", "worker-connect-enter");
+                    initServerSideStatics();
                     this.pending = connect();
                     connection = this.pending;
                     this.pending.initiateServerboundPlayConnection("worker", 0,
