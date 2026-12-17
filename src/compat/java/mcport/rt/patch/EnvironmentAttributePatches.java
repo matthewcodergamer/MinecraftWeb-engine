@@ -54,6 +54,9 @@ public final class EnvironmentAttributePatches {
             EnvironmentAttribute<Value> attribute, BlockPos pos) {
         // Identity comparison through Object avoids a generic-cast error between
         // EnvironmentAttribute<Value> and the List<AmbientParticle> field type.
+        if ((Object) attribute == (Object) EnvironmentAttributes.NATURAL_MOB_SPAWNS) {
+            return mobSpawns(reader, attribute, pos);
+        }
         if ((Object) attribute != (Object) EnvironmentAttributes.AMBIENT_PARTICLES) {
             return reader.getValue(attribute, Vec3.atCenterOf(pos), null);
         }
@@ -86,6 +89,56 @@ public final class EnvironmentAttributePatches {
         Value value = reader.getValue(attribute, Vec3.atCenterOf(pos), null);
         if (value != null) {
             if (cache.size() >= MAX_ENTRIES) {
+                cache.clear();
+            }
+            cache.put(key, value);
+        }
+        return value;
+    }
+
+    /** Exact-block NATURAL_MOB_SPAWNS results per reader (one per dimension), refreshed every second. */
+    private static final IdentityHashMap<EnvironmentAttributeReader, Long2ObjectOpenHashMap<Object>> SPAWN_CACHES =
+            new IdentityHashMap<>();
+    private static final int MAX_SPAWN_ENTRIES = 16384;
+    private static long spawnBucket = Long.MIN_VALUE;
+    private static int spawnCalls;
+
+    /**
+     * {@code NaturalSpawner.createState} asks for {@code NATURAL_MOB_SPAWNS} at every mob's block on
+     * every server tick. The attribute is full-resolution, so each call runs
+     * {@code BiomeManager.getBiome} (the zoomed lookup: eight hashed neighbour cells) and folds the
+     * biome's spawn-settings layers: 5-8% of all main-thread time on the throttled 2018-MacBook
+     * profile. The result is a function of the block position (the biome there) only, and mobs mostly
+     * stand still or move a block at a time, so the value for that exact block is reused for up to
+     * one second. Keyed by the exact block, never by a coarser cell, so the zoomed biome is the same
+     * one vanilla resolves.
+     */
+    @SuppressWarnings("unchecked")
+    private static <Value> Value mobSpawns(EnvironmentAttributeReader reader, EnvironmentAttribute<Value> attribute,
+            BlockPos pos) {
+        if ((++spawnCalls & 255) == 0 || spawnBucket == Long.MIN_VALUE) {
+            long bucket = System.currentTimeMillis() >> BUCKET_SHIFT;
+            if (bucket != spawnBucket) {
+                spawnBucket = bucket;
+                SPAWN_CACHES.clear();
+            }
+        }
+        Long2ObjectOpenHashMap<Object> cache = SPAWN_CACHES.get(reader);
+        if (cache == null) {
+            if (SPAWN_CACHES.size() >= 8) {
+                SPAWN_CACHES.clear();
+            }
+            cache = new Long2ObjectOpenHashMap<>(1024);
+            SPAWN_CACHES.put(reader, cache);
+        }
+        long key = pos.asLong();
+        Object cached = cache.get(key);
+        if (cached != null) {
+            return (Value) cached;
+        }
+        Value value = reader.getValue(attribute, Vec3.atCenterOf(pos), null);
+        if (value != null) {
+            if (cache.size() >= MAX_SPAWN_ENTRIES) {
                 cache.clear();
             }
             cache.put(key, value);

@@ -20,9 +20,24 @@ def url(g, a, v, ext):
     return f"{REPO}/{g.replace('.', '/')}/{a}/{v}/{a}-{v}.{ext}"
 
 
-def fetch(u):
-    with urllib.request.urlopen(u) as r:
-        return r.read()
+def fetch(u, attempts=6, retry_404=False):
+    # Maven Central sometimes answers a burst of CI requests with 429 or a transient 404/5xx;
+    # a build should not fail on that. Retry with backoff, then report the last error. A 404
+    # is only retried where the file must exist (POMs); a pom-only artifact has no jar.
+    import time
+    import urllib.error
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(u, timeout=60) as r:
+                return r.read()
+        except Exception as e:  # urllib.error.HTTPError, URLError, timeouts
+            if isinstance(e, urllib.error.HTTPError) and e.code == 404 and not retry_404:
+                raise
+            if attempt == attempts - 1:
+                raise
+            delay = 5 * (attempt + 1)
+            print(f"fetch {u}: {e}; retrying in {delay}s", file=sys.stderr, flush=True)
+            time.sleep(delay)
 
 
 def text(el, tag):
@@ -34,7 +49,7 @@ def pom_info(g, a, v, cache={}):
     key = (g, a, v)
     if key in cache:
         return cache[key]
-    root = ET.fromstring(fetch(url(g, a, v, "pom")))
+    root = ET.fromstring(fetch(url(g, a, v, "pom"), retry_404=True))
     props = {"project.version": v, "project.groupId": g}
     parent = root.find(NS + "parent")
     pdeps = {}

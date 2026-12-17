@@ -1,0 +1,178 @@
+name: WebGL2 backend check
+
+# Boots the game on the WebGL2 backend (web/gpu/webgl2.js) and creates a fixed-seed world:
+#  * real Safari on macOS 26 and macOS 15 (no WebGPU adapter on the runners' virtual GPU, and none at
+#    all in Safari on macOS 15, so this is the path those Macs take),
+#  * Safari in the iOS Simulator,
+#  * Chrome on the M1 runner with ?gpu=webgl2 (real Metal GPU; frame times comparable with perf-mac).
+# Each job logs pipeline/link errors, frames per second after the world loads, and screenshots.
+on:
+  push:
+    branches: ["perf/webgl2**"]
+    paths:
+      - "web/**"
+      - "scripts/safari_probe.py"
+      - "scripts/stage_probe.sh"
+      - ".github/workflows/webgl2-check.yml"
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run id of a passing "Verify real Minecraft client in browser" run (the wasm build)
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BUILD_RUN: ${{ github.event.inputs.run_id || '49068199880' }}
+  WORLD_QUERY: "wasm=1&tutorial=0&gpu=webgl2&gltime=1&seed=8675309&name=CI8675309&type=normal&mode=survival"
+
+jobs:
+  safari:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    name: safari ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Stage the site with an error capture script
+        run: bash scripts/stage_probe.sh
+      - name: Safari
+        run: |
+          sw_vers
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" /Applications/Safari.app/Contents/Info.plist || true
+          sudo safaridriver --enable
+          python3 -m pip install --quiet --break-system-packages selenium pillow || python3 -m pip install --quiet selenium pillow
+      - name: Boot, create the world, measure
+        run: |
+          set -uo pipefail
+          python3 -m http.server 8767 --directory build/web > /dev/null 2>&1 &
+          for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
+          python3 scripts/safari_probe.py "http://127.0.0.1:8767/game.html?${WORLD_QUERY}" \
+            --minutes 20 --soak 180 --tag "gl2-${{ matrix.os }}" 2>&1 | tee build/safari.log
+
+  chrome-m1:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    name: chrome m1 webgl2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Stage the site
+        run: |
+          mkdir -p build/web
+          cp -R web/. build/web/
+          cp artifact/* build/web/
+      - name: Boot, create the world, measure
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
+          for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?${WORLD_QUERY}&diag=1&adaptive=0&tier=1" \
+            --gpu --emulate-focus --cpu-throttle 2 --window-size 1440,900 --timeout 1800 \
+            --soak-seconds 150 --walk-seconds 30 --soak-screenshot build/soak.png \
+            --cpu-profile build/profile.json --cpu-profile-seconds 15 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "wait=window.__mc && document.body.classList.contains('java-ui')" --actions-timeout 1500 \
+            --screenshot build/world.png \
+            --eval "JSON.stringify((document.getElementById('mc-brain').contentWindow.__mcWebGL2 || {}).errors || [])" \
+            --eval "JSON.stringify(document.getElementById('mc-brain').contentWindow.__mcWebGL2 ? document.getElementById('mc-brain').contentWindow.__mcWebGL2.snapshot() : null)" \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --assert-js "window.__mc && window.__mc.javaStage === 'world-level-and-player-ready'" \
+            2>&1 | grep -v "^HEAP" | tee build/cdp.log
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    name: safari ios-simulator
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the Java client build
+        uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Stage the site with error capture and a state beacon
+        run: bash scripts/stage_probe.sh --beacon
+      - name: Boot an iPhone simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          best=None
+          for rt,devs in d.items():
+              if 'iOS' not in rt: continue
+              v=tuple(int(x) for x in re.findall(r'(\d+)', rt.split('iOS')[-1])[:2])
+              for dv in devs:
+                  if dv['name'].startswith('iPhone') and (best is None or v>best[0]):
+                      best=(v,dv['udid'],dv['name'],rt)
+          print(best[1]); print(best, file=sys.stderr)")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Boot the game in Safari on the simulator
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -uo pipefail
+          mkdir -p build/ios
+          python3 -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
+          xcrun simctl openurl "$UDID" "http://127.0.0.1:8767/game.html?${WORLD_QUERY}"
+          for n in $(seq -w 1 30); do
+            sleep 30
+            xcrun simctl io "$UDID" screenshot "build/ios/shot-$n.png" > /dev/null 2>&1 || true
+            python3 - "$n" <<'PY'
+          import re, sys, urllib.parse, json, base64, os
+          lines = [l for l in open('build/ios/server.log', errors='replace') if '/__probe?d=' in l]
+          if lines:
+              d = urllib.parse.unquote(re.search(r'/__probe\?d=(\S+)', lines[-1]).group(1))
+              try:
+                  j = json.loads(d)
+                  b = j.get('brain') or {}
+                  print('IOSPROBE', json.dumps({'t': j.get('t'), 'stage': (j.get('host') or {}).get('stage'), 'java': b.get('javaStage'),
+                        'boot': (b.get('boot') or '')[:160], 'frame': j.get('frame'), 'gl2': j.get('gl2'), 'errors': (b.get('errors') or [])[-4:],
+                        'hostErrors': ((j.get('host') or {}).get('errors') or [])[-3:]})[:3000], flush=True)
+                  if int(sys.argv[1]) % 4 == 0: print('IOSWARN', json.dumps(j.get('gl2warn'))[:6000], flush=True)
+              except Exception as e: print('IOSPROBE raw', d[:2000], flush=True)
+          else:
+              print('IOSPROBE none yet', flush=True)
+          p = 'build/ios/shot-%s.png' % sys.argv[1]
+          if os.path.exists(p) and int(sys.argv[1]) % 3 == 0:
+              try:
+                  from PIL import Image
+              except ImportError:
+                  Image = None
+              data = open(p, 'rb').read()
+              if Image:
+                  im = Image.open(p).convert('RGB'); im.thumbnail((900, 900)); jp = p[:-4] + '.jpg'; im.save(jp, quality=75); data = open(jp, 'rb').read()
+              enc = base64.b64encode(data).decode()
+              print('MWIMG-BEGIN ios-%s.jpg %d' % (sys.argv[1], len(data)), flush=True)
+              for i in range(0, len(enc), 8000): print('MWIMG ' + enc[i:i + 8000], flush=True)
+              print('MWIMG-END ios-%s.jpg' % sys.argv[1], flush=True)
+          PY
+          done

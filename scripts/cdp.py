@@ -290,6 +290,50 @@ def summarize_cpu_profile(profile, top=35):
         print_profile_tree(nodes, by_id, parent, inclusive_us)
 
 
+def summarize_callers(profile, top=30, depth=7, chains=4):
+    """Bottom-up view: for the functions with the most self time, the call chains that reach them.
+
+    The inclusive tree shows phases; this shows who pays for a hot leaf (which entity
+    tick calls a biome lookup, which packet handler throws), so a fix can go where
+    the time is spent instead of where it is reported.
+    """
+    nodes = profile.get("nodes") or []
+    by_id = {int(n.get("id")): n for n in nodes}
+    parent = {}
+    for node in nodes:
+        for child in node.get("children") or []:
+            parent[int(child)] = int(node.get("id"))
+    samples = profile.get("samples") or []
+    if not samples:
+        return
+    self_by_name, chains_by_name = {}, {}
+    for node_id in samples:
+        node_id = int(node_id)
+        node = by_id.get(node_id)
+        if not node:
+            continue
+        name = _profile_label(node)
+        self_by_name[name] = self_by_name.get(name, 0) + 1
+        chain, cur, seen = [], parent.get(node_id, 0), set()
+        while cur in by_id and cur not in seen and len(chain) < depth:
+            seen.add(cur)
+            label = _profile_label(by_id[cur])
+            label = label.split(" (")[0]
+            # TeaVM fiber wrappers (X::run@caller_2) only repeat the frame below them
+            if "@caller" not in label and (not chain or chain[-1] != label):
+                chain.append(label)
+            cur = parent.get(cur, 0)
+        key = " < ".join(chain)
+        bucket = chains_by_name.setdefault(name, {})
+        bucket[key] = bucket.get(key, 0) + 1
+    total = len(samples)
+    print("PROFILE-CALLERS (self samples of each hot function, by calling chain):", flush=True)
+    for name, hits in sorted(self_by_name.items(), key=lambda item: item[1], reverse=True)[:top]:
+        print("PROFILE-CALLERS {:5.1f}% {}".format(100.0 * hits / total, name.split(" (")[0]), flush=True)
+        for key, n in sorted(chains_by_name[name].items(), key=lambda item: item[1], reverse=True)[:chains]:
+            print("PROFILE-CALLERS        {:5.1f}%   < {}".format(100.0 * n / total, key[:400]), flush=True)
+
+
 def summarize_inclusive_by_name(profile, top=60):
     """Inclusive time per function name, each name counted once per sample.
 
@@ -890,12 +934,22 @@ def main():
             except Exception:
                 java_ui = False
             frame_png = b""
+            # The exact presented frame first: a WebGL2 canvas reads back black outside the task
+            # that drew it, and a WebGPU canvas can mix two frames.
             try:
-                url = js_value(iframe_canvas_js, timeout_sec=min(30, timeout_sec))
+                url = js_await(frame_capture_js.replace("'image/jpeg', 0.92", "'image/png'"),
+                               timeout_sec=min(30, timeout_sec))
                 if isinstance(url, str) and url.startswith("data:image/png;base64,"):
                     frame_png = base64.b64decode(url.split(",", 1)[1])
             except Exception:
                 pass
+            if not frame_png:
+                try:
+                    url = js_value(iframe_canvas_js, timeout_sec=min(30, timeout_sec))
+                    if isinstance(url, str) and url.startswith("data:image/png;base64,"):
+                        frame_png = base64.b64decode(url.split(",", 1)[1])
+                except Exception:
+                    pass
             if not java_ui:
                 try:
                     url = js_value(top_canvas_js, timeout_sec=min(30, timeout_sec))
@@ -1411,6 +1465,8 @@ def main():
                     json.dump(profile, handle)
                 print("PROFILE -> " + a.cpu_profile, flush=True)
                 summarize_cpu_profile(profile)
+                summarize_inclusive_by_name(profile, top=80)
+                summarize_callers(profile)
             except (TimeoutError, EOFError, OSError) as exc:
                 print("PROFILE stop failed: {}: {}".format(type(exc).__name__, exc), flush=True)
                 return

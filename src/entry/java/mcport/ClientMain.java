@@ -12,6 +12,14 @@ public final class ClientMain {
             "Engine_Designed_and_Built_by_Matthew_2026";
 
     public static void main(String[] args) {
+        if (args != null && args.length > 0 && "server-worker".equals(args[0])) {
+            // The same module started inside the server worker (?server=worker).
+            System.setProperty("io.netty.noUnsafe", "true");
+            System.setProperty("io.netty.allocator.type", "unpooled");
+            setOsProperties();
+            mcport.server.WorkerServerMain.run();
+            return;
+        }
         try {
             BrowserRuntime.report("build-id", BUILD_ID);
             System.out.println(OWNER_SIGNATURE);

@@ -298,10 +298,12 @@
 <script src="native/layout-shaders.js?v=20261129a"></script>
 <script src="native/heap.js?v=20261201b"></script>
 <script src="native/natives.js?v=20261129a"></script>
+<script src="native/server-link.js?v=20261217a"></script>
 <script src="native/sdl.js?v=20261129a"></script>
 <script src="native/shaders.js?v=20261205a"></script>
 <script src="native/stb.js?v=20261129a"></script>
 <script src="gpu/webgpu.js?v=20261205b"></script>
+<script src="gpu/webgl2.js?v=20261217a"></script>
 <script src="bridge.js"></script>
 <script src="touch.js?v=20261204a"></script>
 <script src="native/audio.js?v=20261206a"></script>
@@ -323,7 +325,7 @@ const WASM_BASE = 'https://huggingface.co/matthewcodergamer/minecraft-web-client
 // Bumped on every deployed client build. The Space CDN caches the module and
 // its runtime for a long time, so an unversioned URL can keep serving an old
 // wasm build after a deployment.
-const MC_BUILD = '20261201c';
+const MC_BUILD = '20261217a';
 // Cache Storage bucket for the two large client artifacts. bridge.js adds the
 // `mc-client-` prefix; bumping MC_BUILD changes the bucket, so a new client
 // never runs against stale bytes.
@@ -421,6 +423,7 @@ const fail = (t) => {
   window.__mc = Object.assign(window.__mc || {}, { stage: 'failed', error: t, failedShown: true });
   if (window.mcBridge) mcBridge.javaError(t);
 };
+window.__mcFail = fail;
 Error.stackTraceLimit = 100;
 // Fiber/monitor tracing is useful while debugging the runtime but emits
 // thousands of CDP console events and slows world creation. Keep it opt-in.
@@ -727,13 +730,35 @@ async function loadWasmBrain() {
   const mustUseLocalBuild = localHost || params.get('wasm') === '1';
   try {
     await loadClassicScript('minecraft-java-edition-v26.3.wasm-runtime.js?v=' + MC_BUILD);
+    window.__mcRuntimeUrl = 'minecraft-java-edition-v26.3.wasm-runtime.js?v=' + MC_BUILD;
   } catch (error) {
     if (mustUseLocalBuild) throw error;
     console.warn('local WASM runtime unavailable; loading the canonical runtime', error);
     await loadClassicScript(HF_BASE + 'minecraft-java-edition-v26.3.wasm-runtime.js?v=' + MC_BUILD);
+    window.__mcRuntimeUrl = HF_BASE + 'minecraft-java-edition-v26.3.wasm-runtime.js?v=' + MC_BUILD;
   }
   if (!window.TeaVM || !TeaVM.wasmGC || typeof TeaVM.wasmGC.load !== 'function') {
     throw new Error('TeaVM Wasm GC runtime did not expose TeaVM.wasmGC.load');
+  }
+  // Keep the compiled module: the server worker (?server=worker) instantiates the same one.
+  for (const name of ['compile', 'compileStreaming']) {
+    const original = WebAssembly[name];
+    if (typeof original !== 'function' || original.__mcKeeps) continue;
+    const keep = function () {
+      return original.apply(this, arguments).then((module) => {
+        // TeaVM also compiles a one-function probe module; keep the one with the most exports.
+        try {
+          const n = WebAssembly.Module.exports(module).length;
+          if (!window.__mcWasmModule || n > (window.__mcWasmModuleExports || 0)) {
+            window.__mcWasmModule = module;
+            window.__mcWasmModuleExports = n;
+          }
+        } catch (e) { /* not a module */ }
+        return module;
+      });
+    };
+    keep.__mcKeeps = true;
+    WebAssembly[name] = keep;
   }
   const options = {
     installImports(imports) {
@@ -991,10 +1016,16 @@ function installMemoryWatch() {
     await __mcShaders.init('');
     msg('Starting graphics…');
     const webgpu = await __mcWebGPU.init();
-    console.log(webgpu ? 'Graphics: WebGPU (' + __mcWebGPU.adapterName + ')' : 'Graphics: WebGPU unavailable, using WebGL2');
-    if (!webgpu) {
-      throw new Error('WebGPU could not start in this browser: ' + (__mcWebGPU.error || 'unknown reason') +
-        '. Minecraft 26.3 needs WebGPU: Safari 26+ (iOS 26+) or Chrome 113+, on a device with a real GPU.');
+    const webgpuError = __mcWebGPU.error || 'unknown reason';
+    // No WebGPU (Safari before macOS 26 / iOS 26, GPUs Safari keeps off WebGPU, ?gpu=webgl2):
+    // the WebGL2 backend implements the same interface, so the Java client is unchanged.
+    const webgl2 = !webgpu && !!(window.__mcWebGL2 && await __mcWebGL2.init());
+    console.log(webgpu ? 'Graphics: WebGPU (' + __mcWebGPU.adapterName + ')'
+      : webgl2 ? 'Graphics: WebGL2 (' + __mcWebGL2.adapterName + '); WebGPU unavailable: ' + webgpuError
+        : 'Graphics: no WebGPU or WebGL2');
+    if (!webgpu && !webgl2) {
+      throw new Error('Graphics could not start in this browser. WebGPU: ' + webgpuError + '. WebGL2: ' +
+        ((window.__mcWebGL2 && __mcWebGL2.error) || 'unavailable') + '.');
     }
     await resourcesPromise;
     bar(0.75);

@@ -188,6 +188,9 @@ public final class ChunkBridge {
         applyPerformanceDefaults(minecraft);
         adaptQuality(minecraft);
         maybeStartWorld(minecraft);
+        if (workerMode()) {
+            mcport.server.WorkerLink.tick(minecraft);
+        }
         // World readiness and the actual generator preset must be published in
         // every mode. These used to live below the Java-primary return, so the
         // normal browser path never reported that a level and player existed;
@@ -837,6 +840,13 @@ public final class ChunkBridge {
 
             BrowserRuntime.report("world-folder", folder);
             BrowserRuntime.report("stage", "world-folder-check-enter");
+            if (workerMode()) {
+                // ?server=worker: the world lives in the server worker, which creates or opens it.
+                freshWorld = true;
+                BrowserRuntime.report("stage", "worker-world-start-enter");
+                mcport.server.WorkerLink.startWorld(minecraft, folder, true);
+                return;
+            }
             boolean existingWorld = minecraft.getLevelSource().levelExists(folder);
             BrowserRuntime.report("stage", existingWorld ? "existing-world-open-enter" : "fresh-world-create-enter");
             if (existingWorld) {
@@ -1032,6 +1042,28 @@ public final class ChunkBridge {
             return WorldPresets.DEBUG;
         }
         return WorldPresets.NORMAL;
+    }
+
+    private static int workerModeState = -1;
+
+    /** ?server=worker: worlds run in the server worker (cached; the flag never changes after boot). */
+    private static boolean workerMode() {
+        if (workerModeState < 0) {
+            workerModeState = mcport.server.WorkerLink.enabled() ? 1 : 0;
+        }
+        return workerModeState == 1;
+    }
+
+    /**
+     * The server worker could not start the world: run it on the page as before, for the rest of
+     * this session. The next title-screen pump creates or opens the same world with the
+     * integrated server.
+     */
+    public static void onWorkerFailed() {
+        workerModeState = 0;
+        worldRequested = false;
+        titleSeenAt = 0L;
+        BrowserRuntime.report("stage", "worker-fallback-to-page");
     }
 
     private static GameType gameType(String mode) {
