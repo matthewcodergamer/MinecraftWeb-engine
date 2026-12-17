@@ -1,3 +1,2 @@
-net.minecraft.client.multiplayer.ClientPacketListener#ClientPacketListener
-net.minecraft.server.permissions.PermissionSet
-net.minecraft.server.permissions.LevelBasedPermissionSet
+net.minecraft.client.renderer.texture.TextureAtlas
+net.minecraft.client.renderer.texture.SpriteContents
