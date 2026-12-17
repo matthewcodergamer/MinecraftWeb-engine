@@ -276,6 +276,10 @@ def main() -> int:
         ("sounds-index.json", "sounds-index.json"),
         ("music-index.json", "music-index.json"),
         ("gpu/webgpu.js", "gpu/webgpu.js"),
+        # WebGL2 backend (Safari before macOS 26 / iOS 26) and the server worker.
+        ("gpu/webgl2.js", "gpu/webgl2.js"),
+        ("native/server-link.js", "native/server-link.js"),
+        ("native/server-worker.js", "native/server-worker.js"),
         ("gpu/atmosphere/cloud_water.png", "gpu/atmosphere/cloud_water.png"),
         ("gpu/atmosphere/the_noise.png", "gpu/atmosphere/the_noise.png"),
         ("native/sched.js", "native/sched.js"),
