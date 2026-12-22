@@ -74,7 +74,11 @@ jobs:
     if: ${{ !github.event.inputs.jobs || github.event.inputs.jobs == 'all' || contains(format(' {0} ', github.event.inputs.jobs), ' chrome-m1 ') }}
     runs-on: macos-latest
     timeout-minutes: 45
-    name: chrome m1 webgl2
+    strategy:
+      fail-fast: false
+      matrix:
+        ubo: [block, plain]
+    name: chrome m1 webgl2 ubo-${{ matrix.ubo }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -97,7 +101,7 @@ jobs:
           set -euo pipefail
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
           for i in $(seq 1 30); do curl -fsS -o /dev/null "http://127.0.0.1:8766/game.html" && break; sleep 1; done
-          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?${WORLD_QUERY}&diag=1&adaptive=0&tier=1" \
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?${WORLD_QUERY}&ubo=${{ matrix.ubo }}&diag=1&adaptive=0&tier=1" \
             --gpu --emulate-focus --cpu-throttle 2 --window-size 1440,900 --timeout 1800 \
             --soak-seconds 150 --walk-seconds 30 --soak-screenshot build/soak.png \
             --cpu-profile build/profile.json --cpu-profile-seconds 15 \
