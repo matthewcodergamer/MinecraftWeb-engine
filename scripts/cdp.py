@@ -1301,6 +1301,11 @@ def main():
                       ev("w.__mcSDL.canvas.width + 'x' + w.__mcSDL.canvas.height + ' css ' + w.innerWidth + 'x' + w.innerHeight"),
                       ev("JSON.stringify(w.__mcTouchState)")), flush=True)
                 shot("touch_world.png")
+                # the walk before this ended against something: turn around first (0.36 degrees a pixel)
+                touch("touchStart", (1, W * .25, H * .3))
+                for i in range(1, 26):
+                    touch("touchMove", (1, W * .25 + i * 20, H * .3)); pump_for(0.03)
+                touch("touchEnd"); pump_for(0.8)
                 before = pos()
                 sx, sy = center("#mt-stick")
                 size = json.loads(ev("JSON.stringify(d.querySelector('#mt-stick').getBoundingClientRect().width)"))
