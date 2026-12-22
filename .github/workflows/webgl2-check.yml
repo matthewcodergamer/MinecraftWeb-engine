@@ -19,6 +19,10 @@ on:
       run_id:
         description: Run id of a passing "Verify real Minecraft client in browser" run (the wasm build)
         required: false
+      ios_query:
+        description: Extra query string for the iOS Simulator jobs (e.g. rd=2)
+        required: false
+        default: ""
       jobs:
         description: Which jobs to run (all, or a list such as "ios-gltest ios")
         required: false
@@ -30,6 +34,7 @@ permissions:
 
 env:
   BUILD_RUN: ${{ github.event.inputs.run_id || '49068199880' }}
+  IOS_QUERY: ${{ github.event.inputs.ios_query }}
   WORLD_QUERY: "wasm=1&tutorial=0&gpu=webgl2&gltime=1&seed=8675309&name=CI8675309&type=normal&mode=survival"
 
 jobs:
@@ -167,15 +172,20 @@ jobs:
           xcrun simctl launch "$UDID" com.apple.mobilesafari > /dev/null 2>&1 || true
           sleep 20
           for try in 1 2 3 4; do
-            xcrun simctl openurl "$UDID" "http://127.0.0.1:8767/game.html?${WORLD_QUERY}&ubo=plain&server=${{ matrix.server }}" && break
+            xcrun simctl openurl "$UDID" "http://127.0.0.1:8767/game.html?${WORLD_QUERY}&ubo=plain&server=${{ matrix.server }}&${IOS_QUERY}" && break
             echo "openurl failed (try $try)"; sleep 15
           done
-          for n in $(seq -w 1 30); do
-            sleep 30
+          for n in $(seq -w 1 16); do
+            sleep 20
             for pid in $(pgrep -f "com.apple.WebKit.(WebContent|GPU)"); do
               echo "IOSMEM $n $(ps -o rss=,etime=,comm= -p "$pid" | awk '{printf "rssMB=%d up=%s %s", $1/1024, $2, $3}' | sed 's#/.*/##') $(footprint -p "$pid" 2>/dev/null | grep -m1 -oE 'Footprint: [0-9.]+ [KMG]B')"
             done
-            case $((10#$n)) in 1|2|3|5|8|12|20)
+            case $((10#$n)) in 2|5|9|15)
+              # what is really in use: WebKit's low-memory notification collects garbage and drops caches
+              xcrun simctl spawn "$UDID" notifyutil -p org.WebKit.lowMemory; sleep 8
+              for pid in $(pgrep -f "com.apple.WebKit.WebContent"); do
+                echo "IOSLIVE $n $(footprint -p "$pid" 2>/dev/null | grep -m1 -oE 'Footprint: [0-9.]+ [KMG]B')"
+              done
               P=$(for q in $(pgrep -f "com.apple.WebKit.WebContent"); do echo "$(ps -o rss= -p $q) $q"; done | sort -n | tail -1 | awk '{print $2}')
               vmmap -summary "$P" 2>/dev/null | sed -n '/REGION TYPE/,/TOTAL/p' | awk '$0 ~ /[0-9]M|[0-9]G|REGION|TOTAL/' | cut -c1-120 | sed "s/^/IOSVM $n /" ;;
             esac

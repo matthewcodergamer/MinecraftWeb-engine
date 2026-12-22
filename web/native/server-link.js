@@ -16,8 +16,9 @@
   // On by default on desktops (?server=page turns it off, ?server=worker forces it). Phones keep
   // the world on the page until the second WebAssembly instance is measured on them.
   const mode = params.get('server');
-  const touch = (navigator.maxTouchPoints || 0) > 1 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-  const enabled = mode === 'worker' || (mode !== 'page' && !touch && typeof Worker === 'function');
+  // (heap.js's device profile: a Windows laptop with a touch screen is not a phone)
+  const phone = !!(globalThis.__mcDevice && globalThis.__mcDevice.mobile);
+  const enabled = mode === 'worker' || (mode !== 'page' && !phone && typeof Worker === 'function');
   const pipe = globalThis.__mcPipe = {
     items: [],
     waiters: [],
