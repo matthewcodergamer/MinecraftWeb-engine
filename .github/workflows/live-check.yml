@@ -30,6 +30,11 @@ jobs:
           - name: live-fast-pc
             tier: "2"
             throttle: "1"
+          # iPhone 11 in landscape: phone defaults, touch screen, and a play-through with the controls
+          - name: live-iphone11
+            tier: ""
+            throttle: "1.5"
+            phone: "1"
     name: ${{ matrix.name }}
     steps:
       - name: Check out repository
@@ -66,11 +71,13 @@ jobs:
           # No wasm=1 here: that forces a same-origin module, and the live
           # client streams it from the model repository like a real visit.
           FULL="${URL}${SEP}diag=1&adaptive=0&tier=${TIER}&seed=8675309&name=Live8675309&type=normal&mode=survival"
+          PHONE_FLAGS=""
+          if [ "${{ matrix.phone }}" = "1" ]; then PHONE_FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check"; fi
           python3 scripts/cdp.py "$FULL" \
             --gpu \
             --emulate-focus \
             --cpu-throttle "$THROTTLE" \
-            --window-size 1440,900 \
+            --window-size 1440,900 $PHONE_FLAGS \
             --timeout 2400 \
             --soak-seconds 60 \
             --walk-seconds 30 \
