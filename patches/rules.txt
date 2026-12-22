@@ -523,3 +523,11 @@ BODY net.minecraft.network.Connection isMemoryConnection()Z -> mcport.server.Wor
 # (one draw each). Level 0 keeps updating on every frame change; levels 1/2/3+ on every 2nd/4th/8th
 # change of that sprite (mcport.rt.patch.AnimationPatches). ?animmips=1 restores vanilla.
 REDIRECT net.minecraft.client.renderer.texture.SpriteContents$AnimationState drawToAtlas(Lcom/mojang/renderpearl/api/commands/RenderPass;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;)V -> mcport.rt.patch.AnimationPatches drawToAtlas
+
+# --- Bedrock touch controls (web/touch.js + mcport.rt.patch.TouchPatches) --------------------
+# Tap-to-interact picks what is under the finger, the stick is analog, and the tap modes have no
+# crosshair. Without touch controls on the page these do exactly what vanilla does.
+REDIRECT net.minecraft.client.player.LocalPlayer raycastHitResult(FLnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/phys/HitResult; -> mcport.rt.patch.TouchPatches raycastHitResult
+REDIRECT net.minecraft.client.multiplayer.MultiPlayerGameMode useItem(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult; -> mcport.rt.patch.TouchPatches useItem
+BODY net.minecraft.client.player.KeyboardInput tick()V -> mcport.rt.patch.TouchPatches keyboardTick
+BODY net.minecraft.client.gui.Hud extractCrosshair(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V -> mcport.rt.patch.TouchPatches extractCrosshair

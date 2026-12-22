@@ -16,8 +16,13 @@
 //   crosshair  Joystick & aim crosshair: stick, jump / sneak / interact column,
 //              attack and sprint.
 //
-// The top bar holds perspective, chat and the menu (hold it to change mode).
-// In the tap modes a ring follows the finger like Bedrock's.
+// The top bar holds perspective, chat and the menu (hold it to change mode); the
+// "..." button at the end of the hotbar opens the inventory, and screens the game
+// has no close button for get Bedrock's X in the corner.
+// In the tap modes a ring follows the finger like Bedrock's, a tap acts on what is
+// under the finger (attack a mob, use or place on a block), holding mines or, with
+// food, a bow or a shield in hand, uses it. window.__mcTouchState tells the game
+// where the finger points and how the stick is held (mcport.rt.patch.TouchPatches).
 // Like Bedrock, buttons change with what the player is doing (Java publishes the
 // player's state, window.__mcEye.flags): jump/sneak become fly up/down while
 // flying and swim up/down in water, sneak becomes dismount while riding, the
@@ -33,11 +38,17 @@
   const TOUCH = forced === '1' || (forced !== '0' && (('ontouchstart' in window)
     || (navigator.maxTouchPoints || 0) > 0 || matchMedia('(pointer: coarse)').matches));
   if (!TOUCH) return;
+  // Phones and tablets always show the controls. A laptop with a touch screen shows them only after
+  // a finger touches it, and hides them again when its mouse or keyboard is used.
+  const handheld = forced === '1' || !!(window.__mcDevice && window.__mcDevice.mobile) || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  let fingers = handheld;
 
   const ART = 'ui/touch/';
   const LOOK_SCALE = 2.4;     // mouse units per CSS px of drag (0.15 degrees each at default sensitivity)
   const TAP_MS = 250, TAP_SLOP = 10, HOLD_MS = 300;
-  const F = { FLYING: 1, MAYFLY: 2, WATER: 4, UNDERWATER: 8, RIDING: 16, SPRINTING: 32, CROUCH: 64, SHIELD: 128, OFFHAND: 256 };
+  const F = { FLYING: 1, MAYFLY: 2, WATER: 4, UNDERWATER: 8, RIDING: 16, SPRINTING: 32, CROUCH: 64, SHIELD: 128, OFFHAND: 256,
+    USING: 512, ENTITY: 1024, FRIENDLY: 2048, HOLD_USES: 4096 };
+  const touchState = window.__mcTouchState = { aim: false, x: 0, y: 0, tapMode: false, stick: false, moveX: 0, moveY: 0 };
   const sdl = () => window.__mcSDL;
   const key = (code, down) => { const s = sdl(); if (s && s.injectKey) s.injectKey(code, down); };
   const tapKey = (code) => { key(code, true); setTimeout(() => key(code, false), 60); };
@@ -63,12 +74,15 @@
   // draws the movement controls see-through over the world; the top bar is solid.
   const css = `
   #mt { position: fixed; inset: 0; z-index: 40; touch-action: none; user-select: none; -webkit-user-select: none;
-    -webkit-touch-callout: none; display: none; --u: 3.9px; }
+    -webkit-touch-callout: none; display: none; --u: 3.9px; --k: 1; --sl: 0px; --sr: 0px; --sb: 0px; --st: 0px; }
   #mt.on { display: block; }
   #mt .scheme { display: none; }
   #mt[data-scheme="dpad"] .scheme.dpad, #mt[data-scheme="joystick"] .scheme.joystick,
   #mt[data-scheme="crosshair"] .scheme.crosshair { display: block; }
   #mt .b { position: absolute; touch-action: none; opacity: .5; }
+  /* fingers land a little beside a button: the touch target is larger than the art */
+  #mt .scheme:not(.dpad) > .b::after, #mt-stick::after { content: ''; position: absolute; inset: -7%; }
+  #mt-stick::after { inset: -14%; }
   #mt .b.pressed { opacity: .8; }
   #mt .b[hidden] { display: none; }
   #mt .b > img.art { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
@@ -77,20 +91,21 @@
   #mt .b.faded.lit { opacity: .7; }
   /* the stick: Bedrock's joystick_frame / joystick_knob, knob half the frame */
   #mt-stick { position: absolute; display: none; touch-action: none; opacity: .4; }
-  #mt[data-scheme="joystick"] #mt-stick { display: block; left: calc(var(--u) * 6.1); bottom: calc(var(--u) * 13.9);
-    width: calc(var(--u) * 23.1); height: calc(var(--u) * 23.1); }
-  #mt[data-scheme="crosshair"] #mt-stick { display: block; left: calc(var(--u) * 9); bottom: calc(var(--u) * 8);
+  #mt[data-scheme="joystick"] #mt-stick { display: block; left: calc(var(--sl) + var(--u) * 6.1); bottom: calc(var(--sb) + var(--u) * 13.9);
+    width: calc(var(--u) * var(--k) * 23.1); height: calc(var(--u) * var(--k) * 23.1); }
+  #mt[data-scheme="crosshair"] #mt-stick { display: block; left: calc(var(--sl) + var(--u) * 9); bottom: calc(var(--sb) + var(--u) * 10);
     width: calc(var(--u) * 34); height: calc(var(--u) * 34); }
   #mt-stick > img { position: absolute; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
   #mt-stick > img.frame { inset: 0; width: 100%; height: 100%; }
   #mt-stick > img.knob { left: 25%; top: 25%; width: 50%; height: 50%; will-change: transform; }
-  #mt-dpad { position: absolute; left: calc(var(--u) * 1.3); bottom: calc(var(--u) * 7.4);
+  #mt-dpad { position: absolute; left: calc(var(--sl) + var(--u) * 1.3); bottom: calc(var(--sb) + var(--u) * 7.4);
     width: calc(var(--u) * 43.6); height: calc(var(--u) * 43.6); }
   #mt-dpad .diag { display: none; }
   #mt-dpad.fwd .diag { display: block; }
   /* the top bar: three solid Bedrock buttons at the top center */
-  #mt-top { position: absolute; top: 0; left: 50%; transform: translateX(-50%); display: flex; gap: calc(var(--u) * .35); }
-  #mt-top .t { position: relative; width: calc(var(--u) * 6.7); height: calc(var(--u) * 6.7); box-sizing: border-box;
+  #mt-top { position: absolute; top: var(--st); left: 50%; transform: translateX(-50%); display: flex; gap: calc(var(--u) * var(--k) * .7); }
+  #mt-top .t::after { content: ''; position: absolute; inset: 0 -4% -45%; }
+  #mt-top .t { position: relative; width: calc(var(--u) * var(--k) * 6.7); height: calc(var(--u) * var(--k) * 6.7); box-sizing: border-box;
     background: #a1a5ae; border: max(1.5px, calc(var(--u) * .4)) solid #1c2333; border-radius: calc(var(--u) * .5);
     box-shadow: inset 0 calc(var(--u) * -.7) 0 #6c717d; display: grid; place-items: center; touch-action: none; }
   #mt-top .t.pressed { background: #8c909a; box-shadow: inset 0 calc(var(--u) * .5) 0 #6c717d; }
@@ -105,12 +120,31 @@
   #mt-ring::after { content: ''; position: absolute; left: 50%; top: 50%; width: 0; height: 0; border-radius: 50%;
     background: rgba(255,255,255,.9); transform: translate(-50%, -50%); transition: width .3s linear, height .3s linear; }
   #mt-ring.hold::after { width: 42%; height: 42%; }
-  #mt-toast { position: absolute; left: 50%; top: calc(var(--u) * 11); transform: translateX(-50%); display: none;
+  #mt-toast { position: absolute; left: 50%; top: calc(var(--st) + var(--u) * 13); transform: translateX(-50%); display: none;
     font: 400 calc(var(--u) * 3.6)/1 'Minecraft', monospace; color: #fff; text-shadow: 2px 2px 0 #3f3f3f;
     background: rgba(0,0,0,.6); padding: calc(var(--u) * 1.4) calc(var(--u) * 2); white-space: nowrap; pointer-events: none; }
   #mt-toast.on { display: block; }
-  #mt-kbd { position: fixed; z-index: 41; top: max(8px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
-    width: 54px; height: 44px; display: none; place-items: center; background: rgba(0,0,0,.6); border: 2px solid #000;
+  /* the inventory button closes Bedrock's hotbar; layout() puts it beside the one Java draws */
+  #mt-inv { position: absolute; background: rgba(0,0,0,.42); border: max(1px, calc(var(--u) * .3)) solid rgba(0,0,0,.75);
+    box-shadow: inset 0 0 0 max(1px, calc(var(--u) * .3)) rgba(198,198,198,.55); box-sizing: border-box; display: grid; place-items: center; }
+  #mt-inv::after { content: ''; position: absolute; inset: -30% -35% 0 0; }
+  #mt-inv.pressed { background: rgba(255,255,255,.35); }
+  #mt-inv > img { width: 62%; height: auto; image-rendering: pixelated; pointer-events: none; }
+  /* Bedrock's contextual button above the hotbar */
+  #mt-act { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 calc(var(--u) * 5); height: calc(var(--u) * var(--k) * 8.2);
+    display: grid; place-items: center; font: 400 max(13px, calc(var(--u) * 3.8))/1 'Minecraft', monospace; color: #1c1c1c;
+    background: #c6c6c6; border: max(1.5px, calc(var(--u) * .4)) solid #1c1c1c;
+    box-shadow: inset 0 calc(var(--u) * -.8) 0 #8b8b8b, inset 0 calc(var(--u) * .4) 0 #f2f2f2; opacity: .85; }
+  #mt-act.pressed { background: #a5a5a5; box-shadow: inset 0 calc(var(--u) * .8) 0 #7c7c7c; }
+  #mt-act[hidden], #mt-inv[hidden] { display: none; }
+  #mt .glyph { position: absolute; left: 25%; top: 20%; width: 50%; height: 54%; object-fit: contain; image-rendering: pixelated; pointer-events: none; }
+  #mt-x { position: fixed; z-index: 41; top: calc(var(--st, 0px) + 6px); right: calc(var(--sr, 0px) + 8px); width: 46px; height: 46px; display: none;
+    place-items: center; background: #c6c6c6; border: 2px solid #1c1c1c; box-shadow: inset 0 -4px 0 #8b8b8b, inset 0 2px 0 #f2f2f2;
+    box-sizing: border-box; touch-action: manipulation; }
+  #mt-x.on { display: grid; }
+  #mt-x svg { width: 20px; height: 20px; margin-top: -3px; pointer-events: none; }
+  #mt-kbd { position: fixed; z-index: 41; top: calc(var(--st, 0px) + 6px); left: calc(var(--sl, 0px) + 8px);
+    width: 54px; height: 46px; display: none; place-items: center; background: rgba(0,0,0,.6); border: 2px solid #000;
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); touch-action: manipulation; }
   #mt-kbd.on { display: grid; }
   #mt-kbd img { width: 34px; height: auto; image-rendering: pixelated; pointer-events: none; }
@@ -123,8 +157,8 @@
   // Every button face is a Bedrock texture (name.png / name_pressed.png, 22x22).
   const art = (name) => '<img class="art" src="' + ART + name + '.png" data-idle="' + ART + name + '.png" data-pressed="'
     + ART + name + '_pressed.png" alt="" draggable="false">';
-  const box = (g) => 'style="width:calc(var(--u)*' + g.s + ');height:calc(var(--u)*' + g.s + ');'
-    + 'right:calc(var(--u)*' + g.r + ');bottom:calc(var(--u)*' + g.b + ')"';
+  const box = (g) => 'style="width:calc(var(--u)*var(--k)*' + g.s + ');height:calc(var(--u)*var(--k)*' + g.s + ');'
+    + 'right:calc(var(--sr) + var(--u)*' + g.r + ');bottom:calc(var(--sb) + var(--u)*' + g.b + ')"';
   const btn = (attrs, g, inner, label) => {
     const extra = /class="([^"]*)"/.exec(attrs);
     return '<div class="b' + (extra ? ' ' + extra[1] : '') + '" ' + attrs.replace(/\s*class="[^"]*"/, '') + ' aria-label="'
@@ -133,6 +167,9 @@
   const dp = (col, row) => 'style="left:calc(var(--u)*' + (col * 14.6) + ');top:calc(var(--u)*' + (row * 14.6)
     + ');width:calc(var(--u)*13.8);height:calc(var(--u)*13.8)"';
   const top = (attrs, icon, label, cls) => '<div class="t" ' + attrs + ' aria-label="' + label + '"><img' + (cls ? ' class="' + cls + '"' : '') + ' src="' + ART + icon + '" alt="" draggable="false"></div>';
+
+  const SHIELD = '<img class="art" src="' + ART + 'joystick_knob.png" alt="" draggable="false">'
+    + '<img class="glyph" src="' + ART + 'shield_glyph.png" alt="" draggable="false">';
 
   const root = document.createElement('div');
   root.id = 'mt';
@@ -144,7 +181,8 @@
     '<div class="scheme joystick">' +
     btn('data-role="jump" data-keys="Space"', { s: 9.3, r: 5, b: 45.9 }, art('jump'), 'Jump') +
     btn('data-role="sneak" data-toggle="ShiftLeft"', { s: 9.3, r: 5, b: 31.5 }, art('sneak'), 'Sneak') +
-    btn('data-role="sprint" data-toggle="ControlLeft"', { s: 9.3, r: 19.1, b: 38.3 }, art('sprint'), 'Sprint') +
+    btn('data-role="sprint" data-toggle="ControlLeft"', { s: 9.3, r: 19.9, b: 38.3 }, art('sprint'), 'Sprint') +
+    btn('data-role="shield" data-mouse="2"', { s: 9.3, r: 19.9, b: 23.4 }, SHIELD, 'Block with the shield') +
     '</div>' +
     // ---- D-Pad & tap to interact: the D-pad (sneak in the middle) and jump
     '<div id="mt-dpad" class="scheme dpad">' +
@@ -158,6 +196,7 @@
     '</div>' +
     '<div class="scheme dpad">' +
     btn('data-role="jump" data-keys="Space"', { s: 13.8, r: 6.6, b: 22 }, art('jump'), 'Jump') +
+    btn('data-role="shield" data-mouse="2"', { s: 9.3, r: 9, b: 46 }, SHIELD, 'Block with the shield') +
     '</div>' +
     // ---- Joystick & aim crosshair: attack and interact act on the crosshair
     '<div class="scheme crosshair">' +
@@ -174,7 +213,14 @@
     top('data-tap="KeyT"', 'chat_bubble.png', 'Chat', 'keep') +
     top('id="mt-pause"', 'menu_threebars.png', 'Menu') +
     '</div>' +
+    '<div id="mt-inv" data-tap="KeyE" aria-label="Inventory"><img src="' + ART + 'more_dots.png" alt="" draggable="false"></div>' +
+    '<div id="mt-act" data-mouse="2" hidden>Interact</div>' +
     '<div id="mt-ring"></div><div id="mt-toast" role="status"></div>';
+  const closeBtn = document.createElement('div');
+  closeBtn.id = 'mt-x';
+  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.innerHTML = '<svg viewBox="0 0 9 9" shape-rendering="crispEdges" fill="#1c1c1c">'
+    + [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => '<path d="M' + Math.max(0, i - 1) + ' ' + i + 'h' + (i ? 2 : 1) + 'v1h-' + (i ? 2 : 1) + 'zM' + (8 - i) + ' ' + i + 'h' + (i ? 2 : 1) + 'v1h-' + (i ? 2 : 1) + 'z"/>').join('') + '</svg>';
   const kbd = document.createElement('div');
   kbd.id = 'mt-kbd';
   kbd.setAttribute('aria-label', 'Keyboard');
@@ -191,6 +237,7 @@
   function mount() {
     document.body.appendChild(root);
     document.body.appendChild(kbd);
+    document.body.appendChild(closeBtn);
     document.body.appendChild(text);
     layout();
   }
@@ -198,21 +245,55 @@
   // ---------------------------------------------------------------- layout
   // The hotbar is where Java draws it: 182x22 GUI pixels at the bottom center at the
   // automatic GUI scale; tapping a slot selects it as in Bedrock.
+  let laidOut = '';
   let hotbar = { x: 0, y: 0, w: 0, h: 0, slot: 0 };
   function guiScale(fw, fh) {
     let s = 1;
     while (s < 8 && fw / (s + 1) >= 320 && fh / (s + 1) >= 240) s++;
     return s;
   }
+  // The game runs in a frame; the page around it knows the notch and the home bar too.
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  function insets() {
+    const out = [0, 0, 0, 0];
+    for (const w of new Set([window, window.parent])) {
+      try {
+        const el = w === window ? probe : probe.cloneNode(false);
+        w.document.body.appendChild(el);
+        const c = w.getComputedStyle(el);
+        [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft].forEach((v, i) => { out[i] = Math.max(out[i], parseFloat(v) || 0); });
+        el.remove();
+      } catch (e) { /* another site's page */ }
+    }
+    return out;
+  }
   function layout() {
     const short = Math.min(innerWidth, innerHeight);
+    const [st, sr, sb, sl] = insets();
+    for (const el of [root, kbd, closeBtn]) {
+      el.style.setProperty('--st', st + 'px');
+      el.style.setProperty('--sr', sr + 'px');
+      el.style.setProperty('--sb', sb + 'px');
+      el.style.setProperty('--sl', sl + 'px');
+    }
     root.style.setProperty('--u', (short / 100).toFixed(2) + 'px');
+    // On a phone the measured proportions make 31-38 px buttons. Grow the column and the stick so the
+    // smallest button is about 48 px, as far as the gaps between them allow.
+    root.style.setProperty('--k', Math.max(1, Math.min(1.45, 48 / (short / 100 * 9.3))).toFixed(3));
     const canvas = sdl() && sdl().canvas;
     const cw = canvas && canvas.clientWidth ? canvas.clientWidth : innerWidth;
     const ch = canvas && canvas.clientHeight ? canvas.clientHeight : innerHeight;
     const fw = canvas && canvas.width ? canvas.width : cw, fh = canvas && canvas.height ? canvas.height : ch;
+    laidOut = fw + 'x' + fh;
     const s = guiScale(fw, fh) * (cw / fw);       // CSS px per GUI px
     hotbar = { w: 182 * s, h: 22 * s, slot: 20 * s, x: (cw - 182 * s) / 2, y: ch - 22 * s };
+    const inv = root.querySelector('#mt-inv'), act = root.querySelector('#mt-act');
+    const size = Math.max(22 * s, 26);
+    inv.style.width = inv.style.height = size + 'px';
+    inv.style.left = Math.min(cw - size - 2, hotbar.x + hotbar.w + 2 * s) + 'px';
+    inv.style.top = (ch - size) + 'px';
+    act.style.bottom = (innerHeight - ch + 62 * s) + 'px';   // above the hearts and the item name
   }
   addEventListener('resize', () => setTimeout(layout, 50));
   addEventListener('orientationchange', () => setTimeout(layout, 300));
@@ -253,6 +334,9 @@
       setSneakMode(el, riding ? 'tap' : flying || water ? 'hold' : 'toggle');
     });
     root.querySelectorAll('[data-role="shield"]').forEach((el) => { el.hidden = !(f & F.SHIELD); });
+    const act = root.querySelector('#mt-act');
+    const friendly = !!(f & F.FRIENDLY) && scheme !== 'crosshair' && !looks.size;
+    if (act.hidden === friendly && !act.classList.contains('pressed')) act.hidden = !friendly;
     root.querySelectorAll('[data-role="sprint"]').forEach((el) =>
       el.classList.toggle('lit', !!(f & F.SPRINTING) || el.classList.contains('pressed')));
   }
@@ -261,9 +345,17 @@
   // Controls only in a world with no screen open, so taps on menus, the pause
   // screen and the inventory reach Java as clicks.
   let inWorld = false;
+  let expectTyping = 0;   // the chat button opened the phone keyboard; Java's chat screen follows
+  // Screens that close themselves or must not be closed.
+  const NO_CLOSE = /TitleScreen$|PauseScreen$|DeathScreen$|WinScreen$|Loading|Progress|Receiving|Message|Connect/;
   function sync() {
     const b = bootState();
-    const world = screenName(b) === 'null' && b.indexOf('level=true') >= 0;
+    const level = b.indexOf('level=true') >= 0, name = screenName(b);
+    const world = name === 'null' && level && fingers;
+    touchState.tapMode = world && scheme !== 'crosshair';
+    closeBtn.classList.toggle('on', fingers && level && !!name && name !== 'null' && !NO_CLOSE.test(name));
+    const cv = sdl() && sdl().canvas;
+    if (world && cv && cv.width + 'x' + cv.height !== laidOut) layout();   // the render scale moved the hotbar
     if (world !== inWorld) {
       inWorld = world;
       root.classList.toggle('on', world);
@@ -275,7 +367,23 @@
     if (f !== flags || !root.dataset.applied) { root.dataset.applied = '1'; applyState(f); }
     const typing = !!(sdl() && sdl().textInput);
     kbd.classList.toggle('on', !world && typing);
-    if (!typing && document.activeElement === text) text.blur();
+    if (typing) expectTyping = 0;
+    if (!typing && document.activeElement === text && performance.now() > expectTyping) text.blur();
+    liftForKeyboard(/ChatScreen$/.test(name));
+  }
+  // Java's chat line is at the bottom of the screen, exactly where the phone keyboard opens.
+  function liftForKeyboard(chat) {
+    const canvas = sdl() && sdl().canvas;
+    if (!canvas) return;
+    let hidden = 0;
+    if (chat && document.activeElement === text) {
+      let w = window;
+      try { if (window.parent.document) w = window.parent; } catch (e) { /* another site's page */ }
+      const vv = w.visualViewport;
+      if (vv) hidden = Math.max(0, w.innerHeight - vv.height - vv.offsetTop);
+    }
+    const want = hidden > 60 ? 'translateY(' + -Math.round(hidden) + 'px)' : '';
+    if (canvas.style.transform !== want) canvas.style.transform = want;
   }
   setInterval(sync, 150);
 
@@ -292,6 +400,7 @@
     releaseAll();
     scheme = next;
     root.dataset.scheme = next;
+    touchState.tapMode = inWorld && next !== 'crosshair';
     try { localStorage.setItem('mw_touch_layout', next); } catch (e) { /* private mode */ }
   }
   function press(el, id) {
@@ -326,6 +435,7 @@
     const h = held.get(id);
     if (!h) return;
     held.delete(id);
+    if (h.drop) { clearTimeout(h.drop); return; }
     if (h.pause) {
       setPressed(h.el, false);
       if (performance.now() - h.at > 650) {
@@ -352,7 +462,7 @@
   // Sliding a finger across the D-pad moves between directions like Bedrock.
   function slideTo(id, x, y) {
     const h = held.get(id);
-    if (!h || !h.el.closest('#mt-dpad')) return;
+    if (!h || !h.el || !h.el.closest('#mt-dpad')) return;
     const under = document.elementFromPoint(x, y);
     const el = under && under.closest('#mt-dpad .b');
     if (!el || el === h.el || el.dataset.toggle) return;
@@ -379,12 +489,20 @@
     const dy = Math.max(-stick.r, Math.min(stick.r, e.clientY - stick.cy));
     root.querySelector('#mt-stick > img.knob').style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
     const s = sdl();
-    if (s && s.injectMove) s.injectMove(dx / stick.r, -dy / stick.r);
+    const x = dx / stick.r, y = -dy / stick.r;
+    if (s && s.injectMove) s.injectMove(x, y);
+    // Analog: a small dead zone, then speed grows with the distance up to a full walk at 80%.
+    const len = Math.hypot(x, y), speed = len < 0.12 ? 0 : Math.min(1, 0.25 + 0.75 * (len - 0.12) / 0.68);
+    touchState.moveX = speed ? x / len * speed : 0;
+    touchState.moveY = speed ? y / len * speed : 0;
+    touchState.stick = true;
     return true;
   }
   function stickEnd(id) {
     if (!stick || (id != null && id !== stick.id)) return;
     stick = null;
+    touchState.stick = false;
+    touchState.moveX = touchState.moveY = 0;
     root.querySelector('#mt-stick > img.knob').style.transform = '';
     const s = sdl();
     if (s && s.injectMove) s.injectMove(0, 0);
@@ -409,12 +527,42 @@
 
   // ---------------------------------------------------------------- look / tap / hold
   const looks = new Map();  // pointerId -> { x, y, t, moved, holding, timer }
+  let aimSerial = 0;
+  // The tap modes act on what is under the finger: the game picks along the ray through this point.
+  function aimAt(x, y) {
+    if (scheme === 'crosshair') return;
+    const canvas = sdl() && sdl().canvas;
+    const w = canvas && canvas.clientWidth ? canvas.clientWidth : innerWidth, h = canvas && canvas.clientHeight ? canvas.clientHeight : innerHeight;
+    touchState.x = Math.max(-1, Math.min(1, 2 * x / w - 1));
+    touchState.y = Math.max(-1, Math.min(1, 1 - 2 * y / h));
+    touchState.aim = true;
+    aimSerial++;
+  }
+  // The game handles a click on its next tick (50 ms), so the aim outlives the finger a little.
+  function dropAim(ms) {
+    const serial = ++aimSerial;
+    setTimeout(() => { if (serial === aimSerial) touchState.aim = false; }, ms);
+  }
+  const eyeFlags = () => (window.__mcEye && window.__mcEye.flags) || 0;
+  // Runs fn once the game has picked along the finger's ray (or after 150 ms at a very low frame rate).
+  function whenPicked(since, fn) {
+    const ready = () => (window.__mcEye && window.__mcEye.t > since + 20) || performance.now() - since > 150;
+    const poll = () => (ready() ? fn() : setTimeout(poll, 8));
+    poll();
+  }
+  const click = (b) => { button(b, true); setTimeout(() => button(b, false), 60); };
   function beginLook(e) {
-    const l = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, holding: false, timer: 0 };
+    const l = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, holding: false, timer: 0, button: -1, again: 0 };
     l.timer = setTimeout(() => {
-      if (!l.moved) { l.holding = true; button(0, true); ring.classList.add('hold'); }
+      if (l.moved) return;
+      l.holding = true;
+      const f = scheme === 'crosshair' ? 0 : eyeFlags();
+      if (f & F.HOLD_USES) { l.button = 2; button(2, true); }                 // eat, draw a bow, block
+      else if (f & F.ENTITY) { click(0); l.again = setInterval(() => click(0), 650); }   // keep hitting
+      else { l.button = 0; button(0, true); ring.classList.add('hold'); }     // mine
     }, HOLD_MS);
     looks.set(e.pointerId, l);
+    aimAt(e.clientX, e.clientY);
     showRing(e.clientX, e.clientY);
   }
   function moveLook(e) {
@@ -423,7 +571,8 @@
     const dx = e.clientX - l.x, dy = e.clientY - l.y;
     l.x = e.clientX; l.y = e.clientY;
     if (Math.abs(e.clientX - l.sx) + Math.abs(e.clientY - l.sy) > TAP_SLOP) l.moved = true;
-    if (!l.holding) showRing(e.clientX, e.clientY);
+    aimAt(e.clientX, e.clientY);
+    showRing(e.clientX, e.clientY);
     const s = sdl();
     if (s && s.injectMouse && (dx || dy)) s.injectMouse(Math.round(dx * LOOK_SCALE), Math.round(dy * LOOK_SCALE));
   }
@@ -433,24 +582,41 @@
     looks.delete(id);
     clearTimeout(l.timer);
     if (!looks.size) ring.classList.remove('on', 'hold');
-    if (l.holding) { button(0, false); return; }
-    if (!cancel && !l.moved && performance.now() - l.t < TAP_MS) {
-      button(2, true);
-      setTimeout(() => button(2, false), 60);
+    if (l.holding) {
+      clearInterval(l.again);
+      if (l.button >= 0) button(l.button, false);
+      dropAim(120);
+      return;
     }
+    if (!cancel && !l.moved && performance.now() - l.t < TAP_MS) {
+      if (scheme === 'crosshair') { click(2); return; }
+      const serial = aimSerial;
+      whenPicked(l.t, () => {
+        click(eyeFlags() & F.ENTITY ? 0 : 2);
+        if (serial === aimSerial) dropAim(160);
+      });
+      return;
+    }
+    if (!looks.size) dropAim(0);
   }
 
   root.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     try { root.setPointerCapture(e.pointerId); } catch (err) { /* old Safari */ }
     if (e.target.closest('#mt-stick')) { stickStart(e); return; }
-    const el = e.target.closest('.b, .t');
+    const el = e.target.closest('.b, .t, #mt-inv, #mt-act');
     if (el && !el.hidden) { press(el, e.pointerId); return; }
     // Hotbar slots (Java draws them; the page knows where).
-    if (e.clientY >= hotbar.y && e.clientX >= hotbar.x && e.clientX <= hotbar.x + hotbar.w) {
+    if (e.clientY >= hotbar.y - 4 && e.clientX >= hotbar.x && e.clientX <= hotbar.x + hotbar.w) {
       const slot = Math.max(0, Math.min(8, Math.floor((e.clientX - hotbar.x - hotbar.slot * 0.05) / hotbar.slot)));
       const s = sdl();
       if (s && s.injectSlot) s.injectSlot(slot);
+      // Bedrock: holding a slot drops its stack (Ctrl+Q in Java).
+      const drop = setTimeout(() => {
+        key('ControlLeft', true); key('KeyQ', true);
+        setTimeout(() => { key('KeyQ', false); key('ControlLeft', false); }, 60);
+      }, 650);
+      held.set(e.pointerId, { el: null, keys: [], mouse: -1, drop });
       return;
     }
     beginLook(e);
@@ -464,6 +630,18 @@
   root.addEventListener('pointerup', up, { passive: true });
   root.addEventListener('pointercancel', up, { passive: true });
   root.addEventListener('contextmenu', (e) => e.preventDefault());
+  // Safari still selects, zooms and swipes back from the screen edge unless the touch itself is taken.
+  root.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+  // A phone opens its keyboard only from the end of a tap: the chat button brings it up with the chat.
+  root.addEventListener('touchend', (e) => {
+    if (e.target.closest('[data-tap="KeyT"]')) { expectTyping = performance.now() + 3000; openKeyboard(); }
+  }, { passive: false });
+  if (!handheld) {
+    document.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' && !fingers) { fingers = true; sync(); } }, true);
+    const other = (e) => { if (fingers && e.isTrusted && (!e.pointerType || e.pointerType === 'mouse')) { fingers = false; sync(); } };
+    document.addEventListener('pointermove', other, true);
+    addEventListener('keydown', other, true);
+  }
 
   // ---------------------------------------------------------------- menus: drag to scroll
   // On Java screens a tap is left to the browser, which turns it into the mouse
@@ -471,13 +649,23 @@
   // world lists, resource packs and options scroll with a finger.
   let drag = null;
   document.addEventListener('touchstart', (e) => {
-    if (inWorld || e.touches.length !== 1 || e.target.closest('#mt, #mt-kbd, #shaderpacks, button, a, input')) { drag = null; return; }
+    if (inWorld || e.touches.length !== 1 || e.target.closest('#mt, #mt-kbd, #mt-x, #shaderpacks, button, a, input')) { drag = null; return; }
     const t = e.touches[0];
-    drag = { y: t.clientY, x: t.clientX, sy: t.clientY, scrolling: false, acc: 0 };
+    const d = drag = { y: t.clientY, x: t.clientX, sy: t.clientY, sx: t.clientX, scrolling: false, acc: 0, long: false };
+    // Holding a slot is the right click a mouse would do: take half a stack, put down one item.
+    setTimeout(() => {
+      const s = sdl();
+      if (drag !== d || d.scrolling || inWorld || !s || !s.canvas || bootState().indexOf('level=true') < 0) return;
+      const r = s.canvas.getBoundingClientRect();
+      d.long = true;
+      s.injectMouse(0, 0, d.x - r.left, d.y - r.top);
+      click(2);
+    }, 420);
   }, { passive: true });
   document.addEventListener('touchmove', (e) => {
     if (!drag || e.touches.length !== 1) return;
     const t = e.touches[0];
+    if (drag.long) { e.preventDefault(); return; }
     if (!drag.scrolling && Math.abs(t.clientY - drag.sy) > 12) drag.scrolling = true;
     if (!drag.scrolling) return;
     e.preventDefault();
@@ -492,35 +680,55 @@
     if (steps && s && s.injectWheel) { s.injectWheel(0, steps); drag.acc -= steps; }
   }, { passive: false });
   document.addEventListener('touchend', (e) => {
-    if (drag && drag.scrolling && e.cancelable) e.preventDefault();  // no click at the end of a scroll
+    if (drag && (drag.scrolling || drag.long) && e.cancelable) e.preventDefault();  // no click at the end of a scroll
     drag = null;
   }, { passive: false });
+  closeBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); if (document.activeElement === text) text.blur(); tapKey('Escape'); });
 
   // ---------------------------------------------------------------- on-screen keyboard
   // Java asks for text input (SDL_StartTextInput) when a field is focused, but a
   // phone only opens its keyboard from a tap, so the keyboard button does that.
-  kbd.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    text.value = '';
+  // The field always holds a few spaces, so Backspace has something to delete and is reported.
+  const PAD = '    ';
+  let composed = '';
+  function refill() { text.value = PAD; try { text.setSelectionRange(PAD.length, PAD.length); } catch (e) { /* not focused */ } }
+  function openKeyboard() {
+    composed = '';
+    refill();
     try { text.focus({ preventScroll: true }); } catch (err) { text.focus(); }
-  });
+  }
+  kbd.addEventListener('pointerdown', (e) => e.preventDefault());
+  kbd.addEventListener('touchend', (e) => { e.preventDefault(); openKeyboard(); }, { passive: false });
+  kbd.addEventListener('click', openKeyboard);
+  const type = (t) => { const s = sdl(); if (s && s.injectText && t) s.injectText(t); };
   text.addEventListener('beforeinput', (e) => {
-    const s = sdl();
-    if (!s) return;
-    if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText' || e.inputType === 'insertCompositionText') {
-      if (e.data && s.injectText) s.injectText(e.data);
+    if (e.inputType === 'insertCompositionText') {
+      // Android keyboards resend the whole word on every letter and do not let the page cancel it:
+      // send only what changed.
+      const next = e.data || '';
+      let same = 0;
+      while (same < composed.length && same < next.length && composed[same] === next[same]) same++;
+      for (let i = composed.length; i > same; i--) { key('Backspace', true); key('Backspace', false); }
+      type(next.slice(same));
+      composed = next;
+      return;
+    }
+    if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText' || e.inputType === 'insertFromPaste') {
+      type(e.data || (e.dataTransfer && e.dataTransfer.getData('text')) || '');
     } else if (e.inputType === 'deleteContentBackward') {
-      tapKey('Backspace');
+      key('Backspace', true); key('Backspace', false);
     } else if (e.inputType === 'insertLineBreak') {
       tapKey('Enter');
     }
     e.preventDefault();
   });
+  text.addEventListener('compositionend', () => { composed = ''; setTimeout(refill, 0); });
   text.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); tapKey('Enter'); text.blur(); }
-    else if (e.key === 'Backspace') { e.preventDefault(); tapKey('Backspace'); }
+    else if (e.key === 'Escape') { e.preventDefault(); tapKey('Escape'); text.blur(); }
     e.stopPropagation();
   });
+  text.addEventListener('keyup', (e) => e.stopPropagation());
 
   if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
   window.__mcTouch = { layout, sync, applyState, get inWorld() { return inWorld; }, get scheme() { return scheme; } };

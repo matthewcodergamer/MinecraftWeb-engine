@@ -221,11 +221,14 @@ public final class ChunkBridge {
         // the camera height, so superflat worlds and low valleys got cave fog and cave
         // lighting whenever the view held no sky. Every fourth frame is plenty; the page
         // smooths it like eyeBrightnessSmooth.
-        if ((frameCounter & 3) == 0 && minecraft.level != null && minecraft.player != null) {
+        // While a finger aims, every frame: a tap needs to know what it hit.
+        if (((frameCounter & 3) == 0 || mcport.rt.patch.TouchPatches.aiming())
+                && minecraft.level != null && minecraft.player != null) {
             try {
                 BlockPos eye = BlockPos.containing(minecraft.player.getEyePosition());
                 publishEyeLight(minecraft.level.getBrightness(LightLayer.SKY, eye),
-                        minecraft.level.getBrightness(LightLayer.BLOCK, eye), playerFlags(minecraft));
+                        minecraft.level.getBrightness(LightLayer.BLOCK, eye), playerFlags(minecraft),
+                        minecraft.player.getX(), minecraft.player.getY(), minecraft.player.getZ());
             } catch (Throwable ignored) {
             }
         }
@@ -319,16 +322,17 @@ public final class ChunkBridge {
      * test only sees the iframe's {@code __mc.stage}; this heartbeat distinguishes
      * "still reloading" from "reload finished but an onboarding screen is up".
      */
-    @JSBody(params = {"sky", "block", "flags"}, script = "var e = window.__mcEye || (window.__mcEye = {});"
-            + " e.sky = sky; e.block = block; e.flags = flags; e.t = performance.now();")
-    private static native void publishEyeLight(int sky, int block, int flags);
+    @JSBody(params = {"sky", "block", "flags", "x", "y", "z"}, script = "var e = window.__mcEye || (window.__mcEye = {});"
+            + " e.sky = sky; e.block = block; e.flags = flags; e.x = x; e.y = y; e.z = z; e.t = performance.now();")
+    private static native void publishEyeLight(int sky, int block, int flags, double x, double y, double z);
 
     /**
      * Player state for the Bedrock touch controls (web/touch.js), which swap buttons the way
      * Bedrock does: fly up/down while flying, swim up/down in water, dismount while riding,
      * the shield button only with a shield, the sprint button lit while sprinting.
      * 1 flying, 2 may fly, 4 in water, 8 eyes under water, 16 riding, 32 sprinting,
-     * 64 crouching, 128 holding a shield, 256 something in the off hand, 512 using an item.
+     * 64 crouching, 128 holding a shield, 256 something in the off hand, 512 using an item,
+     * 1024 the pick hits an entity, 2048 a friendly one, 4096 holding uses the item in hand.
      */
     private static int playerFlags(Minecraft minecraft) {
         net.minecraft.client.player.LocalPlayer p = minecraft.player;
@@ -344,6 +348,7 @@ public final class ChunkBridge {
                 || p.getOffhandItem().is(net.minecraft.world.item.Items.SHIELD)) f |= 128;
         if (!p.getOffhandItem().isEmpty()) f |= 256;
         if (p.isUsingItem()) f |= 512;
+        f |= mcport.rt.patch.TouchPatches.actionFlags(minecraft);
         return f;
     }
 
@@ -481,6 +486,13 @@ public final class ChunkBridge {
                 } catch (Throwable ignored) {
                 }
             }
+            // Touch play: Bedrock jumps up single blocks by itself on a phone.
+            if (mobile) {
+                try {
+                    minecraft.options.autoJump().set(Boolean.TRUE);
+                } catch (Throwable ignored) {
+                }
+            }
             // Clouds are part of the sky, not an optional effect. Older builds
             // forced them OFF because the texel-buffer lowering read the cloud
             // cells as unsigned bytes; that is fixed now, so restore the
@@ -528,9 +540,9 @@ public final class ChunkBridge {
         }
     }
 
-    @JSBody(script = "try { return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)"
-            + " || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 900); }"
-            + " catch (e) { return false; }")
+    /** Phones and tablets; iPadOS reports a Mac user agent, so heap.js's device profile decides. */
+    @JSBody(script = "return !!(window.__mcDevice && window.__mcDevice.mobile)"
+            + " || /iPhone|iPad|Android/i.test(navigator.userAgent);")
     private static native boolean isMobileBrowser();
 
     @JSBody(script = "try { return Number(new URLSearchParams(location.search).get('rd')) || 0; }"

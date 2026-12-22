@@ -146,16 +146,27 @@ jobs:
             tier: "2"
             throttle: "1"
             extra: ""
-          # The world on the page's thread (?server=page), as before the server worker became the
-          # desktop default; same scenario as macbook2018-seed.
-          - name: macbook2018-page
+          # An iPhone 11 in landscape Safari: its viewport, touch screen, user agent and phone defaults.
+          # Its A13 runs one thread at roughly 70% of this M1, hence the 1.5x slower page thread. Chrome
+          # stands in for Safari here (real iOS Safari: webgl2-check's simulator job).
+          - name: iphone11-worker
             os: macos-latest
             gpu: "1"
             world: default
             seed: "8675309"
-            tier: "1"
-            throttle: "2"
-            extra: "&server=page"
+            tier: ""
+            throttle: "1.5"
+            extra: "&server=worker&touch=1"
+            phone: "1"
+          - name: iphone11-page
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: ""
+            throttle: "1.5"
+            extra: "&server=page&touch=1"
+            phone: "1"
     name: ${{ matrix.name }}
     steps:
       - name: Check out repository
@@ -226,6 +237,7 @@ jobs:
           EXTRA: ${{ matrix.extra }}
           SEED: ${{ matrix.seed }}
           USE_GPU: ${{ matrix.gpu }}
+          PHONE: ${{ matrix.phone }}
         run: |
           set -euo pipefail
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
@@ -252,8 +264,11 @@ jobs:
           GPU_FLAG=""
           if [ "$USE_GPU" = "1" ] && [ "$(uname)" = "Darwin" ]; then GPU_FLAG="--gpu"; fi
           if [ "$(uname)" != "Darwin" ]; then export CHROME=/usr/bin/google-chrome; fi
-          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0&tier=${TIER}${EXTRA}" \
-            $GPU_FLAG \
+          if [ -n "${TIER:-}" ]; then EXTRA="&tier=${TIER}${EXTRA}"; fi
+          PHONE_FLAGS=""
+          if [ "${PHONE:-}" = "1" ]; then PHONE_FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check"; fi
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0${EXTRA}" \
+            $GPU_FLAG $PHONE_FLAGS \
             --emulate-focus \
             --cpu-throttle "$THROTTLE" \
             --window-size 1440,900 \
@@ -282,6 +297,6 @@ jobs:
           {
             echo "### ${{ matrix.name }}"
             echo '```'
-            grep -E "^(ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete|\\[SERVER\\] (stage|tps|world|worker|Java)" build/cdp.log | grep -v MWIMG | head -460 || true
+            grep -E "^(TOUCH|ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete|\\[SERVER\\] (stage|tps|world|worker|Java)" build/cdp.log | grep -v MWIMG | head -460 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

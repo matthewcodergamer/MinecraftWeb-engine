@@ -38,10 +38,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15]
+        include:
+          - { os: macos-26, ubo: block }
+          - { os: macos-26, ubo: plain }
+          - { os: macos-15, ubo: block }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
-    name: safari ${{ matrix.os }}
+    name: safari ${{ matrix.os }} ubo-${{ matrix.ubo }}
     steps:
       - uses: actions/checkout@v4
       - name: Download the Java client build
@@ -64,8 +67,8 @@ jobs:
           set -uo pipefail
           python3 -m http.server 8767 --directory build/web > /dev/null 2>&1 &
           for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
-          python3 scripts/safari_probe.py "http://127.0.0.1:8767/game.html?${WORLD_QUERY}" \
-            --minutes 20 --soak 180 --tag "gl2-${{ matrix.os }}" 2>&1 | tee build/safari.log
+          python3 scripts/safari_probe.py "http://127.0.0.1:8767/game.html?${WORLD_QUERY}&ubo=${{ matrix.ubo }}" \
+            --minutes 20 --soak 180 --tag "gl2-${{ matrix.os }}-${{ matrix.ubo }}" 2>&1 | tee build/safari.log
 
   chrome-m1:
     if: ${{ !github.event.inputs.jobs || github.event.inputs.jobs == 'all' || contains(format(' {0} ', github.event.inputs.jobs), ' chrome-m1 ') }}
@@ -111,7 +114,13 @@ jobs:
     if: ${{ !github.event.inputs.jobs || github.event.inputs.jobs == 'all' || contains(format(' {0} ', github.event.inputs.jobs), ' ios ') }}
     runs-on: macos-26
     timeout-minutes: 45
-    name: safari ios-simulator
+    # The simulator loses the WebGL context on any draw that reads a uniform block (ios-gltest), so the
+    # game runs with plain uniforms there. Both places the world can run, to compare memory.
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [worker, page]
+    name: safari ios-simulator server-${{ matrix.server }}
     steps:
       - uses: actions/checkout@v4
       - name: Download the Java client build
@@ -127,17 +136,14 @@ jobs:
         id: sim
         run: |
           set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "
-          import json,sys,re
-          d=json.load(sys.stdin)['devices']
-          best=None
-          for rt,devs in d.items():
-              if 'iOS' not in rt: continue
-              v=tuple(int(x) for x in re.findall(r'(\d+)', rt.split('iOS')[-1])[:2])
-              for dv in devs:
-                  if dv['name'].startswith('iPhone') and (best is None or v>best[0]):
-                      best=(v,dv['udid'],dv['name'],rt)
-          print(best[1]); print(best, file=sys.stderr)")
+          # an iPhone 11 on the newest iOS runtime installed
+          RT=$(xcrun simctl list runtimes -j | python3 -c "
+          import json,sys
+          r=[x for x in json.load(sys.stdin)['runtimes'] if x.get('isAvailable') and 'iOS' in x['name']]
+          r.sort(key=lambda x:[int(n) for n in x['version'].split('.')])
+          print(r[-1]['identifier'])")
+          UDID=$(xcrun simctl create probe11 com.apple.CoreSimulator.SimDeviceType.iPhone-11 "$RT")
+          echo "iPhone 11 on $RT: $UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
@@ -149,9 +155,17 @@ jobs:
           mkdir -p build/ios
           python3 -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
           for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
-          xcrun simctl openurl "$UDID" "http://127.0.0.1:8767/game.html?${WORLD_QUERY}"
+          xcrun simctl launch "$UDID" com.apple.mobilesafari > /dev/null 2>&1 || true
+          sleep 20
+          for try in 1 2 3 4; do
+            xcrun simctl openurl "$UDID" "http://127.0.0.1:8767/game.html?${WORLD_QUERY}&ubo=plain&server=${{ matrix.server }}" && break
+            echo "openurl failed (try $try)"; sleep 15
+          done
           for n in $(seq -w 1 30); do
             sleep 30
+            for pid in $(pgrep -f "com.apple.WebKit.(WebContent|GPU)"); do
+              echo "IOSMEM $n $(ps -o rss=,etime=,comm= -p "$pid" | awk '{printf "rssMB=%d up=%s %s", $1/1024, $2, $3}' | sed 's#/.*/##') $(footprint -p "$pid" 2>/dev/null | grep -m1 -oE 'Footprint: [0-9.]+ [KMG]B')"
+            done
             xcrun simctl io "$UDID" screenshot "build/ios/shot-$n.png" > /dev/null 2>&1 || true
             python3 - "$n" <<'PY'
           import re, sys, urllib.parse, json, base64, os
