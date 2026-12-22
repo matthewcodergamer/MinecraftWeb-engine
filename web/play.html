@@ -298,7 +298,7 @@
 <script src="native/layout-shaders.js?v=20261129a"></script>
 <script src="native/heap.js?v=20261201b"></script>
 <script src="native/natives.js?v=20261129a"></script>
-<script src="native/server-link.js?v=20261222a"></script>
+<script src="native/server-link.js?v=20261222b"></script>
 <script src="native/sdl.js?v=20261222a"></script>
 <script src="native/shaders.js?v=20261205a"></script>
 <script src="native/stb.js?v=20261129a"></script>
@@ -325,7 +325,7 @@ const WASM_BASE = 'https://huggingface.co/matthewcodergamer/minecraft-web-client
 // Bumped on every deployed client build. The Space CDN caches the module and
 // its runtime for a long time, so an unversioned URL can keep serving an old
 // wasm build after a deployment.
-const MC_BUILD = '20261222a';
+const MC_BUILD = '20261222b';
 // Cache Storage bucket for the two large client artifacts. bridge.js adds the
 // `mc-client-` prefix; bumping MC_BUILD changes the bucket, so a new client
 // never runs against stale bytes.

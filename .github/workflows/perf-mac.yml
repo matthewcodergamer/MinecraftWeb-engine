@@ -156,7 +156,7 @@ jobs:
             seed: "8675309"
             tier: ""
             throttle: "1.5"
-            extra: "&server=worker&touch=1"
+            extra: "&server=worker&touch=1&pacing=unlocked"
             phone: "1"
           - name: iphone11-page
             os: macos-latest
@@ -165,7 +165,16 @@ jobs:
             seed: "8675309"
             tier: ""
             throttle: "1.5"
-            extra: "&server=page&touch=1"
+            extra: "&server=page&touch=1&pacing=unlocked"
+            phone: "1"
+          - name: iphone11-page-rd3
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: ""
+            throttle: "1.5"
+            extra: "&server=page&touch=1&pacing=unlocked&rd=3"
             phone: "1"
     name: ${{ matrix.name }}
     steps:

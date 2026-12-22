@@ -503,6 +503,8 @@ def main():
                     help="fail if every soak FPS sample is below this value (0 disables; use on real GPUs)")
     ap.add_argument("--soak-screenshot", default="build/soak_end.png",
                     help="screenshot captured at the end of the soak (default build/soak_end.png)")
+    ap.add_argument("--heap-snapshot",
+                    help="after the soak, write a V8 heap snapshot here (read it with scripts/heap_by_class.py)")
     ap.add_argument("--cpu-profile",
                     help="after the soak, sample the renderer's main thread and write a Chrome CPU profile JSON here")
     ap.add_argument("--cpu-profile-seconds", type=float, default=20.0,
@@ -659,8 +661,14 @@ def main():
 
         cast = {"on": False, "n": 0, "index": None}
 
+        heap_out = {"file": None}
+
         def pump(msg):
             m = msg.get("method")
+            if m == "HeapProfiler.addHeapSnapshotChunk":
+                if heap_out["file"]:
+                    heap_out["file"].write(msg["params"]["chunk"])
+                return
             if m == "Page.screencastFrame":
                 params = msg.get("params", {})
                 try:
@@ -1293,6 +1301,11 @@ def main():
                       ev("w.__mcSDL.canvas.width + 'x' + w.__mcSDL.canvas.height + ' css ' + w.innerWidth + 'x' + w.innerHeight"),
                       ev("JSON.stringify(w.__mcTouchState)")), flush=True)
                 shot("touch_world.png")
+                # the walk before this ended against something: turn around first (0.36 degrees a pixel)
+                touch("touchStart", (1, W * .25, H * .3))
+                for i in range(1, 26):
+                    touch("touchMove", (1, W * .25 + i * 20, H * .3)); pump_for(0.03)
+                touch("touchEnd"); pump_for(0.8)
                 before = pos()
                 sx, sy = center("#mt-stick")
                 size = json.loads(ev("JSON.stringify(d.querySelector('#mt-stick').getBoundingClientRect().width)"))
@@ -2357,6 +2370,15 @@ def main():
                     break
             if assert_ok:
                 assert_ok = run_soak()
+            if assert_ok and a.heap_snapshot:
+                try:
+                    with open(a.heap_snapshot, "w") as heap_out["file"]:
+                        ws.call("HeapProfiler.takeHeapSnapshot", {"reportProgress": False, "captureNumericValue": False},
+                                pump=pump, timeout_sec=1500)
+                    print("heap snapshot: {:.0f} MB".format(os.path.getsize(a.heap_snapshot) / 1e6), flush=True)
+                except Exception as exc:
+                    print("heap snapshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                heap_out["file"] = None
             if assert_ok:
                 run_cpu_profile()
             if assert_ok:

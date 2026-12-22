@@ -13,12 +13,54 @@
 (function () {
   let params;
   try { params = new URLSearchParams(location.search); } catch (e) { params = new URLSearchParams(''); }
-  // On by default on desktops (?server=page turns it off, ?server=worker forces it). Phones keep
-  // the world on the page until the second WebAssembly instance is measured on them.
+  // On by default (?server=page turns it off, ?server=worker forces it). On phones it takes an
+  // iPhone 11 from about 25 to 39 FPS but needs some 30% more memory, and iOS kills a tab that uses
+  // too much: Safari then reloads the page with no error. So a phone starts with the worker and
+  // steps down after such a reload: 1 = the world on the page, 2 = also render distance 2.
+  // (heap.js's device profile decides what a phone is: a laptop with a touch screen is not one.)
   const mode = params.get('server');
-  // (heap.js's device profile: a Windows laptop with a touch screen is not a phone)
   const phone = !!(globalThis.__mcDevice && globalThis.__mcDevice.mobile);
-  const enabled = mode === 'worker' || (mode !== 'page' && !phone && typeof Worker === 'function');
+  const level = phone && mode !== 'worker' && mode !== 'page' ? phoneLevel() : 0;
+  const enabled = mode === 'worker' || (mode !== 'page' && level === 0 && typeof Worker === 'function');
+
+  /** The step this phone is on, one further when the last visit was cut off in the middle of a world. */
+  function phoneLevel() {
+    const RUN = 'mw_phone_run', LEVEL = 'mw_phone_level', WEEK = 7 * 86400e3;
+    let at = 0;
+    try {
+      const saved = JSON.parse(localStorage.getItem(LEVEL) || 'null');
+      if (saved && Date.now() - saved.t < WEEK) at = Math.min(2, saved.level | 0);
+      const run = JSON.parse(localStorage.getItem(RUN) || 'null');
+      localStorage.removeItem(RUN);
+      // A visit that ends normally clears its record, and one sent to the background marks it, so a
+      // record that still says "in a world, on screen" belongs to a tab the browser killed.
+      if (run && run.world && run.visible && Date.now() - run.t < 120e3) {
+        at = Math.min(2, (run.level | 0) + 1);
+        localStorage.setItem(LEVEL, JSON.stringify({ level: at, t: Date.now() }));
+        console.warn('[SERVER] the last game was cut off (out of memory?); phone level ' + at);
+      }
+    } catch (e) { return at; /* no storage: always start from the top */ }
+    const inWorld = () => / level=true/.test(' ' + ((globalThis.__mc && globalThis.__mc['boot-state']) || ''));
+    let world = false;
+    const mark = () => {
+      world = world || !!globalThis.__mcServerLink.stage || inWorld();
+      if (!world) return;
+      try { localStorage.setItem(RUN, JSON.stringify({ level: at, world: true, visible: !document.hidden, t: Date.now() })); } catch (e) { /* full */ }
+    };
+    const timer = setInterval(mark, 2000);
+    document.addEventListener('visibilitychange', mark);
+    addEventListener('pagehide', () => { clearInterval(timer); try { localStorage.removeItem(RUN); } catch (e) { /* gone */ } });
+    addEventListener('pageshow', (e) => { if (e.persisted) setInterval(mark, 2000); });
+    if (at >= 2) {
+      try {
+        const u = new URL(location.href);
+        u.searchParams.set('rd', '2');
+        history.replaceState(history.state, '', u.href);
+        params = u.searchParams;
+      } catch (e) { /* keep the default distance */ }
+    }
+    return at;
+  }
   const pipe = globalThis.__mcPipe = {
     items: [],
     waiters: [],
