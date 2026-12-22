@@ -479,6 +479,10 @@ def main():
     ap.add_argument("--assert-js", action="append", default=[], help="JavaScript expression that must be truthy after the wait condition")
     ap.add_argument("--viewport", help="emulate a CSS viewport, e.g. 414x896")
     ap.add_argument("--dpr", type=float, default=2.0, help="device scale factor for --viewport")
+    ap.add_argument("--touch", action="store_true",
+                    help="with --viewport: emulate an iPhone's touch screen and user agent")
+    ap.add_argument("--touch-check", action="store_true",
+                    help="after the soak, play with the on-screen touch controls and report what they did")
     ap.add_argument("--gpu", action="store_true", help="use the real GPU instead of SwiftShader")
     ap.add_argument("--quiet", action="store_true", help="do not stream console output")
     ap.add_argument("--state-every", type=float, default=15.0,
@@ -775,6 +779,12 @@ def main():
                 # desktop-sized one (promo screenshots at 1920x1080) stays desktop.
                 "mobile": width < 900,
             }, pump=pump)
+        if a.touch:
+            ws.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5}, pump=pump)
+            ws.call("Emulation.setUserAgentOverride", {
+                "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 "
+                             "(KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1",
+                "platform": "iPhone"}, pump=pump)
         if a.emulate_focus:
             ws.call("Emulation.setFocusEmulationEnabled", {"enabled": True}, pump=pump)
         if a.cpu_throttle and a.cpu_throttle > 1.0:
@@ -1255,6 +1265,70 @@ def main():
             except Exception as exc:
                 print("walk screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
 
+        def run_touch_check():
+            """Uses the Bedrock touch controls like a thumb would and prints TOUCH lines."""
+            def ev(expr):
+                return js_value("(() => { const w = document.getElementById('mc-brain').contentWindow; "
+                                "const d = w.document; return " + expr + "; })()", timeout_sec=30)
+            def center(sel, fy=0.5):
+                return json.loads(ev("JSON.stringify((r => [r.x + r.width / 2, r.y + r.height * %s])"
+                                     "(d.querySelector(%s).getBoundingClientRect()))" % (fy, json.dumps(sel))))
+            def touch(kind, *pts):
+                ws.call("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [
+                    {"x": x, "y": y, "id": i} for i, x, y in pts]}, pump=pump, timeout_sec=30)
+            def tap(x, y, hold=0.08):
+                touch("touchStart", (1, x, y)); pump_for(hold); touch("touchEnd")
+            def screen():
+                return ev("(/(?:^| )screen=(\\S+)/.exec(String((w.__mc || {})['boot-state'] || '')) || [])[1]")
+            def pos():
+                return json.loads(ev("JSON.stringify((e => [e.x, e.y, e.z, e.flags])(w.__mcEye || {}))"))
+            def shot(name):
+                try:
+                    capture("build/" + name)
+                except Exception as exc:
+                    print("touch screenshot failed: " + str(exc), flush=True)
+            W, H = json.loads(ev("JSON.stringify([w.innerWidth, w.innerHeight])"))
+            try:
+                print("TOUCH shown={} canvas={} state={}".format(ev("d.getElementById('mt').classList.contains('on')"),
+                      ev("w.__mcSDL.canvas.width + 'x' + w.__mcSDL.canvas.height + ' css ' + w.innerWidth + 'x' + w.innerHeight"),
+                      ev("JSON.stringify(w.__mcTouchState)")), flush=True)
+                shot("touch_world.png")
+                before = pos()
+                sx, sy = center("#mt-stick")
+                size = json.loads(ev("JSON.stringify(d.querySelector('#mt-stick').getBoundingClientRect().width)"))
+                touch("touchStart", (1, sx, sy)); touch("touchMove", (1, sx, sy - size / 4)); pump_for(3)
+                jx, jy = center("#mt .joystick [data-role=jump]")
+                touch("touchStart", (1, sx, sy - size / 4), (2, jx, jy)); pump_for(0.4)
+                air = pos()
+                touch("touchEnd"); pump_for(0.6)
+                after = pos()
+                print("TOUCH stick 3s: {} -> {} moved {:.1f} blocks; y while jumping {:.2f}".format(
+                    before, after, ((after[0] - before[0]) ** 2 + (after[2] - before[2]) ** 2) ** 0.5, air[1]), flush=True)
+                tap(*center("#mt-inv")); pump_for(1.5)
+                print("TOUCH inventory button -> screen", screen(), "close shown", ev("d.getElementById('mt-x').classList.contains('on')"), flush=True)
+                shot("touch_inventory.png")
+                tap(*center("#mt-x")); pump_for(1.5)
+                print("TOUCH close -> screen", screen(), flush=True)
+                # look down with a drag, then mine what is under the finger, away from the screen center
+                touch("touchStart", (1, W * .6, H * .3))
+                for i in range(12):
+                    touch("touchMove", (1, W * .6, H * .3 + i * H * .03)); pump_for(0.05)
+                touch("touchEnd"); pump_for(0.5)
+                fx, fy = W * .42, H * .55
+                touch("touchStart", (1, fx, fy)); pump_for(0.9)
+                print("TOUCH hold: aim", ev("JSON.stringify(w.__mcTouchState)"), "flags", pos()[3], flush=True)
+                shot("touch_mine.png")
+                pump_for(3); touch("touchEnd"); pump_for(1)
+                shot("touch_mined.png")
+                tap(*center("#mt-pause")); pump_for(1.5)
+                print("TOUCH menu button -> screen", screen(), flush=True)
+                shot("touch_pause.png")
+                js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', true)")
+                js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', false)")
+                pump_for(1)
+            except Exception as exc:
+                print("TOUCH failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+
         def run_soak():
             """Keep the page running and sample the presented-frame rate.
 
@@ -1397,6 +1471,8 @@ def main():
                 run_walk()
             if perf_diag and "smoke-world=1" not in a.url:
                 run_cpu_bound_soak()
+            if a.touch_check:
+                run_touch_check()
             if a.min_fps > 0 and measured < a.min_fps:
                 print("SOAK FPS FAIL: {:.1f} < {:.1f}".format(measured, a.min_fps), flush=True)
                 return False

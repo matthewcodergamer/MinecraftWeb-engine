@@ -360,15 +360,57 @@
         data = await this.loadLocal(def);
       }
       this.stats.bytes += data.byteLength;
-      const decoded = await new Promise((resolve, reject) => {
-        try {
-          this.ctx.decodeAudioData(data.slice(0), resolve, reject);
-        } catch (error) {
-          reject(error);
-        }
-      });
+      const decoded = await this.decode(data);
       this.stats.decoded++;
       return decoded;
+    }
+
+    /**
+     * Ogg Vorbis bytes to an AudioBuffer. Safari on iPhone and iPad has no Vorbis decoder in Web Audio
+     * ("EncodingError: Decoding failed"), so the first failure switches to a WebAssembly one.
+     */
+    async decode(data) {
+      if (!this.softwareVorbis) {
+        try {
+          return await new Promise((resolve, reject) => {
+            const promise = this.ctx.decodeAudioData(data.slice(0), resolve, reject);
+            // Safari also rejects the promise it returns next to the callbacks; left alone, that
+            // unhandled rejection stopped the whole game with "Failed to start".
+            if (promise && promise.catch) promise.catch(() => {});
+          });
+        } catch (error) {
+          const head = new Uint8Array(data, 0, Math.min(4, data.byteLength));
+          if (String.fromCharCode.apply(null, head) !== 'OggS') throw error;
+          if (!this.softwareVorbis) this.softwareVorbis = this.loadVorbis();
+        }
+      }
+      const run = (this.vorbisQueue || Promise.resolve()).catch(() => {}).then(async () => {
+        const decoder = await this.softwareVorbis;
+        const pcm = await decoder.decodeFile(new Uint8Array(data));
+        await decoder.reset();
+        if (!pcm.samplesDecoded) throw new Error('empty sound');
+        const buffer = this.ctx.createBuffer(pcm.channelData.length, pcm.samplesDecoded, pcm.sampleRate);
+        pcm.channelData.forEach((samples, i) => buffer.getChannelData(i).set(samples.subarray(0, pcm.samplesDecoded)));
+        return buffer;
+      });
+      this.vorbisQueue = run;   // one decoder, one file at a time
+      return run;
+    }
+
+    loadVorbis() {
+      const loading = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'vendor/ogg-vorbis-decoder.min.js';
+        script.onload = () => {
+          const decoder = new window['ogg-vorbis-decoder'].OggVorbisDecoder();
+          decoder.ready.then(() => resolve(decoder), reject);
+        };
+        script.onerror = () => reject(new Error('Vorbis decoder failed to load'));
+        document.head.appendChild(script);
+      });
+      loading.catch(() => {});
+      console.log('[audio-java] no native Ogg Vorbis: using the WebAssembly decoder');
+      return loading;
     }
 
     listener() {

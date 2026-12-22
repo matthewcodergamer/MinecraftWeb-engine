@@ -114,6 +114,8 @@
         maxDrawBuffers: gl.getParameter(gl.MAX_DRAW_BUFFERS),
       };
       ALIGN = W.limits.uboAlign;
+      // On by default: in Safari it cut the time spent in GL calls from 35 to 5 ms a frame; in Chrome the two are equal.
+      PLAIN_UBO = !/[?&]ubo=block/.test((globalThis.location && location.search) || '');
       TBW = W.limits.maxTex >= 4096 ? 4096 : 2048;
       TBW_SHIFT = TBW === 4096 ? 12 : 11;
       W.vao = gl.createVertexArray();
@@ -998,6 +1000,7 @@
       });
       void tb;
     }
+    if (PLAIN_UBO) s = plainBlocks(s);
     let head = GLSL_HEADER;
     if (texelBuffers.size) head += 'ivec2 mc_tb(int i) { return ivec2(i & ' + (TBW - 1) + ', i >> ' + TBW_SHIFT + '); }\n';
     if (stage === 'vertex' && !W.ext.clip) {
@@ -1007,6 +1010,57 @@
       if (s !== before) s += '\nvoid main() { mc_main(); gl_Position.z = 2.0 * gl_Position.z - gl_Position.w; }\n';
     }
     return head + s;
+  }
+
+  // ---- Uniform blocks as plain uniform arrays (?ubo=plain|block).
+  // `layout(std140) uniform B { mat4 M; vec4 C; int I; }` becomes `uniform highp vec4 mcU_B[n]`
+  // (plus an ivec4 twin for the integer members) and one macro per member that reads its std140
+  // slot, so the bytes Java wrote are passed unchanged with uniform4fv. Safari on the iOS Simulator
+  // loses the WebGL context on the first draw that reads any uniform block (see
+  // scripts/ios_gltest.html); the game can only run there with plain uniforms.
+  const STD140 = { float: [4, 4, 'f'], int: [4, 4, 'i'], uint: [4, 4, 'u'], bool: [4, 4, 'b'],
+    vec2: [8, 8, 'f'], vec3: [16, 12, 'f'], vec4: [16, 16, 'f'], ivec2: [8, 8, 'i'], ivec3: [16, 12, 'i'], ivec4: [16, 16, 'i'],
+    uvec2: [8, 8, 'u'], uvec3: [16, 12, 'u'], uvec4: [16, 16, 'u'], mat2: [16, 32, 'm'], mat3: [16, 48, 'm'], mat4: [16, 64, 'm'] };
+  let PLAIN_UBO = false;
+  /** Rewrites every uniform block of the source; throws when a block has a member it cannot place. */
+  function plainBlocks(src) {
+    return src.replace(/(?:layout\s*\([^)]*\)\s*)?\buniform\s+(\w+)\s*\{([^}]*)\}\s*;/g, (all, block, body) => {
+      const text = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      let off = 0, ints = false;
+      const defs = [];
+      for (const decl of text.split(';').map((d) => d.trim()).filter(Boolean)) {
+        const m = /^(?:(?:highp|mediump|lowp)\s+)?(\w+)\s+(.+)$/s.exec(decl);
+        const ty = m && STD140[m[1]];
+        if (!ty) throw new Error('uniform block ' + block + ': cannot lower "' + decl + '"');
+        for (const name of m[2].split(',').map((n) => n.trim())) {
+          if (!/^\w+$/.test(name)) throw new Error('uniform block ' + block + ': cannot lower "' + name + '"');
+          off = Math.ceil(off / ty[0]) * ty[0];
+          const slot = off >> 4, first = (off & 15) >> 2;
+          const count = Number(/[234]$/.exec(m[1]) || 1);
+          const u = 'mcU_' + block, iu = 'mcI_' + block;
+          let e;
+          if (ty[2] === 'm') {
+            const sw = '.xyzw'.slice(0, count + 1);
+            const cols = [];
+            for (let c = 0; c < count; c++) cols.push(u + '[' + (slot + c) + ']' + (count === 4 ? '' : sw));
+            e = m[1] + '(' + cols.join(', ') + ')';
+          } else {
+            const sw = '.' + 'xyzw'.slice(first, first + count);
+            if (ty[2] === 'f') e = u + '[' + slot + ']' + (count === 4 ? '' : sw);
+            else {
+              ints = true;
+              const v = iu + '[' + slot + ']' + (count === 4 ? '' : sw);
+              e = ty[2] === 'i' ? v : ty[2] === 'b' ? '(' + v + ' != 0)' : m[1] + '(' + v + ')';
+            }
+          }
+          defs.push('#define ' + name + ' ' + e);
+          off += ty[1];
+        }
+      }
+      const n = Math.max(1, Math.ceil(off / 16));
+      return '\nuniform highp vec4 mcU_' + block + '[' + n + '];\n'
+        + (ints ? 'uniform highp ivec4 mcI_' + block + '[' + n + '];\n' : '') + defs.join('\n') + '\n';
+    });
   }
 
   // ---- GLSL ES repair: desktop GLSL converts int to float implicitly, GLSL ES does not.
@@ -1019,6 +1073,9 @@
     const rx = /\b(u?int|[iu]vec[234])\s+([A-Za-z_]\w*)\s*(?=[;,=)\[])/g;
     let m;
     while ((m = rx.exec(src))) if (!out.has(m[2])) out.set(m[2], m[1]);
+    // integer members of blocks lowered by plainBlocks
+    const mx = /^#define (\w+) \(?mcI_\w+\[\d+\](?:\.(\w+))?$/gm;
+    while ((m = mx.exec(src))) { const c = m[2] ? m[2].length : 4; out.set(m[1], c === 1 ? 'int' : 'ivec' + c); }
     out.set('gl_VertexID', 'int');
     out.set('gl_InstanceID', 'int');
     return out;
@@ -1277,7 +1334,18 @@
     gl.useProgram(p.prog);
     st.prog = p.prog;
     p.desc.uniforms.forEach((u, i) => {
-      if (u.type === 'UNIFORM_BUFFER') {
+      if (u.type === 'UNIFORM_BUFFER' && PLAIN_UBO) {
+        const f = gl.getUniformLocation(p.prog, 'mcU_' + u.name + '[0]'), n = gl.getUniformLocation(p.prog, 'mcI_' + u.name + '[0]');
+        if (!f && !n) return;
+        // both arrays span the whole block, but the linker may trim the unused end of either
+        let slots = 0;
+        for (let k = 0, c = gl.getProgramParameter(p.prog, gl.ACTIVE_UNIFORMS); k < c; k++) {
+          const a = gl.getActiveUniform(p.prog, k);
+          if (a && (a.name === 'mcU_' + u.name + '[0]' || a.name === 'mcI_' + u.name + '[0]')) slots = Math.max(slots, a.size);
+        }
+        const ints = new Int32Array(slots * 4);
+        p.ubos.push({ i, size: slots * 16, f, n, ints, floats: new Float32Array(ints.buffer), set: false });
+      } else if (u.type === 'UNIFORM_BUFFER') {
         const idx = gl.getUniformBlockIndex(p.prog, u.name);
         if (idx !== gl.INVALID_INDEX && idx !== 0xffffffff) {
           gl.uniformBlockBinding(p.prog, idx, i);
@@ -1471,6 +1539,22 @@
     return tb;
   }
 
+  /** Plain-uniform mode: the block's bytes from the buffer's CPU copy, sent only when they changed for this program. */
+  function plainBlock(u, b, off) {
+    const base = b.chunk ? b.chunk.shadow : b.shadow;
+    if (!base) return false;
+    const src = H().i32, at = (base + off) >>> 2, w = u.ints;
+    const n = Math.min(w.length, ((b.chunk ? b.chunk.size : b.size) - off) >> 2);
+    let k = 0;
+    if (u.set) while (k < n && w[k] === src[at + k]) k++;
+    if (u.set && k >= n) return true;
+    for (; k < n; k++) w[k] = src[at + k];
+    u.set = true;
+    if (u.f) W.gl.uniform4fv(u.f, u.floats);
+    if (u.n) W.gl.uniform4iv(u.n, u.ints);
+    return true;
+  }
+
   /** Bind uniforms and textures for the pipeline's next draw; false when the draw must be skipped. */
   function bindResources(p) {
     const gl = W.gl, obj = W.obj;
@@ -1481,6 +1565,7 @@
       const b = obj[uA[i]];
       if (!b) return false;
       const off = uB[i];
+      if (PLAIN_UBO) { if (!plainBlock(p.ubos[k], b, off)) return false; continue; }
       let size = Math.max(uC[i], p.ubos[k].size);
       size = Math.min(Math.ceil(size / 16) * 16, (b.chunk ? b.chunk.size : b.size) - off);
       let glb = b.glbuf, boff = off;

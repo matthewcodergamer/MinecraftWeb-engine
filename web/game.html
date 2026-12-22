@@ -3331,7 +3331,7 @@
             // play.html prefers the WebAssembly client and only downloads the
             // split JavaScript bundle when WASM is unavailable. Forward the
             // explicit engine switches so QA can still force either backend.
-            let brainQuery = 'play.html?embedded=1&stats=0&v=20261217c';
+            let brainQuery = 'play.html?embedded=1&stats=0&v=20261222a';
             // Mobs are part of the game again. Natural spawning is capped by
             // the integrated server's gamerules, so this restores normal
             // survival without the old boot-time swarm. Low-end/QA runs can
@@ -3365,8 +3365,10 @@
             if (params.get('transient') === 'keep') brainQuery += '&transient=keep';
             if (params.get('gpu') === 'webgl2') brainQuery += '&gpu=webgl2';
             if (params.get('gltime') === '1') brainQuery += '&gltime=1';
+            if (params.get('ubo') === 'plain' || params.get('ubo') === 'block') brainQuery += '&ubo=' + params.get('ubo');
             if (params.get('server') === 'worker' || params.get('server') === 'page') brainQuery += '&server=' + params.get('server');
             if (params.get('gldebug') === '1') brainQuery += '&gldebug=1';
+            for (const key of ['touch', 'touchLayout']) if (params.has(key)) brainQuery += '&' + key + '=' + encodeURIComponent(params.get(key));
             // Browser shaders: ?shaders=1/0 sets (and saves) the toggle in the game frame.
             if (params.get('shaders') === '1' || params.get('shaders') === '0') brainQuery += '&shaders=' + params.get('shaders');
             // QA: start a world with a fixed seed straight from the title screen

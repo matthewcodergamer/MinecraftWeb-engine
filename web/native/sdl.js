@@ -64,15 +64,17 @@
     const bias = Math.min(1, Math.max(0.5, Number(globalThis.__mcScaleBias) || storedBias));
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
-    const mobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
+    const mobile = !!(globalThis.__mcDevice && globalThis.__mcDevice.mobile) || /iPhone|iPad|Android/i.test(navigator.userAgent);
     if (mobile) {
-      // A 1440p phone framebuffer is 3.7 MP; the Java client submits the whole
-      // frame every tick, so a mid-range mobile GPU cannot fill that at 30 fps.
-      // Start near 1.6 MP (roughly 850p wide) instead of waiting ~20 s for the
-      // adaptive bias to walk down from full resolution. The bias can still
-      // lower or raise it from here.
+      // Java picks the largest GUI scale that leaves 320x240 GUI pixels. At one device pixel per CSS
+      // pixel a phone in landscape is 330-410 pixels high, so it got GUI scale 1: an 18 px hotbar and
+      // 8 px text. Give the short side just enough pixels for scale 2 (640x480), which draws the GUI
+      // as large as Java allows on that screen; the image is sharper too, and still around 0.5 MP,
+      // well inside what an iPhone 11 fills at 30+ fps. The adaptive bias never goes below it, or
+      // the GUI would shrink in the middle of a game.
+      const guiScale2 = Math.max(640 / w, 480 / h);
       const mobileBudget = Math.sqrt(1_600_000 / (w * h));
-      return Math.max(0.5, Math.min(dpr, 1.0, mobileBudget) * bias);
+      return Math.min(Math.max(dpr, 1), Math.max(guiScale2, Math.min(1.0, mobileBudget) * bias));
     }
     // A Retina desktop window at DPR 2 spends four times the fill rate of the
     // same window at DPR 1. The Java client records every draw on the CPU and
@@ -89,7 +91,7 @@
     const oldScale = state.scale;
     state.scale = computeScale();
     const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
-    const pw = Math.max(1, Math.round(w * state.scale)), ph = Math.max(1, Math.round(h * state.scale));
+    const pw = Math.max(1, Math.ceil(w * state.scale - 1e-6)), ph = Math.max(1, Math.ceil(h * state.scale - 1e-6));
     const cssChanged = w !== state.cssW || h !== state.cssH;
     const pixelChanged = pw !== state.pixelW || ph !== state.pixelH;
     if (!initial && !cssChanged && !pixelChanged && state.scale === oldScale) return;
