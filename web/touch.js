@@ -389,6 +389,9 @@
 
   // ---------------------------------------------------------------- buttons
   const held = new Map();   // pointerId -> { el, keys, mouse }
+  // When the finger really touched or lifted. During a slow frame events wait in a queue, so the
+  // clock at handling time made quick taps look like holds.
+  let touchedAt = 0;
   let lastForward = 0;
   function setPressed(el, on) {
     el.classList.toggle('pressed', on);
@@ -407,7 +410,7 @@
     if (el.id === 'mt-pause') {
       // Holding the menu button cycles the control mode; a tap pauses.
       setPressed(el, true);
-      held.set(id, { el, keys: [], mouse: -1, at: performance.now(), pause: true });
+      held.set(id, { el, keys: [], mouse: -1, at: touchedAt, pause: true });
       return;
     }
     if (el.dataset.toggle) {
@@ -438,7 +441,7 @@
     if (h.drop) { clearTimeout(h.drop); return; }
     if (h.pause) {
       setPressed(h.el, false);
-      if (performance.now() - h.at > 650) {
+      if (touchedAt - h.at > 650) {
         const order = Object.keys(MODES);
         setScheme(order[(order.indexOf(scheme) + 1) % order.length]);
         toast('Control Mode: ' + MODES[scheme]);
@@ -552,7 +555,7 @@
   }
   const click = (b) => { button(b, true); setTimeout(() => button(b, false), 60); };
   function beginLook(e) {
-    const l = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, holding: false, timer: 0, button: -1, again: 0 };
+    const l = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: touchedAt, moved: false, holding: false, timer: 0, button: -1, again: 0 };
     l.timer = setTimeout(() => {
       if (l.moved) return;
       l.holding = true;
@@ -588,7 +591,7 @@
       dropAim(120);
       return;
     }
-    if (!cancel && !l.moved && performance.now() - l.t < TAP_MS) {
+    if (!cancel && !l.moved && touchedAt - l.t < TAP_MS) {
       if (scheme === 'crosshair') { click(2); return; }
       const serial = aimSerial;
       whenPicked(l.t, () => {
@@ -602,6 +605,7 @@
 
   root.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    touchedAt = e.timeStamp;
     try { root.setPointerCapture(e.pointerId); } catch (err) { /* old Safari */ }
     if (e.target.closest('#mt-stick')) { stickStart(e); return; }
     const el = e.target.closest('.b, .t, #mt-inv, #mt-act');
@@ -626,7 +630,7 @@
     if (held.has(e.pointerId)) { slideTo(e.pointerId, e.clientX, e.clientY); return; }
     moveLook(e);
   }, { passive: true });
-  const up = (e) => { stickEnd(e.pointerId); release(e.pointerId); endLook(e.pointerId, e.type === 'pointercancel'); };
+  const up = (e) => { touchedAt = e.timeStamp; stickEnd(e.pointerId); release(e.pointerId); endLook(e.pointerId, e.type === 'pointercancel'); };
   root.addEventListener('pointerup', up, { passive: true });
   root.addEventListener('pointercancel', up, { passive: true });
   root.addEventListener('contextmenu', (e) => e.preventDefault());
