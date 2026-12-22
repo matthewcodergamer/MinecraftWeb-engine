@@ -1323,6 +1323,9 @@ def main():
                 tap(*center("#mt-pause")); pump_for(1.5)
                 print("TOUCH menu button -> screen", screen(), flush=True)
                 shot("touch_pause.png")
+                js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', true)")
+                js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', false)")
+                pump_for(1)
             except Exception as exc:
                 print("TOUCH failed: {}: {}".format(type(exc).__name__, exc), flush=True)
 

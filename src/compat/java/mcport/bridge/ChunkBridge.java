@@ -513,7 +513,8 @@ public final class ChunkBridge {
             }
             // ?tutorial=0 skips the new-player tutorial toasts (screenshots, demos).
             try {
-                if ("0".equals(requestedTutorial())) {
+                // Its hints name a mouse and keyboard ("Use your mouse to turn"), so phones skip it too.
+                if (mobile || "0".equals(requestedTutorial())) {
                     minecraft.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);
                 }
             } catch (Throwable ignored) {
