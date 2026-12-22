@@ -503,6 +503,8 @@ def main():
                     help="fail if every soak FPS sample is below this value (0 disables; use on real GPUs)")
     ap.add_argument("--soak-screenshot", default="build/soak_end.png",
                     help="screenshot captured at the end of the soak (default build/soak_end.png)")
+    ap.add_argument("--heap-snapshot",
+                    help="after the soak, write a V8 heap snapshot here (read it with scripts/heap_by_class.py)")
     ap.add_argument("--cpu-profile",
                     help="after the soak, sample the renderer's main thread and write a Chrome CPU profile JSON here")
     ap.add_argument("--cpu-profile-seconds", type=float, default=20.0,
@@ -659,8 +661,14 @@ def main():
 
         cast = {"on": False, "n": 0, "index": None}
 
+        heap_out = {"file": None}
+
         def pump(msg):
             m = msg.get("method")
+            if m == "HeapProfiler.addHeapSnapshotChunk":
+                if heap_out["file"]:
+                    heap_out["file"].write(msg["params"]["chunk"])
+                return
             if m == "Page.screencastFrame":
                 params = msg.get("params", {})
                 try:
@@ -2357,6 +2365,15 @@ def main():
                     break
             if assert_ok:
                 assert_ok = run_soak()
+            if assert_ok and a.heap_snapshot:
+                try:
+                    with open(a.heap_snapshot, "w") as heap_out["file"]:
+                        ws.call("HeapProfiler.takeHeapSnapshot", {"reportProgress": False, "captureNumericValue": False},
+                                pump=pump, timeout_sec=1500)
+                    print("heap snapshot: {:.0f} MB".format(os.path.getsize(a.heap_snapshot) / 1e6), flush=True)
+                except Exception as exc:
+                    print("heap snapshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+                heap_out["file"] = None
             if assert_ok:
                 run_cpu_profile()
             if assert_ok:

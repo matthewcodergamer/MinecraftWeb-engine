@@ -1,0 +1,51 @@
+name: Java heap by class
+
+# Boots a fixed-seed world with the iPhone defaults and prints what fills the Java heap, by class
+# and by the class that holds it (scripts/heap_by_class.py). Memory is what limits phones.
+on:
+  push:
+    branches: ["ci/heap"]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run id of a passing "Verify real Minecraft client in browser" run (the wasm build)
+        required: true
+      query:
+        description: Extra query string (e.g. server=worker)
+        required: false
+        default: "server=page"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  heap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: artifact
+          run-id: ${{ github.event.inputs.run_id || '51136107837' }}
+          github-token: ${{ github.token }}
+      - name: Boot, create the world, snapshot the heap
+        env:
+          Q: ${{ github.event.inputs.query || 'server=page' }}
+          CHROME: /usr/bin/google-chrome
+        run: |
+          set -uo pipefail
+          pip install --quiet numpy || pip install --quiet --break-system-packages numpy
+          mkdir -p build/web && cp -R web/. build/web/ && cp artifact/* build/web/
+          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
+          for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8766/game.html && break; sleep 1; done
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&touch=1&scale=0.4&seed=8675309&name=CI8675309&type=normal&mode=survival&${Q}" \
+            --viewport 808x331 --dpr 2 --touch --emulate-focus --timeout 2400 --soak-seconds 60 \
+            --soak-screenshot build/soak.png --heap-snapshot build/world.heapsnapshot \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "wait=window.__mc && document.body.classList.contains('java-ui')" --actions-timeout 1500 \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            2>&1 | grep -v "^MWIMG" | tail -60
+          python3 scripts/heap_by_class.py build/world.heapsnapshot 90
