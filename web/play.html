@@ -306,7 +306,7 @@
 <script src="gpu/webgl2.js?v=20261222a"></script>
 <script src="bridge.js"></script>
 <script src="touch.js?v=20261222a"></script>
-<script src="native/audio.js?v=20261206a"></script>
+<script src="native/audio.js?v=20261222a"></script>
 <script>
 // Host page of the browser port: loads the client jar's resources (packed from the user's own installation),
 // initialises the WebAssembly shader toolchain and the WebGPU device, then starts the real
@@ -443,6 +443,13 @@ window.addEventListener('unhandledrejection', (e) => {
   const text = String((e.reason && (e.reason.name + ': ' + e.reason.message)) || e.reason || '');
   if (/pointer\s*lock|user activation|document is not focused/i.test(text)) {
     console.warn('Ignoring non-fatal pointer lock rejection: ' + text);
+    e.preventDefault();
+    return;
+  }
+  // Sounds are never worth stopping the game for: a file the browser cannot decode, or playback
+  // it refuses before the first tap.
+  if (/^(EncodingError|NotAllowedError|AbortError|NotSupportedError)\b/.test(text)) {
+    console.warn('Ignoring non-fatal media rejection: ' + text);
     e.preventDefault();
     return;
   }

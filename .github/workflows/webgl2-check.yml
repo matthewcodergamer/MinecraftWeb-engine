@@ -135,7 +135,12 @@ jobs:
           run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
       - name: Stage the site with error capture and a state beacon
-        run: bash scripts/stage_probe.sh --beacon
+        run: |
+          bash scripts/stage_probe.sh --beacon
+          # what the site serves: without the debug names (half of the module)
+          python3 scripts/strip_wasm_names.py --help | head -20
+          W=build/web/minecraft-java-edition-v26.3.wasm
+          python3 scripts/strip_wasm_names.py "$W" "$W.s" && mv "$W.s" "$W"; ls -la "$W"
       - name: Boot an iPhone simulator
         id: sim
         run: |
@@ -170,6 +175,10 @@ jobs:
             for pid in $(pgrep -f "com.apple.WebKit.(WebContent|GPU)"); do
               echo "IOSMEM $n $(ps -o rss=,etime=,comm= -p "$pid" | awk '{printf "rssMB=%d up=%s %s", $1/1024, $2, $3}' | sed 's#/.*/##') $(footprint -p "$pid" 2>/dev/null | grep -m1 -oE 'Footprint: [0-9.]+ [KMG]B')"
             done
+            case $((10#$n)) in 1|2|3|5|8|12|20)
+              P=$(for q in $(pgrep -f "com.apple.WebKit.WebContent"); do echo "$(ps -o rss= -p $q) $q"; done | sort -n | tail -1 | awk '{print $2}')
+              vmmap -summary "$P" 2>/dev/null | sed -n '/REGION TYPE/,/TOTAL/p' | awk '$0 ~ /[0-9]M|[0-9]G|REGION|TOTAL/' | cut -c1-120 | sed "s/^/IOSVM $n /" ;;
+            esac
             xcrun simctl io "$UDID" screenshot "build/ios/shot-$n.png" > /dev/null 2>&1 || true
             python3 - "$n" <<'PY'
           import re, sys, urllib.parse, json, base64, os
@@ -199,6 +208,20 @@ jobs:
               print('MWIMG-BEGIN ios-%s.jpg %d' % (sys.argv[1], len(data)), flush=True)
               for i in range(0, len(enc), 8000): print('MWIMG ' + enc[i:i + 8000], flush=True)
               print('MWIMG-END ios-%s.jpg' % sys.argv[1], flush=True)
+          PY
+          done
+      - name: Crash reports of the browser's processes
+        if: always()
+        run: |
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*WebKit* ~/Library/Logs/DiagnosticReports/*GPU* 2>/dev/null | head -3); do
+            echo "CRASH $f"
+            python3 - "$f" <<'PY'
+          import json, sys
+          raw = open(sys.argv[1], errors='replace').read().split('\n', 1)
+          j = json.loads(raw[1])
+          print('CRASH', raw[0][:300]); print('CRASH', json.dumps(j.get('exception')), json.dumps(j.get('termination'))[:400], json.dumps(j.get('asi'))[:800])
+          t = [x for x in j['threads'] if x.get('triggered')][0]
+          for fr in t['frames'][:25]: print('CRASH  ', j['usedImages'][fr['imageIndex']].get('name'), fr.get('symbol'), fr.get('symbolLocation'))
           PY
           done
 

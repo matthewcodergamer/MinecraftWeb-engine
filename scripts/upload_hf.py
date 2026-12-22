@@ -279,6 +279,8 @@ def main() -> int:
         # WebGL2 backend (Safari before macOS 26 / iOS 26) and the server worker.
         ("gpu/webgl2.js", "gpu/webgl2.js"),
         ("native/server-link.js", "native/server-link.js"),
+        # Vorbis decoder for Safari on iPhone and iPad (native/audio.js).
+        ("vendor/ogg-vorbis-decoder.min.js", "vendor/ogg-vorbis-decoder.min.js"),
         ("native/server-worker.js", "native/server-worker.js"),
         ("gpu/atmosphere/cloud_water.png", "gpu/atmosphere/cloud_water.png"),
         ("gpu/atmosphere/the_noise.png", "gpu/atmosphere/the_noise.png"),
