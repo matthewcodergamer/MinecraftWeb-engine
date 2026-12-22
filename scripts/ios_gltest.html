@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebGL2 stage test</title>
+<style>html,body{margin:0;background:#000;color:#fff;font:14px monospace}canvas{width:100vw;height:70vh;display:block}#log{white-space:pre-wrap;padding:6px}</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="log"></div>
+<script>
+// Runs the WebGL2 operations the game's first frames use, one stage at a time, and reports through
+// GET /__gltest?d=... (the CI web server logs every request). Finds which step, if any, makes Safari
+// on the iOS Simulator lose the context. ?mem=600 first allocates and touches that many MiB.
+(function () {
+  const q = new URLSearchParams(location.search);
+  const logEl = document.getElementById('log');
+  const out = { t0: Date.now(), stages: [], lost: null, info: null, ua: navigator.userAgent, dpr: devicePixelRatio };
+  function send() {
+    out.t = Date.now() - out.t0;
+    try { fetch('/__gltest?d=' + encodeURIComponent(JSON.stringify(out)), { cache: 'no-store' }).catch(() => {}); } catch (e) {}
+    logEl.textContent = JSON.stringify(out, null, 1).slice(0, 4000);
+  }
+  window.addEventListener('error', (e) => { out.jsError = String(e.message); send(); });
+  const keep = [];
+  const memMiB = +(q.get('mem') || 0);
+  for (let i = 0; i < memMiB; i += 64) {
+    const a = new Uint8Array(64 << 20);
+    for (let j = 0; j < a.length; j += 4096) a[j] = j & 255;
+    keep.push(a);
+  }
+  out.memMiB = memMiB;
+
+  const c = document.getElementById('c');
+  const r = c.getBoundingClientRect();
+  c.width = Math.round(r.width * devicePixelRatio);
+  c.height = Math.round(r.height * devicePixelRatio);
+  const gl = c.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false,
+    premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+  if (!gl) { out.lost = 'no webgl2'; send(); return; }
+  c.addEventListener('webglcontextlost', (e) => { e.preventDefault(); out.lost = 'lost in ' + cur + ' at frame ' + frame; send(); });
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  out.info = {
+    renderer: String((dbg && gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER)),
+    maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE), uboAlign: gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT),
+    maxUBO: gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE), canvas: c.width + 'x' + c.height,
+    exts: gl.getSupportedExtensions(),
+  };
+  const clip = q.get('clip') === '0' ? null : gl.getExtension('EXT_clip_control');
+  gl.getExtension('EXT_color_buffer_float');
+  gl.getExtension('KHR_parallel_shader_compile');
+  out.info.clip = !!clip;
+  send();
+
+  function prog(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+  const VS = `#version 300 es
+layout(location=0) in vec3 Position;
+layout(location=1) in vec4 Color;
+layout(std140) uniform Projection { mat4 ProjMat; };
+layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; vec3 ModelOffset; mat4 TextureMat; };
+out vec4 vertexColor;
+void main(){ gl_Position = ProjMat * ModelViewMat * vec4(Position + ModelOffset, 1.0); vertexColor = Color * ColorModulator; }`;
+  const FS = `#version 300 es
+precision highp float;
+in vec4 vertexColor; out vec4 fragColor;
+void main(){ fragColor = vertexColor; }`;
+  const VS0 = `#version 300 es
+layout(location=0) in vec3 Position; layout(location=1) in vec4 Color; out vec4 vc;
+void main(){ gl_Position = vec4(Position, 1.0); vc = Color; }`;
+  const FS0 = `#version 300 es
+precision highp float; in vec4 vc; out vec4 o; void main(){ o = vc; }`;
+
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+  const verts = new Float32Array([-0.8, -0.8, 0.5, 1, 0, 0, 1, 0.8, -0.8, 0.5, 0, 1, 0, 1, 0, 0.8, 0.5, 0, 0, 1, 1]);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2]), gl.STATIC_DRAW);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+  let p0, p1, fbo, colorTex, depthTex, ubo, uboA, uboB, fw = 402, fh = 714;
+  // ?ubo=big (1 MiB buffer, 256-aligned ranges), max (16 KiB buffer), big16 (16-byte offsets), base
+  // (one exact-size buffer per block, bindBufferBase); ?nodraw=1 binds without drawing.
+  const uboMode = q.get('ubo') || 'big';
+  const noDraw = q.get('nodraw') === '1';
+  const uboSize = uboMode === 'max' ? 16384 : 1 << 20;
+  out.ubo = uboMode + (noDraw ? '/nodraw' : '');
+  const stages = [
+    ['clear', () => {}, () => { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clearColor(0.1, 0.2, 0.3, 1); gl.clear(gl.COLOR_BUFFER_BIT); }],
+    ['triangle', () => { p0 = prog(VS0, FS0); }, () => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, c.width, c.height);
+      gl.clear(gl.COLOR_BUFFER_BIT); gl.useProgram(p0); gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+    }],
+    ['clipcontrol', () => { if (clip) clip.clipControlEXT(clip.LOWER_LEFT_EXT, clip.ZERO_TO_ONE_EXT); }, () => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clear(gl.COLOR_BUFFER_BIT); gl.useProgram(p0); gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+    }],
+    ['fbo-d32f', () => {
+      fw = Math.round(r.width); fh = Math.round(r.height);
+      colorTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, colorTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, fw, fh);
+      depthTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, depthTex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, q.get('depth') === '24' ? gl.DEPTH_COMPONENT24 : gl.DEPTH_COMPONENT32F, fw, fh);
+      fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+      out.fboStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    }, () => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, fw, fh);
+      gl.clearColor(0.2, 0.1, 0.1, 1); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST); gl.useProgram(p0); gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0); gl.disable(gl.DEPTH_TEST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(0, 0, fw, fh, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.COLOR_BUFFER_BIT,
+        fw === gl.drawingBufferWidth && fh === gl.drawingBufferHeight ? gl.NEAREST : gl.LINEAR);
+    }],
+    ['ubo', () => {
+      p1 = prog(VS, FS);
+      gl.uniformBlockBinding(p1, gl.getUniformBlockIndex(p1, 'Projection'), 0);
+      gl.uniformBlockBinding(p1, gl.getUniformBlockIndex(p1, 'DynamicTransforms'), 1);
+      ubo = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, ubo); gl.bufferData(gl.UNIFORM_BUFFER, uboSize, gl.DYNAMIC_DRAW);
+      if (uboMode === 'base') {
+        uboA = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, uboA); gl.bufferData(gl.UNIFORM_BUFFER, 64, gl.DYNAMIC_DRAW);
+        uboB = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, uboB); gl.bufferData(gl.UNIFORM_BUFFER, 160, gl.DYNAMIC_DRAW);
+      }
+    }, (f) => {
+      const id0 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+      if (uboMode === 'base') {
+        const d = new Float32Array(40); d.set(id0, 0); d.set([1, 1, 1, 1], 16); d.set(id0, 24);
+        gl.bindBuffer(gl.UNIFORM_BUFFER, uboA); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, id0);
+        gl.bindBuffer(gl.UNIFORM_BUFFER, uboB); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, d);
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, uboA); gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, uboB);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, fw, fh);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.useProgram(p1); if (!noDraw) gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.blitFramebuffer(0, 0, fw, fh, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+        return;
+      }
+      const align = uboMode === 'big16' ? 16 : Math.max(256, out.info.uboAlign);
+      const id = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+      const dyn = new Float32Array(16 + 4 + 4 + 16); dyn.set(id, 0); dyn.set([1, 1, 1, 1], 16); dyn.set(id, 24);
+      const o0 = (f * 2 * align) % (uboSize - 2 * align), o1 = o0 + align;
+      gl.bindBuffer(gl.UNIFORM_BUFFER, ubo);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, o0, id); gl.bufferSubData(gl.UNIFORM_BUFFER, o1, dyn);
+      gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, ubo, o0, 64); gl.bindBufferRange(gl.UNIFORM_BUFFER, 1, ubo, o1, 160);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, fw, fh);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.useProgram(p1); if (!noDraw) gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(0, 0, fw, fh, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    }],
+    ['texupload', () => {}, (f) => {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 512, 512);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(512 * 512 * 4).fill(f & 255));
+      gl.deleteTexture(t);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(0, 0, fw, fh, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    }],
+  ];
+  let si = -1, frame = 0, cur = 'init', stageFrames = 0;
+  function next() {
+    si++;
+    if (si >= stages.length) { out.done = true; send(); return false; }
+    cur = stages[si][0]; stageFrames = 0;
+    try { stages[si][1](); } catch (e) { out.stages.push({ name: cur, setupError: String(e.message || e) }); send(); return false; }
+    return true;
+  }
+  next();
+  function tick() {
+    if (out.lost) return;
+    frame++; stageFrames++;
+    try { stages[si][2](frame); } catch (e) { out.stages.push({ name: cur, drawError: String(e.message || e) }); send(); return; }
+    if (stageFrames >= 120) {
+      out.stages.push({ name: cur, frames: stageFrames, glError: gl.getError(), lost: gl.isContextLost() });
+      send();
+      if (!next()) return;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+  setInterval(send, 5000);
+})();
+</script>
+</body>
+</html>
