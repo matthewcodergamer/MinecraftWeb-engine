@@ -167,6 +167,15 @@ jobs:
             throttle: "1.5"
             extra: "&server=page&touch=1"
             phone: "1"
+          - name: iphone11-page-rd3
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: ""
+            throttle: "1.5"
+            extra: "&server=page&touch=1&rd=3"
+            phone: "1"
     name: ${{ matrix.name }}
     steps:
       - name: Check out repository
