@@ -1,0 +1,63 @@
+"""Opens a page in Safari on the booted simulator and prints the memory of its processes and the page's own state."""
+import json, re, subprocess, sys, time, urllib.parse
+
+udid, url, seconds, label = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
+LOG = "build/ios/server.log"
+sh = lambda c, t=60: subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t).stdout
+sh("xcrun simctl terminate %s com.apple.mobilesafari" % udid)
+time.sleep(3)
+skip = len(open(LOG, errors="replace").read())
+before = set(re.findall(r"^\s*(\d+)", sh("ps -axo pid,command | grep 'WebKit.*WebContent' | grep -v grep"), re.M))
+sh("xcrun simctl openurl %s '%s'" % (udid, url))
+start = time.time()
+peak, shots, seen, gone = {}, 0, {}, []
+
+def state():
+    text = open(LOG, errors="replace").read()[skip:]
+    found = re.findall(r"/__probe\?d=(\S+)", text)
+    if not found:
+        return "no state yet", len(re.findall(r'"GET /game.html', text))
+    d = json.loads(urllib.parse.unquote(found[-1]))
+    host, brain = d.get("host") or {}, d.get("brain") or {}
+    return "{} | {} | {} | frame {} heap {} | {}".format(d.get("t"), host.get("javaStage") or d.get("stage"), re.sub(r"net\.minecraft\.client\.gui\.screens\.", "", str(brain.get("boot"))[:110]),
+        (d.get("gl2") or {}).get("frame"), brain.get("heapMB"), re.sub(r"\s+", " ", str(host.get("text") or d.get("text") or ""))[-90:]), len(re.findall(r'"GET /(?:game|only).html', text))
+
+def number(text):
+    m = re.search(r"([\d.]+)\s*([KMG]?)B?", text)
+    return float(m[1]) * {"": 1 / 1048576, "K": 1 / 1024, "M": 1, "G": 1024}[m[2]] if m else 0
+
+last_detail = 0
+while time.time() - start < seconds:
+    procs = re.findall(r"^\s*(\d+)\s+(.*)$", sh("ps -axo pid,command | grep 'com.apple.WebKit' | grep -v grep"), re.M)
+    row, now = [], time.time() - start
+    alive = set()
+    for pid, command in procs:
+        kind = "page" if "WebContent" in command else "gpu" if ".GPU" in command else None
+        if not kind or pid in before and kind == "page":
+            continue
+        alive.add(pid)
+        out = sh("footprint -p %s 2>/dev/null" % pid)
+        m = re.search(r"phys_footprint:\s*(.*)", out) or re.search(r"Footprint:\s*([\d.]+ [KMG]?B)", out)
+        p = re.search(r"phys_footprint_peak:\s*(.*)", out)
+        mb, top = number(m[1]) if m else 0, number(p[1]) if p else 0
+        key = kind + " " + pid
+        seen[pid] = key
+        peak[key] = max(peak.get(key, 0), mb, top)
+        if mb > 60 or kind == "gpu":
+            row.append("{} {:.0f} (peak {:.0f})".format(key, mb, peak[key]))
+        if kind == "page" and mb > last_detail + 250:
+            last_detail = mb
+            print("MEMDETAIL {} at {:.0f} s, {:.0f} MB:".format(label, now, mb))
+            for line in [l for l in out.splitlines() if re.search(r"\d+ [KMG]?B", l)][:16]:
+                print("MEMDETAIL    ", re.sub(r"\s+", " ", line)[:120])
+    for pid in [p for p in seen if p not in alive]:
+        gone.append(seen.pop(pid))
+        print("MEM {} {:.0f} s: PROCESS GONE {}".format(label, now, gone[-1]))
+    s, loads = state()
+    print("MEM {} {:5.0f} s: {} | page loads {} | {}".format(label, now, ", ".join(row) or "-", loads, s), flush=True)
+    if int(now / 30) > shots:
+        shots = int(now / 30)
+        sh("xcrun simctl io %s screenshot build/ios/%s-%02d.png" % (udid, label, shots))
+    time.sleep(2.5)
+pages = {k: v for k, v in peak.items() if k.startswith("page")}
+print("MEMPEAK {}: page {:.0f} MB, gpu {:.0f} MB, processes gone {}".format(label, max(pages.values(), default=0), max((v for k, v in peak.items() if k.startswith("gpu")), default=0), gone))

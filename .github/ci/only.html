@@ -1,0 +1,12 @@
+<!doctype html><meta name=viewport content="width=device-width"><title>module only</title><p id=t>start</p><script>
+// The game's module alone: downloaded, compiled, kept. What it costs before a single line of the game runs.
+const say = (s) => { document.getElementById('t').textContent = s; new Image().src = '/__probe?d=' + encodeURIComponent(JSON.stringify({ t: Math.round(performance.now()), stage: s, text: s })); };
+(async () => {
+  try {
+    say('compiling');
+    window.m = await WebAssembly.compileStreaming(fetch('minecraft-java-edition-v26.3.wasm'), { builtins: ['js-string'], importedStringConstants: '\'' });
+    say('compiled, waiting');
+    setTimeout(() => say('compiled for 20 s'), 20000);
+  } catch (e) { say('failed: ' + e); }
+})();
+</script>
