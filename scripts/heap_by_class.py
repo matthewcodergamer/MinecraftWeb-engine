@@ -5,7 +5,7 @@ usage: heap_by_class.py file.heapsnapshot [rows]
 
 HEAPCLASS lines: self size summed by node name. HEAPOWNER lines: every object's self size credited
 to the nearest object of a game or library class on its shortest path from the GC roots, so arrays,
-strings and hash nodes count for whoever keeps them.
+strings and hash nodes count for whoever keeps them. HEAPBUFFER lines: the large plain buffers.
 """
 import json
 import mmap
@@ -79,6 +79,17 @@ def main():
         size[(owner < 0) & (parent >= 0)].sum() / 1048576, size[parent < 0].sum() / 1048576))
     for i in np.argsort(-ob)[:rows]:
         print("HEAPOWNER {:8.1f} MB  {}".format(ob[i] / 1048576, strings[i][:120]))
+    # The large plain buffers, each with what leads to it: JavaScript objects have no game class.
+    kinds = [i for i, s in enumerate(strings) if s in ("system / JSArrayBufferData", "system / ExternalStringData")]
+    big = np.flatnonzero(np.isin(name, kinds) & (size > 256 * 1024))
+    print("HEAPBUFFER {} buffers over 256 KB, {:.1f} MB of {:.1f} MB".format(
+        len(big), size[big].sum() / 1048576, sum(by[i] for i in kinds) / 1048576))
+    for i in big[np.argsort(-size[big])][:60]:
+        chain, at = [], parent[i]
+        while at > 0 and len(chain) < 9:
+            chain.append(strings[name[at]][:40])
+            at = parent[at]
+        print("HEAPBUFFER {:8.2f} MB  {}".format(size[i] / 1048576, " < ".join(chain)))
 
 
 if __name__ == "__main__":
