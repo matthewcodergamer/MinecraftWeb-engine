@@ -290,6 +290,7 @@ def main() -> int:
         ("native/layout.js", "native/layout.js"),
         ("native/layout-shaders.js", "native/layout-shaders.js"),
         ("native/audio.js", "native/audio.js"),
+        ("native/download.js", "native/download.js"),
         ("native/loading.js", "native/loading.js"),
         ("native/natives.js", "native/natives.js"),
         ("native/sdl.js", "native/sdl.js"),

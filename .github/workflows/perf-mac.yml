@@ -237,6 +237,12 @@ jobs:
             nproc; free -m | head -2
           fi
 
+      # What a deployed page downloads (web/native/download.js). The verify workflow covers the raw files.
+      - name: Pack the downloads
+        run: |
+          python3 scripts/pack_downloads.py build/web/play.html build/web/minecraft-java-edition-v26.3.wasm \
+            build/web/minecraft-java-edition-v26.3-assets.bin build/web 6
+
       - name: Measure ${{ matrix.name }}
         env:
           MW_PERF_DIAG: "1"

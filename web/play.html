@@ -298,10 +298,11 @@
 <script src="native/layout-shaders.js?v=20261129a"></script>
 <script src="native/heap.js?v=20261201b"></script>
 <script src="native/natives.js?v=20261129a"></script>
-<script src="native/server-link.js?v=20261222b"></script>
+<script src="native/server-link.js?v=20261223b"></script>
 <script src="native/sdl.js?v=20261222a"></script>
 <script src="native/shaders.js?v=20261205a"></script>
-<script src="native/stb.js?v=20261129a"></script>
+<script src="native/stb.js?v=20261223b"></script>
+<script src="native/download.js?v=20261223b"></script>
 <script src="gpu/webgpu.js?v=20261205b"></script>
 <script src="gpu/webgl2.js?v=20261222a"></script>
 <script src="bridge.js"></script>
@@ -326,11 +327,16 @@ const WASM_BASE = 'https://huggingface.co/matthewcodergamer/minecraft-web-client
 // Bumped on every deployed client build. The Space CDN caches the module and
 // its runtime for a long time, so an unversioned URL can keep serving an old
 // wasm build after a deployment.
-const MC_BUILD = '20261223a';
+const MC_BUILD = '20261223b';
 // Cache Storage bucket for the two large client artifacts. bridge.js adds the
 // `mc-client-` prefix; bumping MC_BUILD changes the bucket, so a new client
 // never runs against stale bytes.
 const CLIENT_CACHE = MC_BUILD;
+// The gzip copies of both downloads (native/download.js), started right away. Null when this build
+// has none, for example on a plain local server: the page then loads the raw files as before.
+const packedDownloads = window.__mcDownload && params.get('packed') !== '0'
+  ? __mcDownload.manifest(MC_BUILD, [/^(127\.0\.0\.1|localhost|\[?::1\]?)$/.test(location.hostname) ? './' : WASM_BASE])
+  : Promise.resolve(null);
 if (embedded) document.documentElement.classList.add('embedded');
 if (window.mcBridge && mcBridge.configureAssetCache) mcBridge.configureAssetCache(CLIENT_CACHE);
 
@@ -460,8 +466,25 @@ window.addEventListener('unhandledrejection', (e) => {
 /* The two artifacts download in parallel on desktop. Weight their progress by
    real size so the bar follows total bytes instead of jumping backwards when
    the smaller archive finishes first. */
-const DL_WEIGHT_ASSETS = 64.7;
-const DL_WEIGHT_WASM = 111.9;
+let DL_WEIGHT_ASSETS = 64.7;
+let DL_WEIGHT_WASM = 111.9;
+packedDownloads.then((packed) => {
+  if (!packed) return;
+  DL_WEIGHT_ASSETS = packed.assets.size;
+  DL_WEIGHT_WASM = packed.wasm.size;
+});
+/** Progress of one packed download; both run at once, so the text shows their sum. */
+const packedBytes = {};
+function packedProgress(kind) {
+  return (got, size, cached) => {
+    packedBytes[kind] = cached ? 0 : got;
+    downloadBar(kind, got / size);
+    const mb = (n) => (n / 1048576).toFixed(0);
+    const sum = (packedBytes.assets || 0) + (packedBytes.wasm || 0);
+    if (cached) msg('Loading Minecraft from this device\u2026');
+    else msg('Downloading Minecraft ' + mb(sum) + ' / ' + mb(DL_WEIGHT_ASSETS + DL_WEIGHT_WASM) + ' MiB');
+  };
+}
 const downloadState = { assets: 0, wasm: 0 };
 function downloadBar(kind, fraction) {
   downloadState[kind] = Math.max(downloadState[kind] || 0, Math.max(0, Math.min(1, fraction || 0)));
@@ -792,7 +815,23 @@ async function loadWasmBrain() {
   const wasmSources = mustUseLocalBuild ? [localWasm, remoteWasm] : [remoteWasm, localWasm];
   let teavm = null;
   let lastWasmError = null;
-  for (const source of wasmSources) {
+  const packed = await packedDownloads;
+  if (packed) {
+    try {
+      const module = await __mcDownload.compile(packed.wasm, packedProgress('wasm'));
+      // TeaVM's loader compiles what it is given; hand it the module that is already compiled.
+      const compile = WebAssembly.compile;
+      WebAssembly.compile = function (given) {
+        return given && given.__mcModule ? Promise.resolve(given.__mcModule) : compile.apply(this, arguments);
+      };
+      try { teavm = await TeaVM.wasmGC.load({ __mcModule: module }, options); } finally { WebAssembly.compile = compile; }
+      window.__mcWasmUrl = new URL(packed.wasm.path, packed.wasm.base).href;
+      __mcDownload.dropOldCopies();
+    } catch (error) {
+      console.warn('packed module failed; loading the raw file', error);
+    }
+  }
+  for (const source of teavm ? [] : wasmSources) {
     try {
       teavm = await loadWasmModule(source, options);
       window.__mcWasmUrl = new URL(source, location.href).href;
@@ -942,7 +981,15 @@ async function loadResources() {
   const sources = ['minecraft-java-edition-v26.3-assets.bin', HF_BASE + 'minecraft-java-edition-v26.3-assets.bin'];
   let buf = null;
   let lastError = null;
-  for (const source of sources) {
+  const packed = await packedDownloads;
+  if (packed) {
+    try {
+      buf = await __mcDownload.buffer(packed.assets, packedProgress('assets'));
+    } catch (error) {
+      console.warn('packed resource archive failed; loading the raw file', error);
+    }
+  }
+  for (const source of buf ? [] : sources) {
     try {
       buf = await fetchWithProgress(source, 'Loading game resources', 0, 0.6, true);
       break;
@@ -1012,7 +1059,8 @@ function installMemoryWatch() {
     const deviceMemory = Number(navigator.deviceMemory) || 0;
     const touch = (navigator.maxTouchPoints || 0) > 1
       || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-    const parallelBoot = !touch && (deviceMemory === 0 || deviceMemory > 4);
+    // The packed downloads never hold a second copy of anything, so every device overlaps them.
+    const parallelBoot = !!(await packedDownloads) || (!touch && (deviceMemory === 0 || deviceMemory > 4));
     const resourcesPromise = loadResources();
     resourcesPromise.catch(() => { /* reported by the await below */ });
     let brainPromise = null;

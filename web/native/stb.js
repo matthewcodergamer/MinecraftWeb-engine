@@ -15,35 +15,68 @@
   const DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
   const CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
-  /** Canonical Huffman table: counts per length + symbols sorted by code. */
-  function buildTree(lengths, n) {
-    const counts = new Uint16Array(16), offs = new Uint16Array(16), symbols = new Uint16Array(n);
-    for (let i = 0; i < n; i++) counts[lengths[i]]++;
+  /**
+   * Huffman decoding tables, refilled for every block. `fast` maps the next FAST bits of input to
+   * (symbol << 4 | code length) for codes that short; `counts` and `symbols` (sorted by code)
+   * decode the rare longer ones bit by bit.
+   */
+  const FAST = 9, FAST_MASK = (1 << FAST) - 1;
+  const newTree = (n) => ({ fast: new Uint16Array(1 << FAST), counts: new Uint16Array(16), symbols: new Uint16Array(n) });
+  const OFFS = new Uint16Array(16), CODES = new Uint16Array(16);
+  function buildTree(t, lengths, from, n) {
+    const { fast, counts, symbols } = t;
+    counts.fill(0);
+    fast.fill(0);
+    for (let i = 0; i < n; i++) counts[lengths[from + i]]++;
     counts[0] = 0;
-    for (let i = 1; i < 16; i++) offs[i] = offs[i - 1] + counts[i - 1];
-    for (let i = 0; i < n; i++) if (lengths[i]) symbols[offs[lengths[i]]++] = i;
-    return { counts, symbols };
+    OFFS[0] = CODES[0] = 0;
+    for (let i = 1, code = 0; i < 16; i++) {
+      OFFS[i] = OFFS[i - 1] + counts[i - 1];
+      code = (code + counts[i - 1]) << 1;
+      CODES[i] = code;
+    }
+    for (let i = 0; i < n; i++) {
+      const len = lengths[from + i];
+      if (!len) continue;
+      symbols[OFFS[len]++] = i;
+      if (len <= FAST) {
+        let code = CODES[len]++, reversed = 0;
+        for (let k = 0; k < len; k++) { reversed = (reversed << 1) | (code & 1); code >>= 1; }
+        const entry = (i << 4) | len;
+        for (let k = reversed; k <= FAST_MASK; k += 1 << len) fast[k] = entry;
+      }
+    }
+    return t;
   }
 
-  const FIXED_L = (() => { const l = new Uint8Array(288); l.fill(8, 0, 144); l.fill(9, 144, 256); l.fill(7, 256, 280); l.fill(8, 280, 288); return buildTree(l, 288); })();
-  const FIXED_D = (() => { const l = new Uint8Array(30); l.fill(5); return buildTree(l, 30); })();
+  const FIXED_L = (() => { const l = new Uint8Array(288); l.fill(8, 0, 144); l.fill(9, 144, 256); l.fill(7, 256, 280); l.fill(8, 280, 288); return buildTree(newTree(288), l, 0, 288); })();
+  const FIXED_D = (() => { const l = new Uint8Array(30); l.fill(5); return buildTree(newTree(30), l, 0, 30); })();
+  const TREE_L = newTree(320), TREE_D = newTree(320), TREE_C = newTree(19);
+  const LENGTHS = new Uint8Array(640), CODE_LENGTHS = new Uint8Array(19);
 
   function inflate(src, expected) {
-    let out = new Uint8Array(expected || src.length * 4 + 1024), op = 0;
+    const end = src.length;
+    let out = new Uint8Array(expected || end * 4 + 1024), op = 0;
     let pos = 0, bitbuf = 0, bitcnt = 0;
-    const need = (n) => { if (op + n > out.length) { const o = new Uint8Array(Math.max(out.length * 2, op + n)); o.set(out); out = o; } };
+    const grow = (n) => { const o = new Uint8Array(Math.max(out.length * 2, op + n)); o.set(out); out = o; };
+    const refill = () => { while (bitcnt <= 22 && pos < end) { bitbuf |= src[pos++] << bitcnt; bitcnt += 8; } };
     const bits = (n) => {
-      while (bitcnt < n) { if (pos >= src.length) throw new Error('inflate: unexpected end'); bitbuf |= src[pos++] << bitcnt; bitcnt += 8; }
+      if (bitcnt < n) { refill(); if (bitcnt < n) throw new Error('inflate: unexpected end'); }
       const v = bitbuf & ((1 << n) - 1);
       bitbuf >>>= n; bitcnt -= n;
       return v;
     };
+    /** The next symbol; the caller has refilled, so 15 bits are there unless the input ends. */
     const decode = (t) => {
-      let code = 0, first = 0, index = 0;
-      for (let len = 1; len < 16; len++) {
-        code |= bits(1);
-        const count = t.counts[len];
-        if (code - count < first) return t.symbols[index + (code - first)];
+      const e = t.fast[bitbuf & FAST_MASK];
+      let len = e & 15;
+      if (len !== 0 && len <= bitcnt) { bitbuf >>>= len; bitcnt -= len; return e >> 4; }
+      const counts = t.counts;
+      for (let code = 0, first = 0, index = 0, rest = bitbuf, k = 1; k < 16; k++) {
+        if (k > bitcnt) throw new Error('inflate: unexpected end');
+        code |= rest & 1; rest >>>= 1;
+        const count = counts[k];
+        if (code - count < first) { bitbuf >>>= k; bitcnt -= k; return t.symbols[index + (code - first)]; }
         index += count; first += count; first <<= 1; code <<= 1;
       }
       throw new Error('inflate: bad code');
@@ -53,10 +86,11 @@
       last = bits(1);
       const type = bits(2);
       if (type === 0) {
+        pos -= bitcnt >> 3;                    // whole bytes read ahead go back
         bitbuf = 0; bitcnt = 0;
         const len = src[pos] | (src[pos + 1] << 8);
         pos += 4;
-        need(len);
+        if (op + len > out.length) grow(len);
         out.set(src.subarray(pos, pos + len), op);
         pos += len; op += len;
         continue;
@@ -64,27 +98,36 @@
       let lt, dt;
       if (type === 1) { lt = FIXED_L; dt = FIXED_D; } else if (type === 2) {
         const hlit = bits(5) + 257, hdist = bits(5) + 1, hclen = bits(4) + 4;
-        const cl = new Uint8Array(19);
-        for (let i = 0; i < hclen; i++) cl[CLORDER[i]] = bits(3);
-        const ct = buildTree(cl, 19);
-        const lens = new Uint8Array(hlit + hdist);
+        CODE_LENGTHS.fill(0);
+        for (let i = 0; i < hclen; i++) CODE_LENGTHS[CLORDER[i]] = bits(3);
+        const ct = buildTree(TREE_C, CODE_LENGTHS, 0, 19);
+        const lens = LENGTHS.fill(0);
         for (let i = 0; i < hlit + hdist;) {
+          refill();
           const sym = decode(ct);
           if (sym < 16) lens[i++] = sym;
           else if (sym === 16) { const p = lens[i - 1]; for (let r = bits(2) + 3; r > 0; r--) lens[i++] = p; } else if (sym === 17) { i += bits(3) + 3; } else { i += bits(7) + 11; }
         }
-        lt = buildTree(lens.subarray(0, hlit), hlit);
-        dt = buildTree(lens.subarray(hlit), hdist);
+        lt = buildTree(TREE_L, lens, 0, hlit);
+        dt = buildTree(TREE_D, lens, hlit, hdist);
       } else throw new Error('inflate: bad block type');
+      const lfast = lt.fast;
       for (;;) {
-        const sym = decode(lt);
-        if (sym < 256) { need(1); out[op++] = sym; } else if (sym === 256) break; else {
+        if (bitcnt < 15) refill();
+        const e = lfast[bitbuf & FAST_MASK], el = e & 15;
+        let sym;
+        if (el !== 0 && el <= bitcnt) { bitbuf >>>= el; bitcnt -= el; sym = e >> 4; } else sym = decode(lt);
+        if (sym < 256) {
+          if (op === out.length) grow(1);
+          out[op++] = sym;
+        } else if (sym === 256) break; else {
           const s = sym - 257;
           const len = LBASE[s] + bits(LEXT[s]);
+          if (bitcnt < 15) refill();
           const ds = decode(dt);
           const dist = DBASE[ds] + bits(DEXT[ds]);
-          need(len);
-          for (let i = 0; i < len; i++, op++) out[op] = out[op - dist];
+          if (op + len > out.length) grow(len);
+          for (const to = op + len; op < to; op++) out[op] = out[op - dist];
         }
       }
     } while (!last);
@@ -93,9 +136,31 @@
   globalThis.__mcInflate = inflate;
 
   // ------------------------------------------------------------------ PNG
-  function paeth(a, b, c) {
-    const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  /** Undoes a row's filter in place: `n` bytes at `at`, the previous row n + 1 bytes before them. */
+  function unfilter(raw, at, n, bpp, filter, hasPrevious) {
+    const end = at + n, up = n + 1;
+    switch (filter) {
+      case 1:
+        for (let i = at + bpp; i < end; i++) raw[i] = raw[i] + raw[i - bpp];
+        break;
+      case 2:
+        if (hasPrevious) for (let i = at; i < end; i++) raw[i] = raw[i] + raw[i - up];
+        break;
+      case 3:
+        for (let i = at; i < end; i++) {
+          raw[i] = raw[i] + (((i - at >= bpp ? raw[i - bpp] : 0) + (hasPrevious ? raw[i - up] : 0)) >> 1);
+        }
+        break;
+      case 4:
+        for (let i = at; i < end; i++) {
+          const left = i - at >= bpp;
+          const a = left ? raw[i - bpp] : 0, b = hasPrevious ? raw[i - up] : 0, c = left && hasPrevious ? raw[i - up - bpp] : 0;
+          const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+          raw[i] = raw[i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+        }
+        break;
+      default:
+    }
   }
 
   function decodePNG(u8) {
@@ -111,10 +176,14 @@
       if (type === 'IHDR') { w = dv.getUint32(p + 8); h = dv.getUint32(p + 12); depth = data[8]; ctype = data[9]; interlace = data[12]; } else if (type === 'PLTE') palette = data; else if (type === 'tRNS') trns = data; else if (type === 'IDAT') { idat.push(data); idatLen += len; } else if (type === 'IEND') break;
       p += 12 + len;
     }
-    const z = new Uint8Array(idatLen);
-    let zo = 0;
-    for (const d of idat) { z.set(d, zo); zo += d.length; }
+    let z = idat[0];
+    if (idat.length !== 1) {
+      z = new Uint8Array(idatLen);
+      let zo = 0;
+      for (const d of idat) { z.set(d, zo); zo += d.length; }
+    }
     const channels = [1, 0, 3, 1, 2, 0, 4][ctype];
+    if (!channels) throw new Error('bad PNG color type ' + ctype);
     const bpp = Math.max(1, (channels * depth) >> 3);           // bytes per complete pixel for filtering
     const rowBytes = (pw) => Math.ceil(pw * channels * depth / 8);
     const passes = interlace ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] : [[0, 0, 1, 1]];
@@ -124,49 +193,76 @@
       if (pw > 0 && ph > 0) expected += ph * (rowBytes(pw) + 1);
     }
     const raw = inflate(z.subarray(2), expected);   // skip the zlib header
+    if (raw.length < expected) throw new Error('PNG: not enough pixel data');
     const rgba = new Uint8Array(w * h * 4);
+    const palette32 = ctype === 3 ? new Uint8Array(1024) : null;
+    if (palette32) {
+      for (let i = 0; i < 256; i++) {
+        palette32[i * 4] = palette[i * 3]; palette32[i * 4 + 1] = palette[i * 3 + 1]; palette32[i * 4 + 2] = palette[i * 3 + 2];
+        palette32[i * 4 + 3] = trns && i < trns.length ? trns[i] : 255;
+      }
+    }
+    // The one color a tRNS chunk makes transparent in an image without a palette, as decoded below.
+    const clear = !trns ? -1 : ctype === 0 ? (depth === 16 ? (trns[0] << 8) | trns[1] : trns[1] * (depth < 8 ? 255 / ((1 << depth) - 1) : 1))
+      : ctype === 2 && depth === 8 ? (trns[1] << 16) | (trns[3] << 8) | trns[5] : -1;
     let rp = 0;
     for (const [x0, y0, dx, dy] of passes) {
       const pw = Math.ceil((w - x0) / dx), ph = Math.ceil((h - y0) / dy);
       if (pw <= 0 || ph <= 0) continue;
-      const rb = rowBytes(pw);
-      let prev = new Uint8Array(rb), cur = new Uint8Array(rb);
+      const rb = rowBytes(pw), samples = pw * channels;
+      const row = depth === 8 ? null : new Uint8Array(samples);
       for (let y = 0; y < ph; y++) {
         const f = raw[rp++];
-        cur.set(raw.subarray(rp, rp + rb));
+        unfilter(raw, rp, rb, bpp, f, y > 0);
+        // One byte per sample: `cur` from `at`. 16-bit samples keep their high byte.
+        let cur = raw, at = rp;
+        if (row !== null) {
+          cur = row; at = 0;
+          if (depth === 16) {
+            for (let i = 0, q = rp; i < samples; i++, q += 2) row[i] = raw[q];
+          } else {
+            const mask = (1 << depth) - 1, scale = ctype === 3 ? 1 : 255 / mask;   // 255, 85 or 17
+            for (let i = 0, bit = 0; i < samples; i++, bit += depth) row[i] = ((raw[rp + (bit >> 3)] >> (8 - depth - (bit & 7))) & mask) * scale;
+          }
+        }
+        let o = ((y0 + y * dy) * w + x0) * 4;
+        const step = dx * 4;
+        switch (ctype) {
+          case 0:
+            for (let x = 0; x < pw; x++, o += step) {
+              const v = cur[at + x];
+              rgba[o] = v; rgba[o + 1] = v; rgba[o + 2] = v;
+              rgba[o + 3] = clear >= 0 && (depth === 16 ? (raw[rp + x * 2] << 8) | raw[rp + x * 2 + 1] : v) === clear ? 0 : 255;
+            }
+            break;
+          case 2:
+            for (let x = 0; x < pw; x++, o += step, at += 3) {
+              const r = cur[at], g = cur[at + 1], b = cur[at + 2];
+              rgba[o] = r; rgba[o + 1] = g; rgba[o + 2] = b;
+              rgba[o + 3] = clear >= 0 && ((r << 16) | (g << 8) | b) === clear ? 0 : 255;
+            }
+            break;
+          case 3:
+            for (let x = 0; x < pw; x++, o += step) {
+              const i = cur[at + x] * 4;
+              rgba[o] = palette32[i]; rgba[o + 1] = palette32[i + 1]; rgba[o + 2] = palette32[i + 2]; rgba[o + 3] = palette32[i + 3];
+            }
+            break;
+          case 4:
+            for (let x = 0; x < pw; x++, o += step, at += 2) {
+              const v = cur[at];
+              rgba[o] = v; rgba[o + 1] = v; rgba[o + 2] = v; rgba[o + 3] = cur[at + 1];
+            }
+            break;
+          default:
+            if (step === 4) rgba.set(cur.subarray(at, at + samples), o);
+            else {
+              for (let x = 0; x < pw; x++, o += step, at += 4) {
+                rgba[o] = cur[at]; rgba[o + 1] = cur[at + 1]; rgba[o + 2] = cur[at + 2]; rgba[o + 3] = cur[at + 3];
+              }
+            }
+        }
         rp += rb;
-        for (let i = 0; i < rb; i++) {
-          const a = i >= bpp ? cur[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
-          switch (f) {
-            case 1: cur[i] = (cur[i] + a) & 255; break;
-            case 2: cur[i] = (cur[i] + b) & 255; break;
-            case 3: cur[i] = (cur[i] + ((a + b) >> 1)) & 255; break;
-            case 4: cur[i] = (cur[i] + paeth(a, b, c)) & 255; break;
-            default: break;
-          }
-        }
-        const oy = y0 + y * dy;
-        for (let x = 0; x < pw; x++) {
-          const o = ((oy * w) + x0 + x * dx) * 4;
-          let r, g, b, al = 255;
-          const sample = (ch) => {
-            if (depth === 8) return cur[x * channels + ch];
-            if (depth === 16) return cur[(x * channels + ch) * 2];
-            const bitPos = (x * channels + ch) * depth, v = (cur[bitPos >> 3] >> (8 - depth - (bitPos & 7))) & ((1 << depth) - 1);
-            return ctype === 3 ? v : Math.round(v * 255 / ((1 << depth) - 1));
-          };
-          const sample16 = (ch) => depth === 16 ? (cur[(x * channels + ch) * 2] << 8) | cur[(x * channels + ch) * 2 + 1] : -1;
-          switch (ctype) {
-            case 0: r = g = b = sample(0); if (trns && sample16(0) === ((trns[0] << 8) | trns[1])) al = 0; else if (trns && depth <= 8 && r === trns[1] * (depth < 8 ? 255 / ((1 << depth) - 1) : 1)) al = 0; break;
-            case 2: r = sample(0); g = sample(1); b = sample(2); if (trns && depth === 8 && r === trns[1] && g === trns[3] && b === trns[5]) al = 0; break;
-            case 3: { const i = sample(0); r = palette[i * 3]; g = palette[i * 3 + 1]; b = palette[i * 3 + 2]; al = trns && i < trns.length ? trns[i] : 255; break; }
-            case 4: r = g = b = sample(0); al = sample(1); break;
-            case 6: r = sample(0); g = sample(1); b = sample(2); al = sample(3); break;
-            default: throw new Error('bad PNG color type ' + ctype);
-          }
-          rgba[o] = r; rgba[o + 1] = g; rgba[o + 2] = b; rgba[o + 3] = al;
-        }
-        const t = prev; prev = cur; cur = t;
       }
     }
     // stb reports the file's channel count: grey=1, grey+alpha=2, rgb=3, rgba=4 (palette with tRNS = 4)

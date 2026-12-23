@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="preconnect" href="https://huggingface.co" crossorigin>
 <meta name="robots" content="noindex,nofollow,noarchive">
 <script>
   // H5 Games Ads must live in the same document as the game canvas.
@@ -3312,15 +3313,18 @@
           // the split JavaScript bundle; accept either so a WASM-only Space
           // still boots the real Java UI.
           const hfBase = 'https://matthewcodergamer-minecraft-browser.static.hf.space/';
-          for (const probe of ['./minecraft-java-edition-v26.3.wasm', './clientmain.parts.json', './clientmain.js',
-                               hfBase + 'minecraft-java-edition-v26.3.wasm', hfBase + 'minecraft-java-edition-v26.3.wasm-runtime.js']) {
-            try {
-              brain = (await fetch(probe, { method: 'HEAD' })).ok;
-            } catch (e) {
-              brain = false;
+          // Asked all at once: one after the other they held the download back by a round trip each.
+          const probes = ['./minecraft-java-edition-v26.3.wasm', './clientmain.parts.json', './clientmain.js',
+                          hfBase + 'minecraft-java-edition-v26.3.wasm', hfBase + 'minecraft-java-edition-v26.3.wasm-runtime.js'];
+          brain = await new Promise((resolve) => {
+            let left = probes.length;
+            for (const probe of probes) {
+              fetch(probe, { method: 'HEAD' }).then((response) => response.ok, () => false).then((ok) => {
+                if (ok) resolve(true);
+                else if (--left === 0) resolve(false);
+              });
             }
-            if (brain) break;
-          }
+          });
           if (brain) {
             javaDeployed = true;
             const frame = $('mc-brain');
@@ -3331,7 +3335,7 @@
             // play.html prefers the WebAssembly client and only downloads the
             // split JavaScript bundle when WASM is unavailable. Forward the
             // explicit engine switches so QA can still force either backend.
-            let brainQuery = 'play.html?embedded=1&stats=0&v=20261223a';
+            let brainQuery = 'play.html?embedded=1&stats=0&v=20261223b';
             // Mobs are part of the game again. Natural spawning is capped by
             // the integrated server's gamerules, so this restores normal
             // survival without the old boot-time swarm. Low-end/QA runs can

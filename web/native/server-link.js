@@ -41,10 +41,15 @@
       }
     } catch (e) { return at; /* no storage: always start from the top */ }
     const inWorld = () => / level=true/.test(' ' + ((globalThis.__mc && globalThis.__mc['boot-state']) || ''));
-    let world = false;
+    let world = false, marked = false;
     const mark = () => {
-      world = world || !!globalThis.__mcServerLink.stage || inWorld();
-      if (!world) return;
+      const link = globalThis.__mcServerLink;
+      world = world || link.requested || inWorld();
+      if (!world && !link.warming) {
+        if (marked) { marked = false; try { localStorage.removeItem(RUN); } catch (e) { /* gone */ } }
+        return;
+      }
+      marked = true;
       try { localStorage.setItem(RUN, JSON.stringify({ level: at, world: true, visible: !document.hidden, t: Date.now() })); } catch (e) { /* full */ }
     };
     const timer = setInterval(mark, 2000);
@@ -82,6 +87,8 @@
     stats: '',
     stage: '',
     ready: false,
+    requested: false,   // a world was asked for at least once
+    warming: false,     // started early from the title screen and still loading
     lastMessageAt: 0,
     /** Stops the worker for good (the page then runs worlds itself). */
     terminate() {
@@ -91,7 +98,11 @@
       L.ready = false;
     },
     start(folder, user, uuid, view, sim) {
+      L.requested = true;
+      L.warming = false;
       ensureWorker();
+      // WorkerLink gives a worker up after two silent minutes; the time it sat idle does not count.
+      L.lastMessageAt = performance.now();
       const world = Object.assign({}, globalThis.__mcWorldRequested || {}, { folder });
       // Same rule as ChunkBridge.settingMobs: mobs only when asked for (?mobs=1, which game.html adds).
       world.mobs = params.get('mobs') === '1' || !!world.mobs;
@@ -128,6 +139,39 @@
     return { index, data: data.buffer };
   }
 
+  /**
+   * Starts the worker while the player is still on the title screen. Starting Java and loading the
+   * data packs takes most of the wait for a world and needs nothing from the world itself. A player
+   * who joins a server instead has no use for the worker, so it is dropped then.
+   */
+  function warmUp() {
+    if (!enabled || params.get('warm') === '0') return;
+    let idle = 0;
+    const timer = setInterval(() => {
+      if (!L.enabled || L.requested) { clearInterval(timer); return; }
+      const boot = ' ' + ((globalThis.__mc && globalThis.__mc['boot-state']) || '');
+      if (!worker) {
+        idle = / overlay=null /.test(boot) && /screens\.TitleScreen/.test(boot) ? idle + 1 : 0;
+        if (idle < 3) return;
+        try {
+          L.warming = true;
+          ensureWorker();
+          log('worker started ahead of the first world');
+        } catch (e) {
+          L.warming = false;
+          clearInterval(timer);
+        }
+      } else if (/ level=true/.test(boot)) {
+        clearInterval(timer);
+        log('playing without a local world; worker stopped');
+        worker.terminate();
+        worker = null;
+        L.warming = false;
+        L.stage = '';
+      }
+    }, 500);
+  }
+
   function ensureWorker() {
     if (worker) return;
     const teavm = globalThis.__mcTeaVM;
@@ -143,6 +187,7 @@
         case 'log': log(m.s); break;
         case 'stage':
           L.stage = m.s;
+          if (m.s === 'worker-prepared') L.warming = false;
           log('stage ' + m.s);
           if (globalThis.__mcLog) globalThis.__mcLog('REPORT', 'server-stage = ' + m.s);
           break;
@@ -192,4 +237,6 @@
     pending = [];
     for (const [m, transfer] of queued) worker.postMessage(m, transfer || []);
   }
+
+  warmUp();
 })();

@@ -9,12 +9,15 @@ import java.util.UUID;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.LayeredRegistryAccess;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.RegistryLayer;
+import net.minecraft.server.ReloadableServerResources;
 import net.minecraft.server.Services;
 import net.minecraft.server.WorldLoader;
 import net.minecraft.server.WorldStem;
@@ -22,6 +25,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.progress.LoggingLevelLoadListener;
 import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.util.Util;
 import net.minecraft.util.datafix.DataFixers;
@@ -64,6 +68,7 @@ public final class WorkerServerMain {
     private static String folder;
     private static boolean announceReady;
     private static JSObject rules;
+    private static Prepared prepared;
 
     private WorkerServerMain() {
     }
@@ -82,10 +87,11 @@ public final class WorkerServerMain {
         // Opening any world needs the data fixer; build it now, while no world is waiting for it
         // when the page starts this worker from the title screen (server-link.js).
         DataFixers.getDataFixer();
+        boolean mayPrepare = true;
         long lastStats = System.currentTimeMillis();
         int lastTicks = 0;
         for (;;) {
-            Pipe.await(announceReady ? 20 : 1000);
+            Pipe.await(announceReady ? 20 : mayPrepare ? 1 : 1000);
             JSObject message;
             while ((message = Pipe.take()) != null) {
                 try {
@@ -95,6 +101,12 @@ public final class WorkerServerMain {
                 }
             }
             WorkerServer current = server;
+            if (mayPrepare) {
+                mayPrepare = false;
+                if (current == null) {
+                    prepare();
+                }
+            }
             if (current == null) {
                 continue;
             }
@@ -211,6 +223,76 @@ public final class WorkerServerMain {
         Pipe.send("stopped", 0);
     }
 
+    /** The vanilla data packs, loaded before any world asked for them. */
+    private static final class Prepared {
+        final List<String> packs;
+        final WorldLoader.DataLoadContext context;
+        final CloseableResourceManager resources;
+        final ReloadableServerResources managers;
+        final LayeredRegistryAccess<RegistryLayer> layers;
+
+        Prepared(List<String> packs, WorldLoader.DataLoadContext context, CloseableResourceManager resources,
+                ReloadableServerResources managers, LayeredRegistryAccess<RegistryLayer> layers) {
+            this.packs = packs;
+            this.context = context;
+            this.resources = resources;
+            this.managers = managers;
+            this.layers = layers;
+        }
+    }
+
+    /**
+     * Loads the data packs of a world without any packs of its own, which is nearly every world,
+     * while the player is still in the menus. {@link #loadStem} uses the result once, if it fits.
+     */
+    private static void prepare() {
+        try {
+            PackRepository packs = ServerPacksSource.createVanillaTrustedRepository();
+            prepared = Util.<Prepared>blockUntilDone(executor -> WorldLoader.<WorldLoader.DataLoadContext, Prepared>load(
+                    initConfig(new WorldLoader.PackConfig(packs, WorldDataConfiguration.DEFAULT, false, false)), context -> {
+                        WorldDimensions.Complete complete = WorldPresets.createNormalWorldDimensions(context.datapackWorldRegistries())
+                                .bake(context.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM));
+                        return new WorldLoader.DataLoadOutput<>(context, complete.dimensionsRegistryAccess());
+                    }, (resources, managers, layers, context) -> new Prepared(List.copyOf(packs.getSelectedIds()), context,
+                            resources, managers, layers),
+                    Util.backgroundExecutor(), executor)).get();
+        } catch (Throwable t) {
+            // The world request does the same work again and reports what is wrong.
+            prepared = null;
+        }
+        stage("worker-prepared");
+    }
+
+    private static WorldLoader.InitConfig initConfig(WorldLoader.PackConfig packConfig) {
+        return new WorldLoader.InitConfig(packConfig, Commands.CommandSelection.INTEGRATED, LevelBasedPermissionSet.GAMEMASTER);
+    }
+
+    /**
+     * WorldLoader.load for a world, or the prepared result when the world selects the same packs and
+     * features. Only the world's settings and dimensions depend on the world; they are made here.
+     */
+    private static WorldStem loadStem(WorldLoader.PackConfig packConfig,
+            WorldLoader.WorldDataSupplier<WorldDataAndGenSettings> supplier) throws Exception {
+        Prepared ready = prepared;
+        prepared = null;
+        if (ready != null) {
+            PackRepository packs = packConfig.packRepository();
+            WorldDataConfiguration config = MinecraftServer.configurePackRepository(packs, packConfig.initialDataConfig(),
+                    packConfig.initMode(), packConfig.safeMode());
+            if (List.copyOf(packs.getSelectedIds()).equals(ready.packs)
+                    && config.enabledFeatures().equals(ready.context.dataConfiguration().enabledFeatures())) {
+                WorldLoader.DataLoadOutput<WorldDataAndGenSettings> output = supplier.get(new WorldLoader.DataLoadContext(
+                        ready.resources, config, ready.context.datapackWorldRegistries(), ready.context.datapackDimensions()));
+                stage("worker-prepared-used");
+                return new WorldStem(ready.resources, ready.managers,
+                        ready.layers.replaceFrom(RegistryLayer.DIMENSIONS, output.finalDimensions()), output.cookie());
+            }
+            ready.resources.close();
+        }
+        return Util.<WorldStem>blockUntilDone(executor -> WorldLoader.load(initConfig(packConfig), supplier, WorldStem::new,
+                Util.backgroundExecutor(), executor)).get();
+    }
+
     private static WorkerServer createServer(JSObject message, String levelId) throws Exception {
         Path gameDir = Path.of("/minecraft");
         LevelStorageSource source = LevelStorageSource.createDefault(gameDir.resolve("saves"));
@@ -226,14 +308,12 @@ public final class WorkerServerMain {
             }
             Dynamic<?> levelDataTag = DataFixers.getFileFixer().fix(access, unfixed, new UpgradeProgress());
             WorldLoader.PackConfig packConfig = LevelStorageSource.getPackConfig(levelDataTag, packs, false);
-            WorldLoader.InitConfig init = new WorldLoader.InitConfig(packConfig, Commands.CommandSelection.INTEGRATED,
-                    LevelBasedPermissionSet.GAMEMASTER);
-            stem = Util.<WorldStem>blockUntilDone(executor -> WorldLoader.load(init, context -> {
+            stem = loadStem(packConfig, context -> {
                 Registry<LevelStem> datapackDimensions = context.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM);
                 LevelDataAndDimensions data = LevelStorageSource.getLevelDataAndDimensions(access, levelDataTag,
                         context.dataConfiguration(), datapackDimensions, context.datapackWorldRegistries());
                 return new WorldLoader.DataLoadOutput<>(data.worldDataAndGenSettings(), data.dimensions().dimensionsRegistryAccess());
-            }, WorldStem::new, Util.backgroundExecutor(), executor)).get();
+            });
         } else {
             stage("worker-fresh-world");
             String mode = Pipe.worldField(message, "mode");
@@ -254,9 +334,7 @@ public final class WorkerServerMain {
                     "true".equals(Pipe.worldField(message, "bonus")));
             ResourceKey<WorldPreset> preset = worldPreset(Pipe.worldField(message, "type"));
             WorldLoader.PackConfig packConfig = new WorldLoader.PackConfig(packs, settings.dataConfiguration(), false, false);
-            WorldLoader.InitConfig init = new WorldLoader.InitConfig(packConfig, Commands.CommandSelection.INTEGRATED,
-                    LevelBasedPermissionSet.GAMEMASTER);
-            stem = Util.<WorldStem>blockUntilDone(executor -> WorldLoader.load(init, context -> {
+            stem = loadStem(packConfig, context -> {
                 WorldDimensions dimensions = presetDimensions(context.datapackWorldRegistries(), preset);
                 WorldDimensions.Complete complete = dimensions.bake(context.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM));
                 return new WorldLoader.DataLoadOutput<>(
@@ -264,7 +342,7 @@ public final class WorkerServerMain {
                                 new PrimaryLevelData(settings, complete.specialWorldProperty(), complete.lifecycle()),
                                 new WorldGenSettings(options, dimensions)),
                         complete.dimensionsRegistryAccess());
-            }, WorldStem::new, Util.backgroundExecutor(), executor)).get();
+            });
         }
         stage("worker-world-stem-ready");
         access.saveDataTag(stem.worldDataAndGenSettings().data());
