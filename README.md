@@ -191,6 +191,25 @@ WASM→Vulkan translator** and no plan to add one: the native client needs a rea
 5. Stronghold positions are searched when a chunk near one generates or something asks for the nearest
    (`LazyRingPositions`), not while the world is created.
 
+### Where worlds and settings are kept
+
+- Java's files live in memory (`mcport.rt.fs.BrowserDisk`). `SaveDisk` writes the changed 32 KiB blocks
+  of `saves/` and of the options files to IndexedDB (`web/native/saves.js`, database `mc-saves`): every
+  5 seconds, when the game saves, and when the page goes to the background. One batch is one
+  transaction, so a tab that dies leaves the last complete state.
+- A world is opened by one side at a time: the page, its server worker, or another tab. Taking the
+  world's session lock claims it (Web Locks) and loads its files; closing the lock stores the rest
+  (`WorldFolders`). Region files are read when the game first opens them.
+- Worlds from the game's own menus are written by the page, handed over through the storage and run in
+  the server worker (`WorldStart`). If the worker cannot run one, the page does.
+- `options.txt` comes back as the player left it. Only the render distance the game chose by itself
+  (`options.web`) is chosen again at each start.
+- The storage belongs to the site's address in one browser. Clearing the site's data deletes the
+  worlds, and Safari may do that itself after a week without a visit. `?saves=0` plays without storage.
+
+The `saves-*` scenarios of `perf-mac.yml` create a world in the menu, quit, open it again, reload the
+page, open it again and delete it, in the worker and on the page.
+
 The `playthrough` scenario of `perf-mac.yml` goes from a new world through the stronghold search, a
 Nether portal, the End, the dragon and the credits back home, and fails if a step does not happen.
 
@@ -493,7 +512,7 @@ screen/Create World/Superflat flow plus audio pass in CI.
   scrolling plus the in-game lock) is verified with headless Chrome at 414×896, matching iPhone 11
   CSS pixels, but no physical phone has reported FPS yet. If the phone is still GPU-bound, lower
   the mobile 1.6 MP budget or the initial bias; do not lower gameplay correctness.
-- **CI still tests desktop `rd=6`.** The title test appends `rd=6`, so the new touch `rd=4` shell
+- **CI still tests desktop `rd=6`.** The title test appends `rd=6`, so the touch start value (`rdd=4`)
   path is code-reviewed but not exercised by CI. Add a touch-emulation run that asserts the iframe
   query contains `rd=4` and that `__mcScaleBias=0.6` shrinks the canvas.
 - **Heap headroom.** The monitor fix brought the live set to 1.72–1.75 GB. `nativeHeapPeakMB` is

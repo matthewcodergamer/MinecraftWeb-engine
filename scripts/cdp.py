@@ -127,10 +127,13 @@ class WS:
         finally:
             self.sock.settimeout(None)
 
-    def call(self, method, params=None, pump=None, timeout_sec=10):
+    def call(self, method, params=None, pump=None, timeout_sec=10, session=None):
         self.next_id += 1
         mid = self.next_id
-        self.send({"id": mid, "method": method, "params": params or {}})
+        message = {"id": mid, "method": method, "params": params or {}}
+        if session:
+            message["sessionId"] = session
+        self.send(message)
         # A socket timeout only bounds each individual read. A steady stream of
         # console/heartbeat events would otherwise keep resetting it and let a
         # command that never replies block the whole run forever.
@@ -1576,6 +1579,58 @@ def main():
             metrics = ws.call("Performance.getMetrics", pump=pump).get("result", {}).get("metrics", [])
             return {m.get("name"): m.get("value") for m in metrics}
 
+        def profile_worker(seconds, label):
+            """CPU profile of the server worker, over a protocol session of its own."""
+            found = []
+
+            def listen(msg):
+                if msg.get("method") == "Target.attachedToTarget":
+                    found.append(msg["params"])
+                elif not msg.get("sessionId"):
+                    pump(msg)
+
+            def listen_for(secs):
+                end = time.time() + secs
+                while time.time() < end:
+                    msg = ws.recv(min(0.5, max(0.05, end - time.time())))
+                    if msg:
+                        listen(msg)
+
+            attach = {"waitForDebuggerOnStart": False, "flatten": True}
+            session = None
+            try:
+                ws.call("Target.setAutoAttach", dict(attach, autoAttach=True), pump=listen, timeout_sec=20)
+                listen_for(1.0)
+                session = next((f["sessionId"] for f in found
+                                if "server-worker" in f["targetInfo"].get("url", "")), None)
+                if not session:
+                    print("WPROF {}: no server worker among {}".format(
+                        label, [f["targetInfo"].get("url") for f in found]), flush=True)
+                    return
+                ws.call("Profiler.enable", pump=listen, timeout_sec=60, session=session)
+                ws.call("Profiler.setSamplingInterval", {"interval": 500}, pump=listen, timeout_sec=60, session=session)
+                ws.call("Profiler.start", pump=listen, timeout_sec=60, session=session)
+                listen_for(seconds)
+                profile = ws.call("Profiler.stop", pump=listen, timeout_sec=120, session=session).get(
+                    "result", {}).get("profile")
+                if profile:
+                    print("WPROF {}: {:.0f}s of the server worker".format(label, seconds), flush=True)
+                    os.makedirs("build", exist_ok=True)
+                    write_json(os.path.join("build", "worker-{}.cpuprofile".format(re.sub(r"\W+", "-", label))), profile)
+                    summarize_cpu_profile(profile)
+                    summarize_inclusive_by_name(profile, top=110)
+                    summarize_callers(profile)
+                    print("WPROF {} end".format(label), flush=True)
+            except (TimeoutError, EOFError, OSError) as exc:
+                print("WPROF {} failed: {}: {}".format(label, type(exc).__name__, exc), flush=True)
+            finally:
+                try:
+                    if session:
+                        ws.call("Profiler.disable", pump=listen, timeout_sec=20, session=session)
+                    ws.call("Target.setAutoAttach", dict(attach, autoAttach=False), pump=listen, timeout_sec=20)
+                except (TimeoutError, EOFError, OSError):
+                    pass
+
         def run_cpu_profile():
             """Sample the main thread after the soak; the soak itself stays unperturbed."""
             if not a.cpu_profile:
@@ -2275,6 +2330,10 @@ def main():
                             pump_for(0.5)
                             got = in_game(expr)
                         check(bool(got), "js " + expr[:200])
+                    elif kind == "wprof" and value:
+                        # wprof=SECONDS@NAME: CPU profile of the server worker.
+                        secs, _, label = value.partition("@")
+                        profile_worker(float(secs), label or "worker")
                     elif kind == "reload":
                         # A new visit of the same browser: storage stays, everything else starts over.
                         ws.call("Page.reload", {}, pump=pump, timeout_sec=30)

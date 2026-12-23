@@ -200,6 +200,7 @@ jobs:
             throttle: "1"
             extra: "&server=worker&commands=1&mobs=1"
             shots: >-
+              wprof=30@world-start;
               cmd=/gamemode creative;expect=game mode;
               cmd=/locate structure minecraft:stronghold;expect=nearest .*stronghold.* is at;
               cmd=/fill ~2 ~-1 ~2 ~5 ~3 ~2 minecraft:obsidian;expect=filled;
@@ -216,7 +217,7 @@ jobs:
               expectscreen=null@60;
               until=entity data@@/data get entity @e[type=minecraft:ender_dragon,limit=1] Health@@120;
               cmd=/gamemode spectator;cmd=/tp @s 70 95 0 facing 0 75 0;wait=10;shot=end_dragon;
-              statsreset;wait=15;stats;
+              statsreset;wait=15;stats;wprof=20@the-end;
               cmd=/gamemode creative;cmd=/tp @s 100 49 0;
               cmd=/kill @e[type=minecraft:end_crystal];expect=Killed;
               cmd=/damage @e[type=minecraft:ender_dragon,limit=1] 1000 minecraft:player_attack by @s;expect=Applied;
