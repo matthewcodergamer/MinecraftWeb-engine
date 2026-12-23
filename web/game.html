@@ -3335,7 +3335,7 @@
             // play.html prefers the WebAssembly client and only downloads the
             // split JavaScript bundle when WASM is unavailable. Forward the
             // explicit engine switches so QA can still force either backend.
-            let brainQuery = 'play.html?embedded=1&stats=0&v=20261223b';
+            let brainQuery = 'play.html?embedded=1&stats=0&v=20261223c';
             // Mobs are part of the game again. Natural spawning is capped by
             // the integrated server's gamerules, so this restores normal
             // survival without the old boot-time swarm. Low-end/QA runs can
@@ -3355,7 +3355,7 @@
             // the device tier (4 on a 2-core / Intel-GPU laptop, 8 elsewhere),
             // and a forced 8 here overrode that on exactly the weak machines.
             if (params.has('rd')) brainQuery += '&rd=' + encodeURIComponent(params.get('rd'));
-            else if (window.MCInput && MCInput.isTouch) brainQuery += '&rd=4';
+            else if (window.MCInput && MCInput.isTouch) brainQuery += '&rdd=4';   // only a start value: the player's own choice is kept
             if (params.has('sim')) brainQuery += '&sim=' + encodeURIComponent(params.get('sim'));
             if (params.has('tier')) brainQuery += '&tier=' + encodeURIComponent(params.get('tier'));
             if (params.has('scale')) brainQuery += '&scale=' + encodeURIComponent(params.get('scale'));

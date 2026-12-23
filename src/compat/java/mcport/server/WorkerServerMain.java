@@ -60,15 +60,18 @@ import org.teavm.jso.JSObject;
  * JavaScript thread with rendering; here it has a thread of its own.
  *
  * <p>Messages from the page: start {world:{...}, user, uuid, view, sim}, open/data/close {id},
- * pause {v}, dist {view, sim}, stop. Messages to the page: booted, stage {s}, ready {s: folder},
- * data/close {id}, stats {s}, error {s}, stopped, log {s}.</p>
+ * pause {v}, dist {view, sim}, save, stop. Messages to the page: booted, stage {s}, ready {s: folder}, generator {s},
+ * data/close {id}, stats {s}, saving, error {s}, stopped, log {s}.</p>
  */
 public final class WorkerServerMain {
+    private static final Path GAME_DIR = Path.of("/minecraft");
     private static WorkerServer server;
     private static String folder;
     private static boolean announceReady;
     private static JSObject rules;
     private static Prepared prepared;
+    /** No world is loaded and the data packs for the next one are not either. */
+    private static boolean mayPrepare = true;
 
     private WorkerServerMain() {
     }
@@ -87,7 +90,6 @@ public final class WorkerServerMain {
         // Opening any world needs the data fixer; build it now, while no world is waiting for it
         // when the page starts this worker from the title screen (server-link.js).
         DataFixers.getDataFixer();
-        boolean mayPrepare = true;
         long lastStats = System.currentTimeMillis();
         int lastTicks = 0;
         for (;;) {
@@ -103,7 +105,7 @@ public final class WorkerServerMain {
             WorkerServer current = server;
             if (mayPrepare) {
                 mayPrepare = false;
-                if (current == null) {
+                if (current == null && prepared == null) {
                     prepare();
                 }
             }
@@ -115,15 +117,22 @@ public final class WorkerServerMain {
                 try {
                     applyRules(current);
                     ServerPipe.listen(current);
+                    Pipe.sendText("generator", 0, current.overworld().getChunkSource().getGenerator().getClass().getName());
                     Pipe.sendText("ready", 0, folder);
                 } catch (Throwable t) {
                     Pipe.sendText("error", 0, "listen: " + describe(t));
                 }
             }
-            if (current.isStopped() && !announceReady) {
+            // Not isStopped(): vanilla sets that before it saves the world, isShutdown() after.
+            if (current.isShutdown()) {
                 ServerPipe.reset();
+                if (announceReady) {
+                    announceReady = false;
+                    Pipe.sendText("error", 0, "world: the server stopped while it was loading");
+                }
                 server = null;
                 folder = null;
+                mayPrepare = true;
                 Pipe.send("stopped", 0);
                 continue;
             }
@@ -166,8 +175,14 @@ public final class WorkerServerMain {
                     server.setRequestedDistances(Pipe.intField(message, "view"), Pipe.intField(message, "sim"));
                 }
                 break;
+            case "save":
+                if (server != null) {
+                    server.requestSave();
+                }
+                break;
             case "stop":
                 stopServer();
+                Pipe.send("stopped", 0);
                 break;
             default:
                 break;
@@ -175,8 +190,9 @@ public final class WorkerServerMain {
     }
 
     private static void start(JSObject message) {
-        String requested = sanitizeFolder(nonEmpty(Pipe.worldField(message, "folder"),
-                nonEmpty(Pipe.worldField(message, "name"), "World")));
+        // The game's menus name folders like the desktop game ("New World (1)").
+        String requested = isMenuWorld(message) ? Pipe.worldField(message, "folder")
+                : sanitizeFolder(nonEmpty(Pipe.worldField(message, "folder"), nonEmpty(Pipe.worldField(message, "name"), "World")));
         if (server != null && requested.equals(folder) && !server.isStopped()) {
             server.setRequestedDistances(Pipe.intField(message, "view"), Pipe.intField(message, "sim"));
             if (!announceReady) {
@@ -200,6 +216,11 @@ public final class WorkerServerMain {
         }
     }
 
+    private static boolean isMenuWorld(JSObject message) {
+        return "true".equals(Pipe.worldField(message, "menu"));
+    }
+
+    /** Saves and closes the world; returns when all of it is in the browser's storage. */
     private static void stopServer() {
         WorkerServer current = server;
         if (current == null) {
@@ -209,18 +230,23 @@ public final class WorkerServerMain {
         announceReady = false;
         try {
             // halt(true) would Thread.join the server thread, and a join (Object.wait) can strand a
-            // TeaVM fiber; poll until the server thread has saved and stopped instead.
+            // TeaVM fiber; poll until the server thread has saved and ended instead.
             current.halt(false);
-            long deadline = System.currentTimeMillis() + 120_000L;
-            while (!current.isStopped() && System.currentTimeMillis() < deadline) {
+            long reported = System.currentTimeMillis();
+            long deadline = reported + 300_000L;
+            while (!current.isShutdown() && System.currentTimeMillis() < deadline) {
                 Thread.sleep(20L);
+                if (System.currentTimeMillis() - reported > 1000L) {
+                    reported = System.currentTimeMillis();
+                    Pipe.send("saving", 0);
+                }
             }
         } catch (Throwable t) {
             Pipe.sendText("error", 0, "halt: " + describe(t));
         }
         server = null;
         folder = null;
-        Pipe.send("stopped", 0);
+        mayPrepare = true;
     }
 
     /** The vanilla data packs, loaded before any world asked for them. */
@@ -294,9 +320,18 @@ public final class WorkerServerMain {
     }
 
     private static WorkerServer createServer(JSObject message, String levelId) throws Exception {
-        Path gameDir = Path.of("/minecraft");
-        LevelStorageSource source = LevelStorageSource.createDefault(gameDir.resolve("saves"));
+        LevelStorageSource source = LevelStorageSource.createDefault(GAME_DIR.resolve("saves"));
         LevelStorageAccess access = source.validateAndCreateAccess(levelId);
+        try {
+            return loadServer(message, access);
+        } catch (Throwable t) {
+            // The page runs the world itself then, and needs the folder for it.
+            access.safeClose();
+            throw t;
+        }
+    }
+
+    private static WorkerServer loadServer(JSObject message, LevelStorageAccess access) throws Exception {
         PackRepository packs = ServerPacksSource.createPackRepository(access);
         WorldStem stem;
         if (access.hasWorldData()) {
@@ -314,6 +349,8 @@ public final class WorkerServerMain {
                         context.dataConfiguration(), datapackDimensions, context.datapackWorldRegistries());
                 return new WorldLoader.DataLoadOutput<>(data.worldDataAndGenSettings(), data.dimensions().dimensionsRegistryAccess());
             });
+        } else if (isMenuWorld(message)) {
+            throw new IllegalStateException("no world in " + access.getLevelId());
         } else {
             stage("worker-fresh-world");
             String mode = Pipe.worldField(message, "mode");
@@ -346,7 +383,7 @@ public final class WorkerServerMain {
         }
         stage("worker-world-stem-ready");
         access.saveDataTag(stem.worldDataAndGenSettings().data());
-        Services services = Services.create(mcport.rt.patch.AuthPatches.createOffline(Proxy.NO_PROXY), gameDir.toFile());
+        Services services = Services.create(mcport.rt.patch.AuthPatches.createOffline(Proxy.NO_PROXY), GAME_DIR.toFile());
         GameProfile owner = new GameProfile(ownerId(message), nonEmpty(Pipe.field(message, "user"), "Player"));
         WorldStem worldStem = stem;
         return MinecraftServer.spin(thread -> new WorkerServer(thread, access, packs, worldStem, services,
@@ -359,6 +396,8 @@ public final class WorkerServerMain {
         if (message == null) {
             return;
         }
+        // A world from the game's menus keeps the rules chosen there.
+        boolean menu = isMenuWorld(message);
         // Same keys and defaults as ChunkBridge's setting readers (server-link.js resolves mobs).
         boolean keepInventory = "true".equals(Pipe.worldField(message, "keepInv"));
         boolean daylight = !"false".equals(Pipe.worldField(message, "daylight"));
@@ -369,8 +408,10 @@ public final class WorkerServerMain {
                 return;
             }
             GameRules gameRules = level.getGameRules();
-            gameRules.set(GameRules.KEEP_INVENTORY, keepInventory, current);
-            gameRules.set(GameRules.ADVANCE_TIME, daylight, current);
+            if (!menu) {
+                gameRules.set(GameRules.KEEP_INVENTORY, keepInventory, current);
+                gameRules.set(GameRules.ADVANCE_TIME, daylight, current);
+            }
             if (!mobs) {
                 gameRules.set(GameRules.SPAWN_MOBS, Boolean.FALSE, current);
                 gameRules.set(GameRules.SPAWN_PATROLS, Boolean.FALSE, current);

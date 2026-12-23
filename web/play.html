@@ -298,7 +298,9 @@
 <script src="native/layout-shaders.js?v=20261129a"></script>
 <script src="native/heap.js?v=20261201b"></script>
 <script src="native/natives.js?v=20261129a"></script>
-<script src="native/server-link.js?v=20261223b"></script>
+<script src="native/saves.js?v=20261223c"></script>
+<script>window.__mcSavesBoot = __mcSaves.boot();</script>
+<script src="native/server-link.js?v=20261223c"></script>
 <script src="native/sdl.js?v=20261222a"></script>
 <script src="native/shaders.js?v=20261223b"></script>
 <script src="native/stb.js?v=20261223b"></script>
@@ -1118,6 +1120,8 @@ function installMemoryWatch() {
     }
     window.__mcBootStage = 'teavm-main-dispatch-enter';
     reportBootStage(window.__mcBootStage);
+    // Worlds and options of earlier visits; Java puts them on its disk first thing.
+    await window.__mcSavesBoot;
     if (typeof window.__mcRunMain === 'function') window.__mcRunMain();
     else main([]);
     window.__mcBootStage = 'teavm-main-dispatch-return';

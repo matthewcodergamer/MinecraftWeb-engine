@@ -2266,6 +2266,19 @@ def main():
                         want, _, limit = value.partition("@")
                         check(wait_screen(lambda n: n == "null" if want == "null" else want in n, float(limit or 30)),
                               "screen " + want + " (now " + (screen_name() or "?") + ")")
+                    elif kind == "expectjs" and value:
+                        # expectjs=EXPRESSION@@SECONDS: true in the game frame (w: its window) within that time.
+                        expr, _, limit = value.partition("@@")
+                        deadline = time.time() + float(limit or 20)
+                        got = in_game(expr)
+                        while not got and time.time() < deadline:
+                            pump_for(0.5)
+                            got = in_game(expr)
+                        check(bool(got), "js " + expr[:200])
+                    elif kind == "reload":
+                        # A new visit of the same browser: storage stays, everything else starts over.
+                        ws.call("Page.reload", {}, pump=pump, timeout_sec=30)
+                        pump_for(4)
                     elif kind == "click" and value:
                         # click=Label@Screen: click a button of the Java UI, waiting up to 30 s for it.
                         deadline = time.time() + 30

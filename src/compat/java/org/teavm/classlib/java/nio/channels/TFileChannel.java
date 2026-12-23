@@ -1,63 +1,59 @@
 package org.teavm.classlib.java.nio.channels;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.io.IOException;
 import java.util.Set;
-import org.teavm.classlib.java.io.TIOException;
+import mcport.rt.ClasspathResources;
+import mcport.rt.fs.BrowserDisk;
+import mcport.rt.fs.SaveDisk;
 import org.teavm.classlib.java.nio.TByteBuffer;
+import org.teavm.classlib.java.nio.file.TNoSuchFileException;
 import org.teavm.classlib.java.nio.file.TOpenOption;
 import org.teavm.classlib.java.nio.file.TPath;
 import org.teavm.classlib.java.nio.file.TStandardOpenOption;
 import org.teavm.classlib.java.nio.file.attribute.TFileAttribute;
-import mcport.rt.ClasspathResources;
 
 /**
  * TeaVM class-library extension for {@code java.nio.channels.FileChannel}.
  *
- * <p>TeaVM 0.16 ships no FileChannel at all. Minecraft's session lock, event/telemetry log and
- * region files all open channels through {@code FileChannel.open}, so the browser port needs a
- * working implementation. The browser has no host disk: reads fall back to the client-jar
- * resource archive (what {@code window.__mcResources} loaded), writes live in a session map.
- * This is enough for options, logs, crash reports and the session lock; real world storage is
- * provided later by the port's virtual file systems.</p>
+ * <p>TeaVM 0.16 ships no FileChannel at all. Minecraft's session lock, telemetry log and region
+ * files all open channels through {@code FileChannel.open}. A channel works directly on the file in
+ * {@link BrowserDisk}, the same one java.io and {@code Files} see, so writes are visible at once and
+ * {@code SaveDisk} stores them. A file that is not on the disk is looked up in the client's
+ * resource archive, read-only.</p>
  */
 public class TFileChannel {
-
-    private static final Map<String, byte[]> FILES = new HashMap<>();
-
-    private byte[] data;
-    private int size;
-    private int position;
+    private final BrowserDisk.Node file;
+    /** Contents from the resource archive when there is no file. */
+    private final byte[] resource;
     private final boolean writable;
-    private final String key;
+    private final boolean append;
+    private int position;
     private boolean open = true;
 
     protected TFileChannel() {
-        this.data = new byte[0];
-        this.key = "";
-        this.writable = false;
+        this(null, new byte[0], false, false);
     }
 
-    private TFileChannel(String key, byte[] initial, boolean writable) {
-        this.key = key;
-        this.data = initial;
-        this.size = initial.length;
+    private TFileChannel(BrowserDisk.Node file, byte[] resource, boolean writable, boolean append) {
+        this.file = file;
+        this.resource = resource;
         this.writable = writable;
+        this.append = append;
     }
 
     // ---- open -----------------------------------------------------------------------------
 
-    public static TFileChannel open(TPath path, TOpenOption... options) throws TIOException {
+    public static TFileChannel open(TPath path, TOpenOption... options) throws IOException {
         return open0(path, options);
     }
 
     public static TFileChannel open(TPath path, Set<? extends TOpenOption> options,
-            TFileAttribute<?>... attrs) throws TIOException {
+            TFileAttribute<?>... attrs) throws IOException {
         return open0(path, options.toArray(new TOpenOption[0]));
     }
 
-    private static TFileChannel open0(TPath path, TOpenOption[] options) throws TIOException {
-        String key = normalize(path.toString());
+    private static TFileChannel open0(TPath path, TOpenOption[] options) throws IOException {
+        String name = path.toString();
         boolean write = false;
         boolean create = false;
         boolean createNew = false;
@@ -69,46 +65,56 @@ public class TFileChannel {
             } else if (option == TStandardOpenOption.CREATE) {
                 create = true;
             } else if (option == TStandardOpenOption.CREATE_NEW) {
-                create = true;
                 createNew = true;
             } else if (option == TStandardOpenOption.APPEND) {
                 write = true;
                 append = true;
             } else if (option == TStandardOpenOption.TRUNCATE_EXISTING) {
-                write = true;
                 truncate = true;
             }
         }
-        byte[] existing = FILES.get(key);
-        if (existing == null) {
-            existing = resource(key);
-        }
-        if (existing != null && createNew && FILES.containsKey(key)) {
-            throw new TIOException("File already exists: " + path);
-        }
-        if (existing == null) {
-            existing = new byte[0];
+        // As in the JDK, creating and truncating only mean something for a channel that writes.
+        create = write && (create || createNew);
+        truncate = write && truncate;
+        BrowserDisk disk = BrowserDisk.get();
+        BrowserDisk.Node file = disk.find(name);
+        if (file != null) {
+            if (createNew && write) {
+                throw new IOException("File already exists: " + name);
+            }
+            if (file.isDirectory()) {
+                throw new IOException(name + " is a directory");
+            }
+            if (truncate) {
+                file.clear();
+            } else {
+                SaveDisk.ensureLoaded(file);
+            }
         } else {
-            byte[] copy = new byte[existing.length];
-            System.arraycopy(existing, 0, copy, 0, existing.length);
-            existing = copy;
+            byte[] resource = resource(name);
+            if (resource != null && !write) {
+                return new TFileChannel(null, resource, false, false);
+            }
+            if (!create) {
+                throw new TNoSuchFileException(name);
+            }
+            file = disk.createFile(name);
+            if (resource != null && !truncate) {
+                file.write(0, resource, 0, resource.length);
+            }
         }
-        TFileChannel channel = new TFileChannel(key, existing, write);
-        if (truncate) {
-            channel.size = 0;
-        }
+        TFileChannel channel = new TFileChannel(file, null, write, append);
         if (append) {
-            channel.position = channel.size;
-        }
-        if (create) {
-            channel.stored = true;
+            channel.position = file.size();
         }
         return channel;
     }
 
-    private boolean stored;
-
-    private static byte[] resource(String key) {
+    private static byte[] resource(String path) {
+        String key = path;
+        while (key.startsWith("/")) {
+            key = key.substring(1);
+        }
         byte[] data = ClasspathResources.bytes(key);
         if (data == null && key.startsWith("minecraft/")) {
             data = ClasspathResources.bytes(key.substring("minecraft/".length()));
@@ -116,172 +122,136 @@ public class TFileChannel {
         return data;
     }
 
-    private static String normalize(String path) {
-        StringBuilder sb = new StringBuilder(path.length());
-        boolean slash = false;
-        for (int i = 0; i < path.length(); i++) {
-            char c = path.charAt(i);
-            if (c == '\\' || c == '/') {
-                if (!slash) {
-                    sb.append('/');
-                    slash = true;
-                }
-            } else {
-                sb.append(c);
-                slash = false;
-            }
-        }
-        String s = sb.toString();
-        while (s.startsWith("/")) {
-            s = s.substring(1);
-        }
-        return s;
-    }
-
     // ---- channel API ----------------------------------------------------------------------
 
-    public int read(TByteBuffer dst) throws TIOException {
+    private void check(boolean writing) throws IOException {
         if (!open) {
-            throw new TIOException("Channel closed");
+            throw new TClosedChannelException();
         }
-        if (position >= size) {
-            return -1;
+        if (writing && !writable) {
+            throw new TNonWritableChannelException();
         }
-        int n = Math.min(dst.remaining(), size - position);
-        for (int i = 0; i < n; i++) {
-            dst.put(data[position + i]);
-        }
-        position += n;
-        return n;
     }
 
-    public int read(TByteBuffer dst, long at) throws TIOException {
-        if (!open) {
-            throw new TIOException("Channel closed");
+    public int read(TByteBuffer dst) throws IOException {
+        int count = read(dst, position);
+        if (count > 0) {
+            position += count;
+        }
+        return count;
+    }
+
+    public int read(TByteBuffer dst, long at) throws IOException {
+        check(false);
+        int size = file != null ? file.size() : resource.length;
+        if (at < 0) {
+            throw new IllegalArgumentException("Negative position");
         }
         if (at >= size) {
-            return -1;
+            return dst.hasRemaining() ? -1 : 0;
         }
         int start = (int) at;
-        int n = Math.min(dst.remaining(), size - start);
-        for (int i = 0; i < n; i++) {
-            dst.put(data[start + i]);
+        int count = Math.min(dst.remaining(), size - start);
+        if (file == null) {
+            dst.put(resource, start, count);
+            return count;
         }
-        return n;
+        if (dst.hasArray()) {
+            file.read(start, dst.array(), dst.arrayOffset() + dst.position(), count);
+            dst.position(dst.position() + count);
+        } else {
+            byte[] bytes = new byte[count];
+            file.read(start, bytes, 0, count);
+            dst.put(bytes, 0, count);
+        }
+        return count;
     }
 
-    public int write(TByteBuffer src) throws TIOException {
-        if (!open) {
-            throw new TIOException("Channel closed");
+    public int write(TByteBuffer src) throws IOException {
+        check(true);
+        if (append) {
+            position = file.size();
         }
-        if (!writable) {
-            throw new TIOException("Channel not open for writing");
-        }
-        int n = src.remaining();
-        ensure(position + n);
-        for (int i = 0; i < n; i++) {
-            data[position + i] = src.get();
-        }
-        position += n;
-        if (position > size) {
-            size = position;
-        }
-        stored = true;
-        return n;
+        int count = write(src, position);
+        position += count;
+        return count;
     }
 
-    public int write(TByteBuffer src, long at) throws TIOException {
-        if (!open) {
-            throw new TIOException("Channel closed");
+    public int write(TByteBuffer src, long at) throws IOException {
+        check(true);
+        int count = src.remaining();
+        if (at < 0) {
+            throw new IllegalArgumentException("Negative position");
         }
-        if (!writable) {
-            throw new TIOException("Channel not open for writing");
+        if (at + count > Integer.MAX_VALUE) {
+            throw new IOException("File too large");
         }
-        int start = (int) at;
-        int n = src.remaining();
-        ensure(start + n);
-        for (int i = 0; i < n; i++) {
-            data[start + i] = src.get();
+        if (src.hasArray()) {
+            file.write((int) at, src.array(), src.arrayOffset() + src.position(), count);
+            src.position(src.position() + count);
+        } else {
+            byte[] bytes = new byte[count];
+            src.get(bytes, 0, count);
+            file.write((int) at, bytes, 0, count);
         }
-        if (start + n > size) {
-            size = start + n;
-        }
-        stored = true;
-        return n;
+        return count;
     }
 
-    private void ensure(int capacity) {
-        if (capacity <= data.length) {
-            return;
-        }
-        int n = Math.max(capacity, Math.max(64, data.length * 2));
-        byte[] grown = new byte[n];
-        System.arraycopy(data, 0, grown, 0, size);
-        data = grown;
-    }
-
-    public long position() throws TIOException {
+    public long position() throws IOException {
         return position;
     }
 
-    public TFileChannel position(long newPosition) throws TIOException {
+    public TFileChannel position(long newPosition) throws IOException {
         if (newPosition < 0) {
-            throw new TIOException("Negative position");
+            throw new IllegalArgumentException("Negative position");
         }
-        this.position = (int) newPosition;
+        this.position = (int) Math.min(newPosition, Integer.MAX_VALUE);
         return this;
     }
 
-    public long size() throws TIOException {
-        return size;
+    public long size() throws IOException {
+        check(false);
+        return file != null ? file.size() : resource.length;
     }
 
-    public TFileChannel truncate(long newSize) throws TIOException {
+    public TFileChannel truncate(long newSize) throws IOException {
+        check(true);
         if (newSize < 0) {
-            throw new TIOException("Negative size");
+            throw new IllegalArgumentException("Negative size");
         }
-        if (newSize < size) {
-            size = (int) newSize;
-            if (position > size) {
-                position = size;
-            }
-            stored = true;
+        if (newSize < file.size()) {
+            file.resize((int) newSize);
+        }
+        if (position > newSize) {
+            position = (int) newSize;
         }
         return this;
     }
 
-    public void force(boolean metaData) throws TIOException {
+    public void force(boolean metaData) throws IOException {
     }
 
     public boolean isOpen() {
         return open;
     }
 
-    public void close() throws TIOException {
-        if (!open) {
-            return;
-        }
+    public void close() throws IOException {
         open = false;
-        if (writable && stored) {
-            byte[] out = new byte[size];
-            System.arraycopy(data, 0, out, 0, size);
-            FILES.put(key, out);
-        }
     }
 
-    public TFileLock tryLock() throws TIOException {
+    public TFileLock tryLock() throws IOException {
         return new TFileLock(this, 0, Long.MAX_VALUE, false);
     }
 
-    public TFileLock tryLock(long position, long size, boolean shared) throws TIOException {
+    public TFileLock tryLock(long position, long size, boolean shared) throws IOException {
         return new TFileLock(this, position, size, shared);
     }
 
-    public TFileLock lock() throws TIOException {
+    public TFileLock lock() throws IOException {
         return tryLock();
     }
 
-    public TFileLock lock(long position, long size, boolean shared) throws TIOException {
+    public TFileLock lock(long position, long size, boolean shared) throws IOException {
         return new TFileLock(this, position, size, shared);
     }
 }

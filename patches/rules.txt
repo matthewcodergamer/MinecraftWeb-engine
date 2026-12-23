@@ -555,3 +555,14 @@ REDIRECT_STATIC net.minecraft.world.level.block.Block isShapeFullBlock(Lnet/mine
 # --- Block atlas: cutout coverage without sampling flat areas ---------------------------------
 # Same result as vanilla for every image; see AlphaCoverage.
 BODY_STATIC net.minecraft.client.renderer.texture.MipmapGenerator alphaTestCoverage(Lcom/mojang/blaze3d/platform/NativeImage;FF)F -> net.minecraft.client.renderer.texture.AlphaCoverage alphaTestCoverage
+
+# --- Worlds survive the visit and run in the server worker ------------------------------------
+# Whoever opens a world's folder takes its session lock first and closes it last: that is where the
+# world's files are loaded from and written to the browser's storage (WorldFolders, SaveDisk).
+REDIRECT_STATIC net.minecraft.util.DirectoryLock create(Ljava/nio/file/Path;)Lnet/minecraft/util/DirectoryLock; -> mcport.server.WorldFolders create
+REDIRECT net.minecraft.util.DirectoryLock close()V -> mcport.server.WorldFolders close
+REDIRECT net.minecraft.world.level.storage.LevelStorageSource$LevelStorageAccess makeWorldBackup()J -> mcport.server.WorldFolders makeWorldBackup
+# Worlds created or opened in the game's own menus go to the server worker, as the host page's do.
+REDIRECT net.minecraft.client.Minecraft doWorldLoad(Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Z)V -> mcport.server.WorldStart doWorldLoad
+REDIRECT net.minecraft.client.gui.screens.worldselection.WorldOpenFlows openWorld(Ljava/lang/String;Ljava/lang/Runnable;)V -> mcport.server.WorldStart openWorld
+REDIRECT net.minecraft.client.Minecraft disconnectWithSavingScreen()V -> mcport.server.WorldStart disconnectWithSavingScreen

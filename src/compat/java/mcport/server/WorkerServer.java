@@ -5,8 +5,12 @@ import java.net.Proxy;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
+import mcport.rt.fs.SaveDisk;
 import net.minecraft.SharedConstants;
 import net.minecraft.SystemReport;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.Services;
 import net.minecraft.server.WorldStem;
@@ -19,11 +23,16 @@ import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.stats.Stats;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.util.debugchart.LocalSampleLogger;
 import net.minecraft.util.debugchart.SampleLogger;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.ValueInput;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The singleplayer server when it runs in its own Web Worker (?server=worker).
@@ -37,11 +46,15 @@ import net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess;
  * as it pauses.</p>
  */
 public final class WorkerServer extends MinecraftServer {
+    private static final Logger LOGGER = LoggerFactory.getLogger(WorkerServer.class);
+    private static final long PLAYER_SAVE_MS = 30_000L;
     private volatile boolean clientPaused;
     private volatile int requestedViewDistance = 4;
     private volatile int requestedSimulationDistance = 5;
     private boolean paused = true;
     private int appliedSimulationDistance;
+    private volatile boolean saveRequested;
+    private long playersSavedAt = System.currentTimeMillis();
     private final LocalSampleLogger tickTimes = new LocalSampleLogger(1);
 
     public WorkerServer(Thread serverThread, LevelStorageAccess access, PackRepository packRepository, WorldStem worldStem,
@@ -71,6 +84,11 @@ public final class WorkerServer extends MinecraftServer {
         this.clientPaused = value;
     }
 
+    /** Saves everything at the next tick: the page is going to the background and may never return. */
+    public void requestSave() {
+        this.saveRequested = true;
+    }
+
     public void setRequestedDistances(int view, int simulation) {
         if (view > 0) {
             this.requestedViewDistance = view;
@@ -91,7 +109,18 @@ public final class WorkerServer extends MinecraftServer {
         this.paused = this.clientPaused || this.getPlayerList().getPlayers().isEmpty();
         if (!wasPaused && this.paused) {
             ServerPipe.log("Saving and pausing game...");
-            this.saveEverything(false, false, false);
+            this.saveRequested = true;
+        }
+        if (this.saveRequested) {
+            this.saveRequested = false;
+            this.playersSavedAt = System.currentTimeMillis();
+            this.saveEverything(true, false, false);
+            SaveDisk.soon();
+        } else if (System.currentTimeMillis() - this.playersSavedAt > PLAYER_SAVE_MS && !this.paused) {
+            // Changed chunks are saved as the game goes; vanilla saves players every five minutes.
+            // A phone can end the tab at any time, and what was mined should not be in neither place.
+            this.playersSavedAt = System.currentTimeMillis();
+            this.getPlayerList().saveAll();
         }
         if (this.paused) {
             this.tickConnection();
@@ -113,6 +142,24 @@ public final class WorkerServer extends MinecraftServer {
             this.getPlayerList().setSimulationDistance(simulation);
             this.appliedSimulationDistance = simulation;
         }
+    }
+
+    /** Loads the owner's surroundings first, as IntegratedServer does, instead of the world's spawn. */
+    @Override
+    protected GlobalPos selectLevelLoadFocusPos() {
+        GameProfile owner = this.getSingleplayerProfile();
+        Optional<CompoundTag> data = owner == null ? Optional.empty() : this.playerDataStorage.load(new NameAndId(owner.id(), owner.name()));
+        if (data.isPresent()) {
+            try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(LOGGER)) {
+                ValueInput input = TagValueInput.create(reporter, this.registryAccess(), data.get());
+                ServerPlayer.SavedPosition saved = input.read(ServerPlayer.SavedPosition.MAP_CODEC)
+                        .orElse(ServerPlayer.SavedPosition.EMPTY);
+                if (saved.dimension().isPresent() && saved.position().isPresent()) {
+                    return new GlobalPos(saved.dimension().get(), BlockPos.containing(saved.position().get()));
+                }
+            }
+        }
+        return super.selectLevelLoadFocusPos();
     }
 
     @Override

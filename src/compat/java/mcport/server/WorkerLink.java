@@ -36,6 +36,10 @@ public final class WorkerLink {
     private static boolean pumpStarted;
     private static volatile boolean serverReady;
     private static volatile String serverError;
+    private static volatile boolean serverStopped;
+    /** The world the worker was asked for and has not closed yet, or null. */
+    private static String worldFolder;
+    private static boolean worldFromMenu;
     private static LocalAddress pipeAddress;
     private static final Map<Integer, Channel> CHILDREN = new HashMap<>();
     private static int nextId = 1;
@@ -77,23 +81,78 @@ public final class WorkerLink {
         return minecraft.getSingleplayerServer() != null || (connection != null && connection.isConnected());
     }
 
-    /** Asks the worker for the world and shows a screen that connects once it is ready. */
-    public static void startWorld(Minecraft minecraft, String folder, boolean newWorld) {
+    /**
+     * Asks the worker for the world and shows a screen that connects once it is ready.
+     *
+     * @param menu a world from the game's own menus: its settings are already in its folder
+     */
+    public static void startWorld(Minecraft minecraft, String folder, boolean newWorld, boolean menu) {
         startPump();
+        releaseWorld();
         serverReady = false;
         serverError = null;
+        worldFolder = folder;
+        worldFromMenu = menu;
         lastPaused = false;
         int view = minecraft.options.renderDistance().get();
         int simulation = minecraft.options.simulationDistance().get();
         lastView = view;
         lastSimulation = simulation;
-        requestWorld(folder, minecraft.getUser().getName(), String.valueOf(minecraft.getUser().getProfileId()), view, simulation);
+        requestWorld(folder, minecraft.getUser().getName(), String.valueOf(minecraft.getUser().getProfileId()), view, simulation, menu);
         BrowserRuntime.report("stage", "worker-world-requested");
         minecraft.gui.setScreen(new ConnectingScreen(minecraft, newWorld));
     }
 
-    @JSBody(params = {"folder", "user", "uuid", "view", "sim"}, script = "globalThis.__mcServerLink.start(folder, user, uuid, view, sim);")
-    private static native void requestWorld(String folder, String user, String uuid, int view, int simulation);
+    @JSBody(params = {"folder", "user", "uuid", "view", "sim", "menu"},
+            script = "globalThis.__mcServerLink.start(folder, user, uuid, view, sim, menu);")
+    private static native void requestWorld(String folder, String user, String uuid, int view, int simulation, boolean menu);
+
+    /**
+     * Has the worker save and close its world and waits for it, so that the page (world list, edit,
+     * delete) or the next visit finds all of it in the browser's storage.
+     */
+    public static void releaseWorld() {
+        String folder = worldFolder;
+        if (folder == null) {
+            return;
+        }
+        worldFolder = null;
+        if (enabled()) {
+            serverStopped = false;
+            Pipe.send("stop", 0);
+            long started = System.currentTimeMillis();
+            while (!serverStopped) {
+                try {
+                    Thread.sleep(20L);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                // The worker reports its progress every second or so while it saves.
+                if (System.currentTimeMillis() - started > SAVE_SILENCE_MS && silentMs() > SAVE_SILENCE_MS) {
+                    BrowserRuntime.report("error", "worker-world: no answer while saving " + folder);
+                    stopWorker();
+                    mcport.bridge.ChunkBridge.onWorkerFailed(false);
+                    break;
+                }
+            }
+            BrowserRuntime.report("worker-world-closed", folder + " in " + (System.currentTimeMillis() - started) + " ms");
+        }
+        mcport.rt.fs.SaveDisk.refresh(folder);
+    }
+
+    /** The worker did not get the world running: the page takes over, with the same world. */
+    private static void fallBack(Minecraft minecraft) {
+        String folder = worldFolder;
+        worldFolder = null;
+        // Ending the worker also frees its claim on the world.
+        stopWorker();
+        mcport.rt.fs.SaveDisk.refresh(folder);
+        minecraft.gui.setScreen(new TitleScreen());
+        mcport.bridge.ChunkBridge.onWorkerFailed(!worldFromMenu);
+        if (worldFromMenu) {
+            WorldStart.openOnPage(folder);
+        }
+    }
 
     /** Called every client tick (ChunkBridge.pump): pause and distance changes go to the worker. */
     public static void tick(Minecraft minecraft) {
@@ -115,6 +174,7 @@ public final class WorkerLink {
     }
 
     private static final long WORKER_SILENCE_MS = 120_000L;
+    private static final long SAVE_SILENCE_MS = 30_000L;
 
     /** Milliseconds since the worker last sent anything (0 before it was started). */
     @JSBody(script = "var l = globalThis.__mcServerLink; return l && l.lastMessageAt ? performance.now() - l.lastMessageAt : 0;")
@@ -165,8 +225,12 @@ public final class WorkerLink {
                             }
                             break;
                         }
+                        case "generator":
+                            mcport.bridge.ChunkBridge.reportGenerator(Pipe.field(message, "s"));
+                            break;
                         case "stopped":
                             serverReady = false;
+                            serverStopped = true;
                             break;
                         default:
                             break;
@@ -271,8 +335,7 @@ public final class WorkerLink {
                     this.failed = true;
                     BrowserRuntime.report("error", "worker-world: " + serverError);
                     BrowserRuntime.report("stage", "worker-world-failed");
-                    this.client.gui.setScreen(new TitleScreen());
-                    mcport.bridge.ChunkBridge.onWorkerFailed();
+                    fallBack(this.client);
                     return;
                 }
                 if (!serverReady) {
@@ -282,9 +345,7 @@ public final class WorkerLink {
                         this.failed = true;
                         BrowserRuntime.report("error", "worker-world: no message from the server worker for "
                                 + (WORKER_SILENCE_MS / 1000) + " s");
-                        stopWorker();
-                        this.client.gui.setScreen(new TitleScreen());
-                        mcport.bridge.ChunkBridge.onWorkerFailed();
+                        fallBack(this.client);
                     }
                     return;
                 }
@@ -301,8 +362,7 @@ public final class WorkerLink {
                 } catch (Throwable t) {
                     this.failed = true;
                     BrowserRuntime.report("error", "worker-connect: " + BrowserRuntime.describe(t));
-                    this.client.gui.setScreen(new TitleScreen());
-                    mcport.bridge.ChunkBridge.onWorkerFailed();
+                    fallBack(this.client);
                 }
                 return;
             }

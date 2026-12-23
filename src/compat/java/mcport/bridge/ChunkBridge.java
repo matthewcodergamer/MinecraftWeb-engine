@@ -1,5 +1,7 @@
 package mcport.bridge;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -17,7 +19,6 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
-import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.WorldDimensions;
@@ -128,6 +129,7 @@ public final class ChunkBridge {
         installed = true;
         BrowserRuntime.report("stage", "chunk-bridge-hook-register");
         FrameLoop.addHook(ChunkBridge::pump);
+        mcport.rt.fs.SaveDisk.setOnHidden(ChunkBridge::saveInBackground);
     }
 
     /** Drops all cached section hashes (call when a world unloads). */
@@ -188,6 +190,8 @@ public final class ChunkBridge {
         applyPerformanceDefaults(minecraft);
         adaptQuality(minecraft);
         maybeStartWorld(minecraft);
+        mcport.server.WorldStart.tick(minecraft);
+        savePlayers(minecraft);
         if (workerMode()) {
             mcport.server.WorkerLink.tick(minecraft);
         }
@@ -447,68 +451,74 @@ public final class ChunkBridge {
             boolean mobile = isMobileBrowser();
             int tier = mobile ? TIER_MOBILE : deviceTier();
             boolean weak = tier <= TIER_WEAK;
+            // Options from an earlier visit are the player's: only what this method decided then
+            // (the render distance it wrote down) is decided again, because it depends on the
+            // device and on how the last visit ended (server-link.js).
+            int automatic = mcport.rt.fs.SaveDisk.settingsRestored() ? automaticDistance() : 0;
+            boolean restored = automatic > 0;
             int rd = requestedRenderDistance();
-            if (rd <= 0) {
+            boolean forced = rd > 0;
+            if (!forced) {
                 // Every Java system here (worldgen, light, section compiles,
                 // the render loop) shares one browser thread, so the chunk count
                 // is the main cost: rd 8 is 289 chunks to generate and mesh, rd 4
                 // is 81. A 2-core laptop with an Intel GPU (the 2018 MacBook Pro
                 // class) starts at the distance the old adaptive loop ended at
                 // anyway, without the four full rebuilds on the way down. Every
-                // other desktop keeps the previous default of 8.
-                rd = weak ? 4 : 8;
+                // other desktop keeps the previous default of 8, unless the host
+                // page suggests another (?rdd=4 on touch screens).
+                rd = defaultRenderDistance();
+                rd = rd > 0 ? rd : weak ? 4 : 8;
             }
             rd = Math.max(2, Math.min(32, rd));
             // Fast graphics by default: fancy leaves, smooth lighting and
             // entity shadows are all expensive in the WebGPU backend. A player
             // can still opt into the full preset with ?gfx=fancy.
-            try {
-                if ("fancy".equals(requestedGraphics())) {
-                    net.minecraft.client.GraphicsPreset.FANCY.apply(minecraft);
-                } else {
-                    net.minecraft.client.GraphicsPreset.FAST.apply(minecraft);
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                minecraft.options.particles().set(net.minecraft.server.level.ParticleStatus.DECREASED);
-            } catch (Throwable ignored) {
-            }
-            try {
-                minecraft.options.entityShadows().set(Boolean.FALSE);
-            } catch (Throwable ignored) {
-            }
-            // Entity models are built on the CPU every frame (ModelPart.render was 12% of the
-            // page's main thread). Weak laptops and phones draw mobs out to 75% of the vanilla
-            // distance; at their render distance of 4 that still covers ~48 blocks.
-            if (weak || mobile) {
+            String graphics = requestedGraphics();
+            if (!restored || !graphics.isEmpty()) {
                 try {
-                    minecraft.options.entityDistanceScaling().set(0.75);
+                    if ("fancy".equals(graphics)) {
+                        net.minecraft.client.GraphicsPreset.FANCY.apply(minecraft);
+                    } else {
+                        net.minecraft.client.GraphicsPreset.FAST.apply(minecraft);
+                    }
                 } catch (Throwable ignored) {
                 }
             }
-            // Touch play: Bedrock jumps up single blocks by itself on a phone.
-            if (mobile) {
+            if (!restored) {
                 try {
-                    minecraft.options.autoJump().set(Boolean.TRUE);
+                    minecraft.options.particles().set(net.minecraft.server.level.ParticleStatus.DECREASED);
                 } catch (Throwable ignored) {
+                }
+                try {
+                    minecraft.options.entityShadows().set(Boolean.FALSE);
+                } catch (Throwable ignored) {
+                }
+                // Entity models are built on the CPU every frame (ModelPart.render was 12% of the
+                // page's main thread). Weak laptops and phones draw mobs out to 75% of the vanilla
+                // distance; at their render distance of 4 that still covers ~48 blocks.
+                if (weak || mobile) {
+                    try {
+                        minecraft.options.entityDistanceScaling().set(0.75);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                // Touch play: Bedrock jumps up single blocks by itself on a phone.
+                if (mobile) {
+                    try {
+                        minecraft.options.autoJump().set(Boolean.TRUE);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
             // Clouds are part of the sky, not an optional effect. Older builds
             // forced them OFF because the texel-buffer lowering read the cloud
             // cells as unsigned bytes; that is fixed now, so restore the
-            // vanilla mesh. ?clouds=off|fast|fancy overrides the default, and
-            // once a player changes the option in-game we stop forcing it so
-            // their saved choice survives the next boot.
+            // vanilla mesh. ?clouds=off|fast|fancy overrides the default.
             try {
                 String requested = requestedClouds();
-                if (!requested.isEmpty()) {
+                if (!requested.isEmpty() || !restored) {
                     minecraft.options.cloudStatus().set(cloudStatus(requested, mobile));
-                } else if (!cloudsDefaultApplied()) {
-                    minecraft.options.cloudStatus().set(mobile
-                            ? net.minecraft.client.CloudStatus.FAST
-                            : net.minecraft.client.CloudStatus.FANCY);
-                    markCloudsDefaultApplied();
                 }
             } catch (Throwable ignored) {
             }
@@ -520,7 +530,10 @@ public final class ChunkBridge {
                 }
             } catch (Throwable ignored) {
             }
-            minecraft.options.renderDistance().set(rd);
+            if (forced || !restored || minecraft.options.renderDistance().get() == automatic) {
+                minecraft.options.renderDistance().set(rd);
+                automatic = rd;
+            }
             // Vanilla's simulation-distance option only accepts 5..32 and
             // rejects anything else (OptionInstance.set falls back to the
             // option's default), so the old mobile value of 4 never applied.
@@ -533,14 +546,43 @@ public final class ChunkBridge {
             // most multiplayer servers run. Chunks out to the render distance still
             // load and draw. ?sim=N (5..32) overrides.
             int sim = requestedSimulationDistance();
-            sim = sim > 0 ? Math.max(SIMULATION_MIN, Math.min(32, sim)) : SIMULATION_MIN;
-            minecraft.options.simulationDistance().set(sim);
-            BrowserRuntime.report("perf-defaults", "rd=" + rd + " sim=" + sim + " mobile=" + mobile
-                    + " tier=" + tier);
+            if (sim > 0 || !restored) {
+                sim = sim > 0 ? Math.max(SIMULATION_MIN, Math.min(32, sim)) : SIMULATION_MIN;
+                minecraft.options.simulationDistance().set(sim);
+            }
+            // The options first: both files reach the browser's storage in one step.
+            minecraft.options.save();
+            rememberAutomaticDistance(automatic);
+            BrowserRuntime.report("perf-defaults", "rd=" + minecraft.options.renderDistance().get()
+                    + " sim=" + minecraft.options.simulationDistance().get() + " mobile=" + mobile
+                    + " tier=" + tier + (restored ? " restored" : ""));
         } catch (Throwable t) {
             BrowserRuntime.report("perf-defaults-error", t.getClass().getName());
         }
     }
+
+    /** Next to options.txt: the render distance this class chose, as opposed to the player. */
+    private static final Path AUTOMATIC = Path.of("/minecraft/options.web");
+
+    private static int automaticDistance() {
+        try {
+            return Integer.parseInt(Files.readString(AUTOMATIC).trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static void rememberAutomaticDistance(int distance) {
+        try {
+            Files.writeString(AUTOMATIC, String.valueOf(distance));
+        } catch (Exception ignored) {
+            // The next visit starts from the defaults.
+        }
+    }
+
+    @JSBody(script = "try { return Number(new URLSearchParams(location.search).get('rdd')) || 0; }"
+            + " catch (e) { return 0; }")
+    private static native int defaultRenderDistance();
 
     /** Phones and tablets; iPadOS reports a Mac user agent, so heap.js's device profile decides. */
     @JSBody(script = "return !!(window.__mcDevice && window.__mcDevice.mobile)"
@@ -579,14 +621,6 @@ public final class ChunkBridge {
         }
         return mobile ? CloudStatus.FAST : CloudStatus.FANCY;
     }
-
-    /** True once the new cloud default has been applied to this browser profile. */
-    @JSBody(script = "try { return localStorage.getItem('mc_clouds_default_v1') === '1'; }"
-            + " catch (e) { return false; }")
-    private static native boolean cloudsDefaultApplied();
-
-    @JSBody(script = "try { localStorage.setItem('mc_clouds_default_v1', '1'); } catch (e) {}")
-    private static native void markCloudsDefaultApplied();
 
     private static final int TIER_MOBILE = 0;
     private static final int TIER_WEAK = 1;
@@ -692,6 +726,7 @@ public final class ChunkBridge {
                     lowFpsStreak = 0;
                     distanceAdapted = true;
                     minecraft.options.renderDistance().set(ONE_SHOT_RD_FLOOR);
+                    rememberAutomaticDistance(ONE_SHOT_RD_FLOOR);
                     BrowserRuntime.report("adaptive-rd",
                             "fps=" + Math.round(fps) + " rd=" + ONE_SHOT_RD_FLOOR + " (one-time)");
                 }
@@ -744,7 +779,10 @@ public final class ChunkBridge {
         String name = screen.getClass().getName();
         if (!(screen instanceof TitleScreen)
                 && !name.endsWith("SelectWorldScreen")
-                && !name.endsWith("CreateWorldScreen")) {
+                && !name.endsWith("CreateWorldScreen")
+                && !name.endsWith("PauseScreen")
+                && !name.endsWith("DeathScreen")
+                && !name.endsWith("ConfirmScreen")) {
             return;
         }
         StringBuilder sb = new StringBuilder();
@@ -782,8 +820,16 @@ public final class ChunkBridge {
                     .append(',').append(widget.getWidth()).append(',').append(widget.getHeight());
         }
         if (node instanceof net.minecraft.client.gui.components.events.ContainerEventHandler) {
-            for (Object child : ((net.minecraft.client.gui.components.events.ContainerEventHandler) node).children()) {
-                if (child != node) {
+            int row = 0;
+            for (net.minecraft.client.gui.components.events.GuiEventListener child
+                    : ((net.minecraft.client.gui.components.events.ContainerEventHandler) node).children()) {
+                String type = child.getClass().getName();
+                if (type.endsWith("$WorldListEntry")) {
+                    // Rows of the world list are not widgets.
+                    net.minecraft.client.gui.navigation.ScreenRectangle r = child.getRectangle();
+                    sb.append(" | World ").append(row++).append('@').append(r.left()).append(',').append(r.top())
+                            .append(',').append(r.width()).append(',').append(r.height());
+                } else if (child != node) {
                     collectWidgets(child, sb, depth + 1);
                 }
             }
@@ -862,12 +908,13 @@ public final class ChunkBridge {
             ResourceKey<WorldPreset> preset = worldPreset(settingType());
 
             BrowserRuntime.report("world-folder", folder);
+            mcport.server.WorldStart.setHostFolder(folder);
             BrowserRuntime.report("stage", "world-folder-check-enter");
             if (workerMode()) {
                 // ?server=worker: the world lives in the server worker, which creates or opens it.
                 freshWorld = true;
                 BrowserRuntime.report("stage", "worker-world-start-enter");
-                mcport.server.WorkerLink.startWorld(minecraft, folder, true);
+                mcport.server.WorkerLink.startWorld(minecraft, folder, true, false);
                 return;
             }
             boolean existingWorld = minecraft.getLevelSource().levelExists(folder);
@@ -911,8 +958,11 @@ public final class ChunkBridge {
             return;
         }
         net.minecraft.world.level.gamerules.GameRules rules = level.getGameRules();
-        rules.set(net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY, settingKeepInv(), server);
-        rules.set(net.minecraft.world.level.gamerules.GameRules.ADVANCE_TIME, settingDaylight(), server);
+        // The host page's toggles; a world from the game's own menus keeps the rules chosen there.
+        if (!mcport.server.WorldStart.isFromMenu()) {
+            rules.set(net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY, settingKeepInv(), server);
+            rules.set(net.minecraft.world.level.gamerules.GameRules.ADVANCE_TIME, settingDaylight(), server);
+        }
         // Natural mob spawning is the single largest source of avoidable entity
         // work in the browser client: a fresh world can fill several chunks with
         // slimes/horses before the first frame, and the resulting entities both
@@ -1019,20 +1069,47 @@ public final class ChunkBridge {
             if (level == null) {
                 return false;
             }
-            ChunkGenerator generator = level.getChunkSource().getGenerator();
-            String preset;
-            if (generator instanceof FlatLevelSource) {
-                preset = WorldPresets.FLAT.identifier().toString();
-            } else if (generator instanceof net.minecraft.world.level.levelgen.DebugLevelSource) {
-                preset = WorldPresets.DEBUG.identifier().toString();
-            } else {
-                preset = WorldPresets.NORMAL.identifier().toString();
-            }
-            BrowserRuntime.report("world-preset", preset);
-            BrowserRuntime.report("world-generator", generator.getClass().getName());
+            reportGenerator(level.getChunkSource().getGenerator().getClass().getName());
             return true;
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /** The overworld's generator, from the page's server or (WorkerLink) the worker's. */
+    public static void reportGenerator(String generator) {
+        ResourceKey<WorldPreset> preset = generator.equals(FlatLevelSource.class.getName()) ? WorldPresets.FLAT
+                : generator.equals(net.minecraft.world.level.levelgen.DebugLevelSource.class.getName()) ? WorldPresets.DEBUG
+                : WorldPresets.NORMAL;
+        BrowserRuntime.report("world-preset", preset.identifier().toString());
+        BrowserRuntime.report("world-generator", generator);
+    }
+
+    private static long playersSavedAt;
+
+    /**
+     * A world on the page: players every 30 seconds instead of every five minutes, because a phone
+     * may end the tab at any time (the server worker does the same, see WorkerServer).
+     */
+    private static void savePlayers(Minecraft minecraft) {
+        net.minecraft.client.server.IntegratedServer server = minecraft.getSingleplayerServer();
+        long now = System.currentTimeMillis();
+        if (server == null || minecraft.level == null || minecraft.isPaused() || now - playersSavedAt < 30_000L) {
+            return;
+        }
+        playersSavedAt = now;
+        server.execute(() -> server.getPlayerList().saveAll());
+    }
+
+    /** The page goes to the background, maybe for good. */
+    private static void saveInBackground() {
+        Minecraft minecraft = Minecraft.getInstance();
+        net.minecraft.client.server.IntegratedServer server = minecraft == null ? null : minecraft.getSingleplayerServer();
+        if (server != null && minecraft.level != null) {
+            server.execute(() -> {
+                server.saveEverything(true, false, false);
+                mcport.rt.fs.SaveDisk.soon();
+            });
         }
     }
 
@@ -1069,8 +1146,8 @@ public final class ChunkBridge {
 
     private static int workerModeState = -1;
 
-    /** ?server=worker: worlds run in the server worker (cached; the flag never changes after boot). */
-    private static boolean workerMode() {
+    /** Whether worlds run in the server worker (until it fails: {@link #onWorkerFailed}). */
+    public static boolean workerMode() {
         if (workerModeState < 0) {
             workerModeState = mcport.server.WorkerLink.enabled() ? 1 : 0;
         }
@@ -1078,14 +1155,17 @@ public final class ChunkBridge {
     }
 
     /**
-     * The server worker could not start the world: run it on the page as before, for the rest of
-     * this session. The next title-screen pump creates or opens the same world with the
-     * integrated server.
+     * The server worker is gone: worlds run on the page as before, for the rest of this session.
+     *
+     * @param again the host page's world did not start; the next title-screen pump creates or opens
+     *     it with the integrated server
      */
-    public static void onWorkerFailed() {
+    public static void onWorkerFailed(boolean again) {
         workerModeState = 0;
-        worldRequested = false;
-        titleSeenAt = 0L;
+        if (again) {
+            worldRequested = false;
+            titleSeenAt = 0L;
+        }
         BrowserRuntime.report("stage", "worker-fallback-to-page");
     }
 

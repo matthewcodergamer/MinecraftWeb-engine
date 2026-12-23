@@ -17,10 +17,13 @@ public final class ClientMain {
             System.setProperty("io.netty.noUnsafe", "true");
             System.setProperty("io.netty.allocator.type", "unpooled");
             setOsProperties();
+            mcport.rt.fs.SaveDisk.install(true);
             mcport.server.WorkerServerMain.run();
             return;
         }
         try {
+            // Before anything opens a file: worlds and options of earlier visits.
+            mcport.rt.fs.SaveDisk.install(false);
             BrowserRuntime.report("build-id", BUILD_ID);
             System.out.println(OWNER_SIGNATURE);
             BrowserRuntime.report("owner-signature", OWNER_SIGNATURE);

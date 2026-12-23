@@ -97,13 +97,14 @@
       L.enabled = false;
       L.ready = false;
     },
-    start(folder, user, uuid, view, sim) {
+    /** menu: a world from the game's own menus. Its settings are in its files, not in the page's request. */
+    start(folder, user, uuid, view, sim, menu) {
       L.requested = true;
       L.warming = false;
       ensureWorker();
       // WorkerLink gives a worker up after two silent minutes; the time it sat idle does not count.
       L.lastMessageAt = performance.now();
-      const world = Object.assign({}, globalThis.__mcWorldRequested || {}, { folder });
+      const world = menu ? { folder, menu: true } : Object.assign({}, globalThis.__mcWorldRequested || {}, { folder });
       // Same rule as ChunkBridge.settingMobs: mobs only when asked for (?mobs=1, which game.html adds).
       world.mobs = params.get('mobs') === '1' || !!world.mobs;
       pipe.send({ t: 'start', id: 0, world, user, uuid, view, sim });
@@ -209,6 +210,9 @@
           L.ready = false;
           pipe.push(m);
           break;
+        case 'save-error':
+          if (globalThis.__mcSaves) globalThis.__mcSaves.tell(m.s);
+          break;
         default:
           pipe.push(m);
       }
@@ -219,7 +223,7 @@
       ? new URL(globalThis.__mcRuntimeUrl, location.href).href
       : new URL('minecraft-java-edition-v26.3.wasm-runtime.js', location.href).href;
     // The same copies (and cache-busting versions) of the helpers the page loaded.
-    const scripts = ['sched.js', 'heap.js', 'natives.js'].map((name) => {
+    const scripts = ['sched.js', 'heap.js', 'natives.js', 'saves.js'].map((name) => {
       const tag = document.querySelector('script[src*="native/' + name + '"]');
       return tag ? tag.src : new URL(name, base).href;
     });
@@ -237,6 +241,11 @@
     pending = [];
     for (const [m, transfer] of queued) worker.postMessage(m, transfer || []);
   }
+
+  // A phone may close a page that was left without another word: save the world as it goes.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && worker && L.ready) worker.postMessage({ t: 'save', id: 0 });
+  });
 
   warmUp();
 })();

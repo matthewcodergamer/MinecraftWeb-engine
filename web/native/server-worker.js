@@ -60,6 +60,8 @@ async function init(m) {
     self.__mcResources = m.resources;
   }
   for (const url of m.scripts || []) importScripts(url);
+  // The worlds in the browser's storage: Java opens them as soon as it runs.
+  const storage = self.__mcSaves ? self.__mcSaves.start() : null;
   importScripts(m.runtime);
   // TeaVM.wasmGC.load compiles what it is given; hand it the page's already compiled module.
   const compile = WebAssembly.compile;
@@ -93,5 +95,6 @@ async function init(m) {
         + Math.round(m.totalJSHeapSize / 1048576) + ' MB total');
     }, 30000);
   }
+  await storage;
   teavm.exports.main(['server-worker']);
 }
