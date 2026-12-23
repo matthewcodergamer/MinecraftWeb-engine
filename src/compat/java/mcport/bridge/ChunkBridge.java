@@ -216,6 +216,7 @@ public final class ChunkBridge {
             BrowserRuntime.report("stage", "world-level-created");
         }
         frameCounter++;
+        mcport.rt.patch.PadScreens.publish(minecraft, minecraft.gui.screen(), frameCounter);
         // Sky and block light at the player's eyes for the browser shaders (the shader
         // library's eyeBrightness): without it the shader had to guess "underground" from
         // the camera height, so superflat worlds and low valleys got cave fog and cave

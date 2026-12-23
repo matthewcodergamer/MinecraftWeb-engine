@@ -272,6 +272,7 @@ def main() -> int:
         ("play.html", "play.html"),
         ("bridge.js", "bridge.js"),
         ("input.js", "input.js"),
+        ("gamepad.js", "gamepad.js"),
         ("sounds.json", "sounds.json"),
         ("sounds-index.json", "sounds-index.json"),
         ("music-index.json", "music-index.json"),

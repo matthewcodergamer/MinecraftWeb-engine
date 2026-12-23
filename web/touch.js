@@ -640,8 +640,8 @@
   root.addEventListener('touchend', (e) => {
     if (e.target.closest('[data-tap="KeyT"]')) { expectTyping = performance.now() + 3000; openKeyboard(); }
   }, { passive: false });
+  document.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' && !fingers) { fingers = true; sync(); } }, true);
   if (!handheld) {
-    document.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' && !fingers) { fingers = true; sync(); } }, true);
     const other = (e) => { if (fingers && e.isTrusted && (!e.pointerType || e.pointerType === 'mouse')) { fingers = false; sync(); } };
     document.addEventListener('pointermove', other, true);
     addEventListener('keydown', other, true);
@@ -735,5 +735,7 @@
   text.addEventListener('keyup', (e) => e.stopPropagation());
 
   if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
-  window.__mcTouch = { layout, sync, applyState, get inWorld() { return inWorld; }, get scheme() { return scheme; } };
+  // A controller in use (gamepad.js) clears the thumbs' buttons off the screen; a touch brings them back.
+  const controller = (on) => { fingers = !on && (fingers || handheld); sync(); };
+  window.__mcTouch = { layout, sync, applyState, controller, get inWorld() { return inWorld; }, get scheme() { return scheme; } };
 })();
