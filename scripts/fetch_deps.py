@@ -11,6 +11,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 REPO = "https://repo.maven.apache.org/maven2"
+MIRROR = "https://maven-central.storage-download.googleapis.com/maven2"  # Google's copy of Maven Central
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "tools", "lib")
 NS = "{http://maven.apache.org/POM/4.0.0}"
@@ -38,6 +39,7 @@ def fetch(u, attempts=6, retry_404=False):
             delay = 5 * (attempt + 1)
             print(f"fetch {u}: {e}; retrying in {delay}s", file=sys.stderr, flush=True)
             time.sleep(delay)
+            u = u.replace(REPO, MIRROR) if u.startswith(REPO) else u.replace(MIRROR, REPO)
 
 
 def text(el, tag):
