@@ -1,4 +1,9 @@
-net.minecraft.world.level.storage.LevelStorageSource
-net.minecraft.util.filefix.FileFixerUpper
-net.minecraft.world.level.storage.LevelSummary
-net.minecraft.client.gui.screens.worldselection.WorldOpenFlows
+net.minecraft.world.level.chunk.storage.RegionFile
+net.minecraft.world.level.chunk.storage.RegionFileStorage
+net.minecraft.world.level.chunk.storage.IOWorker
+net.minecraft.world.level.chunk.storage.SimpleRegionStorage
+net.minecraft.server.level.ChunkMap@save|readChunk|scheduleChunkLoad|isExistingChunkFull|markPositionReplaceable
+net.minecraft.world.level.chunk.ChunkAccess#markUnsaved
+net.minecraft.world.level.chunk.ChunkAccess#tryMarkSaved
+net.minecraft.world.level.chunk.LevelChunk#setBlockState
+net.minecraft.world.level.chunk.storage.SerializableChunkData
