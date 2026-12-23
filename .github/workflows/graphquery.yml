@@ -1,0 +1,28 @@
+name: Ask the call graph
+
+# Temporary: analyses the graph an "Export the call graph" run left behind.
+on:
+  push:
+    branches: ["claude/clever-lovelace-vfpkkw"]
+    paths: [".github/ci/graphquery.txt"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  query:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: ask
+        run: |
+          echo "id=$(sed -n 1p .github/ci/graphquery.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: asyncgraph
+          path: graph
+          run-id: ${{ steps.ask.outputs.id }}
+          github-token: ${{ github.token }}
+      - run: python3 .github/ci/asyncgraph.py "$(find graph -name '*.gz' | head -1)" "$(sed -n 2p .github/ci/graphquery.txt)" "$(sed -n 3p .github/ci/graphquery.txt)"

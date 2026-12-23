@@ -14,6 +14,10 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        extra: ["", "&server=page"]
     steps:
       - uses: actions/checkout@v4
       - id: run
@@ -28,11 +32,12 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: |
-          W=$(dirname "$(find site -name play.html | head -1)")
-          cat .github/ci/saveprobe.js >> "$W/native/saves.js"
-          python3 -m http.server 8765 --directory "$W" > /dev/null 2>&1 &
+          cp -r web/* site/
+          python3 scripts/patch_teavm_wasm_runtime.py site/minecraft-java-edition-v26.3.wasm-runtime.js
+          cat .github/ci/saveprobe.js >> site/native/saves.js
+          python3 -m http.server 8765 --directory site > /dev/null 2>&1 &
           sleep 2
-          timeout 400 python3 scripts/cdp.py "http://127.0.0.1:8765/game.html?smoke-world=1&wasm=1&diag=1&rd=6&adaptive=0" \
+          timeout 400 python3 scripts/cdp.py "http://127.0.0.1:8765/game.html?smoke-world=1&wasm=1&diag=1&rd=6&adaptive=0${{ matrix.extra }}" \
             --timeout 330 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'first-java-section-emitted')" \
