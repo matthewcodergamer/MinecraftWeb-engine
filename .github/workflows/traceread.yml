@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: { name: [iphone11, iphone11-unlocked] }
+      matrix: { name: [iphone11, iphone11-unlocked, macbook2018, iphone11-nothrottle] }
     name: read-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -18,5 +18,4 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: "trace-${{ matrix.name }}", path: t, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
       - run: |
-          python3 .github/ci/trace-gaps.py t/trace.json.gz 60 | cut -c1-700
-          python3 .github/ci/trace-line.py t/trace.json.gz 85 190 6 | cut -c1-190
+          python3 .github/ci/trace-causes.py t/trace.json.gz
