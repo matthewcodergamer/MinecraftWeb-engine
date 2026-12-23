@@ -10,6 +10,7 @@ import org.teavm.model.ClassHolder;
 import org.teavm.model.ClassHolderTransformer;
 import org.teavm.model.ClassHolderTransformerContext;
 import org.teavm.model.ElementModifier;
+import org.teavm.model.FieldReference;
 import org.teavm.model.Instruction;
 import org.teavm.model.MethodDescriptor;
 import org.teavm.model.MethodHolder;
@@ -18,6 +19,7 @@ import org.teavm.model.Program;
 import org.teavm.model.ValueType;
 import org.teavm.model.Variable;
 import org.teavm.model.instructions.ExitInstruction;
+import org.teavm.model.instructions.GetFieldInstruction;
 import org.teavm.model.instructions.InvocationType;
 import org.teavm.model.instructions.InvokeInstruction;
 
@@ -46,6 +48,8 @@ public class PortTransformer implements ClassHolderTransformer {
     private static final Map<String, Integer> APPLIED = new HashMap<>();
     private static final java.util.Set<String> STUB_CLASSES = new java.util.HashSet<>();
     private static final Map<String, java.util.Set<MethodDescriptor>> STUBS = new HashMap<>();
+    /** Helper class -> static method (T owner) that reads a private field of T. */
+    private static final Map<String, Map<MethodDescriptor, FieldReference>> GETTERS = new HashMap<>();
     private static final java.util.Set<String> ZERO_NATIVES = new java.util.HashSet<>();
     /** owner + "." + name+descriptor -> instrumentation id from a TRACE rule. */
     private static final Map<String, Integer> TRACES = new HashMap<>();
@@ -82,6 +86,10 @@ public class PortTransformer implements ClassHolderTransformer {
                         throw new IllegalArgumentException("bad rule: " + line);
                     }
                     MethodDescriptor desc = MethodDescriptor.parse(p[2]);
+                    if (p[0].equals("GETTER")) {
+                        GETTERS.computeIfAbsent(p[1], k -> new HashMap<>()).put(desc, new FieldReference(p[4], p[5]));
+                        continue;
+                    }
                     boolean isStatic = p[0].endsWith("_STATIC");
                     boolean objectReceiver = p[0].endsWith("_OBJECT");
                     String kind = p[0].replace("_STATIC", "").replace("_OBJECT", "");
@@ -140,6 +148,18 @@ public class PortTransformer implements ClassHolderTransformer {
                     throw new IllegalStateException("Required BODY/BODY_STATIC rule did not match: "
                             + cls.getName() + "." + rule.getKey());
                 }
+            }
+        }
+        Map<MethodDescriptor, FieldReference> getters = GETTERS.get(cls.getName());
+        if (getters != null) {
+            for (Map.Entry<MethodDescriptor, FieldReference> rule : getters.entrySet()) {
+                MethodHolder getter = cls.getMethod(rule.getKey());
+                if (getter == null) {
+                    throw new IllegalStateException("Required GETTER rule did not match: "
+                            + cls.getName() + "." + rule.getKey());
+                }
+                getterBody(getter, rule.getValue());
+                count("GETTER " + cls.getName() + "." + rule.getKey());
             }
         }
         boolean stubAll = STUB_CLASSES.contains(cls.getName());
@@ -380,6 +400,26 @@ public class PortTransformer implements ClassHolderTransformer {
             }
             exit.setValueToReturn(v);
         }
+        block.add(exit);
+        method.getModifiers().remove(ElementModifier.NATIVE);
+        method.setProgram(program);
+    }
+
+    /** Static method (T owner) -> the value of a field of T that Java code outside T cannot read. */
+    private static void getterBody(MethodHolder method, FieldReference field) {
+        Program program = new Program();
+        program.createVariable();
+        Variable owner = program.createVariable();
+        Variable result = program.createVariable();
+        GetFieldInstruction get = new GetFieldInstruction();
+        get.setInstance(owner);
+        get.setField(field);
+        get.setFieldType(method.getResultType());
+        get.setReceiver(result);
+        ExitInstruction exit = new ExitInstruction();
+        exit.setValueToReturn(result);
+        BasicBlock block = program.createBasicBlock();
+        block.add(get);
         block.add(exit);
         method.getModifiers().remove(ElementModifier.NATIVE);
         method.setProgram(program);

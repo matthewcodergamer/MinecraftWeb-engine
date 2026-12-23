@@ -157,6 +157,9 @@ public final class TouchPatches {
         input.keyPresses = keys;
         if (stickHeld()) {
             TouchClientInput.setMoveVector(input, new Vec2(-stickX(), stickY()));
+            // Keys, clicks and mouse moves tell the "no input for a minute: 30 FPS" limiter that
+            // somebody is playing; the stick bypasses them, so it has to say so itself.
+            Minecraft.getInstance().getFramerateLimitTracker().onInputReceived();
             return;
         }
         TouchClientInput.setMoveVector(input, new Vec2(impulse(keys.left(), keys.right()),

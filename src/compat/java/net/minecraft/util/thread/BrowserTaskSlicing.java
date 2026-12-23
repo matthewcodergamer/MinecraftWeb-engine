@@ -48,23 +48,24 @@ public final class BrowserTaskSlicing {
     @SuppressWarnings({"rawtypes", "unchecked"})
     public static void guardEntityTick(ServerLevel level, Consumer tick, Entity entity) {
         level.guardEntityTick(tick, entity);
-        serverYield();
+        yieldIfLong();
     }
 
     /** {@code ServerChunkCache}: random ticks of one chunk, then a preemption point. */
     public static void tickChunk(ServerLevel level, LevelChunk chunk, int randomTickSpeed) {
         level.tickChunk(chunk, randomTickSpeed);
-        serverYield();
+        yieldIfLong();
     }
 
     /** {@code NaturalSpawner.createState}: one entity's spawn bookkeeping, then a preemption point. */
     @SuppressWarnings({"rawtypes", "unchecked"})
     public static void query(NaturalSpawner.ChunkGetter getter, long chunkPos, Consumer action) {
         getter.query(chunkPos, action);
-        serverYield();
+        yieldIfLong();
     }
 
-    private static void serverYield() {
+    /** Gives the thread up when this browser task has already run {@link #SERVER_SLICE_MS}. */
+    public static void yieldIfLong() {
         if (taskElapsedMs() >= SERVER_SLICE_MS) {
             try {
                 Thread.sleep(0L);

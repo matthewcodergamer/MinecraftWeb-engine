@@ -79,6 +79,9 @@ public final class WorkerServerMain {
         }
         stage("worker-bootstrap-done");
         Pipe.send("booted", 0);
+        // Opening any world needs the data fixer; build it now, while no world is waiting for it
+        // when the page starts this worker from the title screen (server-link.js).
+        DataFixers.getDataFixer();
         long lastStats = System.currentTimeMillis();
         int lastTicks = 0;
         for (;;) {
