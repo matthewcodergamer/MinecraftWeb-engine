@@ -1191,8 +1191,9 @@ def main():
 
         # measure=LABEL@SECONDS@MODE: times every presented frame from inside the page, with no
         # traffic from here while it runs. MODE look starts when the world becomes visible (the
-        # game captures the mouse) and looks around; walk starts at once, holds W, jumps every
-        # 1.2 s and weaves left and right.
+        # game captures the mouse) and looks around; walk holds W, jumps every 1.2 s and weaves left
+        # and right. Neither starts without a world, and the result says how much of it had no
+        # world in front (a menu screen runs at full speed and must not pass for the game).
         measure_arm_js = """(function (w, label, seconds, mode) {
             const G = w.__mcWebGPU, S = w.__mcSDL, now = () => w.performance.now();
             if (!G || !G.present || !S) return 'no renderer';
@@ -1206,6 +1207,7 @@ def main():
                 };
             }
             const m = w.__mwRun = { label, seconds, mode, t: [], start: 0, done: false, ax: 0, ay: 0, last: 0, jump: 0,
+                outside: 0,
                 turn(dx, dy) {
                     this.ax += dx / 0.15; this.ay += dy / 0.15;
                     const x = Math.trunc(this.ax), y = Math.trunc(this.ay);
@@ -1214,11 +1216,12 @@ def main():
                 },
                 frame(t) {
                     if (!this.start) {
-                        if (mode === 'look' && !S.relative) return;
+                        if (!S.relative) return;
                         this.start = this.last = t;
                         if (mode === 'walk') S.injectKey('KeyW', true);
                     }
                     this.t.push(t);
+                    if (!S.relative) this.outside++;
                     if (t - this.start >= seconds * 1000) return this.finish();
                     const dt = Math.min(t - this.last, 100) / 1000, at = (t - this.start) / 1000;
                     this.last = t;
@@ -1253,7 +1256,7 @@ def main():
                     }
                     const slow = s.slice(Math.floor(s.length * 0.99));
                     const c = S.canvas;
-                    this.result = { average: gaps.length / ((t[t.length - 1] - t[0]) / 1000), worst, worstAt: worstAt / 1000,
+                    this.result = { outside: this.outside / t.length, average: gaps.length / ((t[t.length - 1] - t[0]) / 1000), worst, worstAt: worstAt / 1000,
                         low1: 1000 * slow.length / slow.reduce((a, b) => a + b, 0), p50: pick(0.5), p95: pick(0.95), p99: pick(0.99),
                         longest: s[s.length - 1], over34: s.filter((x) => x > 34).length, over50: s.filter((x) => x > 50).length,
                         over100: s.filter((x) => x > 100).length, frames: gaps.length, per,
@@ -1281,6 +1284,9 @@ def main():
                 print("MEASURE {} unavailable after {:.0f}s".format(label, limit), flush=True)
                 return False
             d = json.loads(raw)
+            if d["outside"] > 0.02:
+                print("MEASURE {} INVALID: no world in front for {:.0%} of the frames".format(label, d["outside"]), flush=True)
+                return False
             print("MEASURE {} lowest={} average={:.1f} longestMs={:.0f} over100={} | worstAt={:.1f}s low1%={:.1f} p50Ms={:.1f} "
                   "p95Ms={:.1f} p99Ms={:.1f} over34={} over50={} frames={} canvas={} server={}".format(
                       label, d["worst"], d["average"], d["longest"], d["over100"], d["worstAt"], d["low1"], d["p50"], d["p95"],

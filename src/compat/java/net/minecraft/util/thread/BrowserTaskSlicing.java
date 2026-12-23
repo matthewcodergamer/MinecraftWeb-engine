@@ -1,11 +1,20 @@
 package net.minecraft.util.thread;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.BlockQuadOutput;
+import net.minecraft.client.renderer.block.FluidRenderer;
+import net.minecraft.client.renderer.block.ModelBlockRenderer;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.NaturalSpawner;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.material.FluidState;
 import org.teavm.jso.JSBody;
 
 /**
@@ -62,6 +71,35 @@ public final class BrowserTaskSlicing {
     public static void query(NaturalSpawner.ChunkGetter getter, long chunkPos, Consumer action) {
         getter.query(chunkPos, action);
         yieldIfLong();
+    }
+
+    /** {@code SectionCompiler.compile}: one block's quads, then a preemption point. */
+    public static void tesselateBlock(ModelBlockRenderer renderer, BlockQuadOutput output, float x, float y, float z,
+            BlockAndTintGetter level, BlockPos pos, BlockState state, BlockStateModel model, long seed) {
+        renderer.tesselateBlock(output, x, y, z, level, pos, state, model, seed);
+        meshedBlock();
+    }
+
+    /** {@code SectionCompiler.compile}: one block of water or lava, then a preemption point. */
+    public static void tesselate(FluidRenderer renderer, BlockAndTintGetter level, BlockPos pos, FluidRenderer.Output output,
+            BlockState state, FluidState fluid) {
+        renderer.tesselate(level, pos, output, state, fluid);
+        meshedBlock();
+    }
+
+    /** Blocks meshed since the clock was last read; asking it costs a call into JavaScript. */
+    private static int meshed;
+
+    /**
+     * Building the mesh of one section took up to 135 ms in one piece on a slow phone or laptop, and
+     * the frame had to wait for it. Vanilla builds sections on worker threads from a copy of the
+     * blocks, so a pause between two blocks is what the OS scheduler does to it on the JVM. The render
+     * thread builds a few sections itself while it draws a frame; that is never split.
+     */
+    private static void meshedBlock() {
+        if ((++meshed & 7) == 0 && !RenderSystem.isOnRenderThread()) {
+            yieldIfLong();
+        }
     }
 
     /** Gives the thread up when this browser task has already run {@link #SERVER_SLICE_MS}. */

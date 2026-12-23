@@ -255,7 +255,13 @@
   // The game runs in a frame; the page around it knows the notch and the home bar too.
   const probe = document.createElement('div');
   probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  // Measuring makes the browser lay both pages out, so it is done once per window size: layout() also runs
+  // whenever the render scale changes in the middle of play.
+  let safe = null;
+  addEventListener('resize', () => { safe = null; });
+  addEventListener('orientationchange', () => { safe = null; setTimeout(() => { safe = null; }, 290); });
   function insets() {
+    if (safe) return safe;
     const out = [0, 0, 0, 0];
     for (const w of new Set([window, window.parent])) {
       try {
@@ -266,7 +272,7 @@
         el.remove();
       } catch (e) { /* another site's page */ }
     }
-    return out;
+    return safe = out;
   }
   function layout() {
     const short = Math.min(innerWidth, innerHeight);
@@ -355,12 +361,12 @@
     touchState.tapMode = world && scheme !== 'crosshair';
     closeBtn.classList.toggle('on', fingers && level && !!name && name !== 'null' && !NO_CLOSE.test(name));
     const cv = sdl() && sdl().canvas;
-    if (world && cv && cv.width + 'x' + cv.height !== laidOut) layout();   // the render scale moved the hotbar
+    // Entering a world, or the render scale moved the hotbar.
+    if (world && (!inWorld || cv && cv.width + 'x' + cv.height !== laidOut)) layout();
     if (world !== inWorld) {
       inWorld = world;
       root.classList.toggle('on', world);
       if (!world) releaseAll();
-      else layout();
     }
     const eye = window.__mcEye;
     const f = eye && typeof eye.flags === 'number' && performance.now() - eye.t < 2000 ? eye.flags : 0;

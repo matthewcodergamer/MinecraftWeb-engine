@@ -13,7 +13,6 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.spi.FileSystemProvider;
 import java.util.Set;
-import org.teavm.classlib.java.nio.file.TStandardOpenOption;
 import org.teavm.classlib.java.nio.file.impl.TDefaultFileSystem;
 import org.teavm.classlib.java.nio.file.impl.TDefaultFileSystemProvider;
 
@@ -64,8 +63,11 @@ public final class BrowserLinkFSAccess {
         // abstract FileSystemProvider method is redirected by our browser
         // compatibility shim back into BrowserFileStreams.newInputStream,
         // recursively reopening this same channel until the JS stack overflows.
+        // No option is passed: TeaVM 0.16 refuses every one of them there, READ included
+        // ("option != READ || option != NOFOLLOW_LINKS"), so level.dat, player data and all
+        // other files of a world could be written but never read back.
         try (InputStream input = TDefaultFileSystemProvider.INSTANCE.newInputStream(
-                TDefaultFileSystem.INSTANCE.getPath(path.toString()), TStandardOpenOption.READ);
+                TDefaultFileSystem.INSTANCE.getPath(path.toString()));
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             int count;
