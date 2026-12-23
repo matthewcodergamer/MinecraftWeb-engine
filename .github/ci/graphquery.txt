@@ -10,3 +10,4 @@ java\.util\.concurrent\.Semaphore
 java\.util\.concurrent\.locks\.
 ^java\.lang\.Object(Async)?\.(wait|waitImpl)
 ^mcport\.rt\.fs\.
+^java\.lang\.Object\.monitorEnterWait|ObjectAsync\.monitorEnterWait
