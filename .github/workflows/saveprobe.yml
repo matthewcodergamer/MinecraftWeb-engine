@@ -32,8 +32,7 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: |
-          cp -r web/* site/
-          python3 scripts/patch_teavm_wasm_runtime.py site/minecraft-java-edition-v26.3.wasm-runtime.js
+          cp -r site built; cp -r web/* site/; cp built/* site/
           cat .github/ci/saveprobe.js >> site/native/saves.js
           python3 -m http.server 8765 --directory site > /dev/null 2>&1 &
           sleep 2
