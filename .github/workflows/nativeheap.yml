@@ -1,0 +1,27 @@
+name: Native heap (temporary)
+on:
+  push:
+    paths: [".github/ci/nativeheap.txt"]
+permissions: { contents: read, actions: read }
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "51453189277", github-token: "${{ github.token }}" }
+      - name: Large native blocks at the title screen and in a world
+        env: { CHROME: /usr/bin/google-chrome }
+        run: |
+          mkdir -p build/web && cp -R web/. build/web/ && cp artifact/* build/web/
+          cat .github/ci/nativeheap.js >> build/web/native/heap.js
+          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
+          sleep 2
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0&touch=1&scale=0.4&server=page" \
+            --viewport 808x331 --dpr 2 --touch --emulate-focus --timeout 900 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ return !!(w && String((w.__mc || {})['boot-state']).indexOf('TitleScreen loadFinished=true') > 0 && w.__mcHeap.report('title')); })(document.getElementById('mc-brain').contentWindow);click=Singleplayer@TitleScreen;click=Create New World@CreateWorldScreen" \
+            --actions-timeout 600 \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --shots "expectscreen=null@200;wait=45;js=w.__mcHeap.report('world')" 2>&1 | grep -v "^MWIMG" | grep "NATIVE\|CHECK\|JS \|rror" | cut -c1-640
