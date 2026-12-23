@@ -32,6 +32,9 @@ on:
       baseline_run_id:
         description: "Verify run of an older build: also measure it against this one, by turns on the same machine (blank = no comparison)"
         required: false
+      baseline_web:
+        description: "Commit whose web/ folder belongs to baseline_run_id (blank = that run's own commit)"
+        required: false
       only:
         description: "Run only the scenarios whose name contains this (blank = all)"
         required: false
@@ -40,7 +43,7 @@ on:
         required: false
 
 concurrency:
-  group: perf-mac-${{ github.ref }}-${{ github.event.inputs.os }}-${{ github.event.inputs.wasm_opt }}-${{ github.event.inputs.only }}
+  group: perf-mac-${{ github.ref }}-${{ github.event.inputs.os }}-${{ github.event.inputs.baseline_run_id }}-${{ github.event.inputs.wasm_opt }}-${{ github.event.inputs.only }}
   cancel-in-progress: true
 
 permissions:
@@ -429,8 +432,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The older build and this one, by turns on one machine: runners differ by up to 2x between jobs,
-  # so numbers from separate jobs say nothing about a change.
+  # The live site and this build, by turns on one machine: runners differ by up to 2x between jobs,
+  # so numbers from separate jobs say nothing about a change. A world is made in the game's own menus
+  # (same seed typed in), with the settings a visitor gets; then a minute of looking around from the
+  # moment the world is visible, and a minute of walking. MEASURE lines hold the results.
   compare:
     needs: pick-build
     if: ${{ github.event.inputs.baseline_run_id != '' && github.event.inputs.baseline_run_id != null }}
@@ -441,14 +446,12 @@ jobs:
       matrix:
         include:
           - name: compare-iphone11
-            tier: ""
+            query: "touch=1"
             throttle: "1.5"
-            extra: "&server=worker&touch=1&pacing=unlocked"
             phone: "--viewport 808x331 --dpr 2 --touch"
           - name: compare-macbook2018
-            tier: "&tier=1"
+            query: "tier=1"
             throttle: "2"
-            extra: "&server=worker"
             phone: ""
     name: ${{ matrix.name }}
     steps:
@@ -477,14 +480,18 @@ jobs:
           path: shader-pack
           run-id: ${{ needs.pick-build.outputs.run_id }}
           github-token: ${{ github.token }}
-      - name: Measure old, new, old, new
+      - name: Measure live, new, live, new
         env:
           GH_TOKEN: ${{ github.token }}
           MW_PERF_DIAG: "1"
           BASE: ${{ github.event.inputs.baseline_run_id }}
+          BASE_WEB: ${{ github.event.inputs.baseline_web }}
+          THROTTLE: ${{ matrix.throttle }}
         run: |
           set -uo pipefail
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE" --jq .head_sha)
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          # The live site takes the module of one run and the pages of the commit it was deployed from.
+          sha=${BASE_WEB:-$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE" --jq .head_sha)}
           git fetch -q origin "$sha"
           mkdir -p site/old site/new build
           git archive "$sha" web | tar x -C site
@@ -495,20 +502,33 @@ jobs:
           if [ -f shader-pack/shader-pack.bin.gz ]; then cp shader-pack/shader-pack.bin.gz site/new/native/; fi
           python3 scripts/pack_downloads.py site/new/play.html site/new/minecraft-java-edition-v26.3.wasm \
             site/new/minecraft-java-edition-v26.3-assets.bin site/new 6
+          for which in old new; do
+            worker=site/$which/native/server-worker.js
+            { sed "s/'RATE'/'$THROTTLE'/" .github/ci/worker-throttle.js; sed "s/^'use strict';$//" $worker; } > w.js && mv w.js $worker
+          done
           python3 -m http.server 8766 --directory site > /dev/null 2>&1 &
           SERVER_PID=$!
           trap "kill $SERVER_PID" EXIT
           sleep 2
+          SHOTS="wait=8;click=Singleplayer@TitleScreen;click=World@CreateWorldScreen;wait=1;click=Seed for the World Generator@CreateWorldScreen;type=8675309;wait=1;page=WHICH_menu"
+          SHOTS="$SHOTS;measure=first60@60@look;click=Create New World@CreateWorldScreen;measured=first60@300"
+          SHOTS="$SHOTS;measure=walk@60@walk;measured=walk@120;key=F3;wait=2;page=WHICH_walked"
+          title="String(((document.getElementById('mc-brain').contentWindow || {}).__mc || {})['boot-state'] || '')"
+          fail=0
           for round in 1 2; do
             for which in old new; do
               echo "=== $which $round"
-              python3 scripts/cdp.py "http://127.0.0.1:8766/$which/game.html?wasm=1&diag=1&adaptive=0${{ matrix.tier }}${{ matrix.extra }}&seed=8675309&name=CI8675309&type=normal&mode=survival" \
+              python3 scripts/cdp.py "http://127.0.0.1:8766/$which/game.html?${{ matrix.query }}" \
                 --gpu ${{ matrix.phone }} --emulate-focus --cpu-throttle ${{ matrix.throttle }} \
-                --window-size 1440,900 --timeout 900 --soak-seconds 40 --walk-seconds 45 \
-                --soak-screenshot build/soak.png --screenshot build/world.png \
+                --window-size 1440,900 --timeout 300 --screenshot build/end.png \
                 --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
-                --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
-                --assert-js "window.__mc && window.__mc.javaStage === 'world-level-and-player-ready'" 2>&1 \
-                | grep -v MWIMG || echo "run failed"
+                --until-js "document.getElementById('mc-brain') && document.getElementById('mc-brain').contentWindow && /overlay=null screen=[^ ]*TitleScreen loadFinished=true/.test($title)" \
+                --shots "${SHOTS//WHICH/$which$round}" > build/run-$which-$round.log 2>&1 || { echo "run failed"; fail=1; }
+              grep "MEASURE\|CHECK\|condition met\|CRASH\|MWIMG" build/run-$which-$round.log
             done
           done
+          echo "=== SUMMARY ${{ matrix.name }}"
+          for which in old new; do
+            for round in 1 2; do grep -h "MEASURE.*lowest=" build/run-$which-$round.log | sed "s/^/$which $round /;s/ |.*//"; done
+          done
+          exit $fail

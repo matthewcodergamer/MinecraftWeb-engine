@@ -1111,6 +1111,106 @@ def main():
             return JSON.stringify(out);
         })()"""
 
+        # measure=LABEL@SECONDS@MODE: times every presented frame from inside the page, with no
+        # traffic from here while it runs. MODE look starts when the world becomes visible (the
+        # game captures the mouse) and looks around; walk starts at once, holds W, jumps every
+        # 1.2 s and looks a little left and right.
+        measure_arm_js = """(function (w, label, seconds, mode) {
+            const G = w.__mcWebGPU, S = w.__mcSDL, now = () => w.performance.now();
+            if (!G || !G.present || !S) return 'no renderer';
+            if (!w.__mwRun) {
+                const orig = G.present;
+                G.present = function () {
+                    const r = orig.apply(this, arguments);
+                    const m = w.__mwRun;
+                    if (m && !m.done) m.frame(now());
+                    return r;
+                };
+            }
+            const m = w.__mwRun = { label, seconds, mode, t: [], start: 0, done: false, ax: 0, ay: 0, last: 0, jump: 0,
+                turn(dx, dy) {
+                    this.ax += dx / 0.15; this.ay += dy / 0.15;
+                    const x = Math.trunc(this.ax), y = Math.trunc(this.ay);
+                    this.ax -= x; this.ay -= y;
+                    if (x || y) S.injectMouse(x, y);
+                },
+                frame(t) {
+                    if (!this.start) {
+                        if (mode === 'look' && !S.relative) return;
+                        this.start = this.last = t;
+                        if (mode === 'walk') S.injectKey('KeyW', true);
+                    }
+                    this.t.push(t);
+                    if (t - this.start >= seconds * 1000) return this.finish();
+                    const dt = Math.min(t - this.last, 100) / 1000, at = (t - this.start) / 1000;
+                    this.last = t;
+                    if (mode === 'walk') {
+                        this.turn(12 * Math.cos(at * 0.8) * dt, 0);
+                        if (at - this.jump > 1.2) {
+                            this.jump = at;
+                            S.injectKey('Space', true);
+                            w.setTimeout(() => S.injectKey('Space', false), 120);
+                        }
+                    } else {
+                        this.turn(20 * dt, 6 * Math.cos(at * 0.5) * dt);
+                    }
+                },
+                finish() {
+                    this.done = true;
+                    if (mode === 'walk') S.injectKey('KeyW', false);
+                    const t = this.t, gaps = [], end = this.start + seconds * 1000;
+                    for (let i = 1; i < t.length; i++) gaps.push(t[i] - t[i - 1]);
+                    // The worst full second: the fewest frames in any window of one second.
+                    let worst = Infinity, worstAt = 0;
+                    for (const from of t.concat(t.map((x) => x + 0.01))) {
+                        if (from + 1000 > end) continue;
+                        let n = 0;
+                        for (let i = 0; i < t.length && t[i] < from + 1000; i++) if (t[i] >= from) n++;
+                        if (n < worst) { worst = n; worstAt = from - this.start; }
+                    }
+                    const s = gaps.slice().sort((a, b) => a - b), pick = (q) => s[Math.floor(q * (s.length - 1))] || 0;
+                    const per = [];
+                    for (let k = 0; k < seconds; k += 5) {
+                        per.push(Math.round(t.filter((x) => x - this.start >= k * 1000 && x - this.start < (k + 5) * 1000).length / 5));
+                    }
+                    const slow = s.slice(Math.floor(s.length * 0.99));
+                    const c = S.canvas;
+                    this.result = { average: gaps.length / ((t[t.length - 1] - t[0]) / 1000), worst, worstAt: worstAt / 1000,
+                        low1: 1000 * slow.length / slow.reduce((a, b) => a + b, 0), p50: pick(0.5), p95: pick(0.95), p99: pick(0.99),
+                        longest: s[s.length - 1], over34: s.filter((x) => x > 34).length, over50: s.filter((x) => x > 50).length,
+                        over100: s.filter((x) => x > 100).length, frames: gaps.length, per,
+                        freezes: gaps.map((g, i) => [Math.round((t[i] - this.start) / 100) / 10, Math.round(g)]).filter((x) => x[1] > 100),
+                        canvas: c ? c.width + 'x' + c.height : '', defaults: String((w.__mc || {})['perf-defaults'] || ''),
+                        adaptive: String((w.__mc || {})['adaptive-rd'] || '') + ' ' + String((w.__mc || {})['adaptive-scale'] || ''),
+                        server: String((w.__mc || {})['boot-state'] || '').replace(/.* server=/, '').split(' ')[0] };
+                },
+            };
+            return 'armed';
+        })"""
+
+        def print_measured(label, limit):
+            """Waits for a measure= step and prints its result as one MEASURE line."""
+            deadline = time.time() + limit
+            raw = None
+            while time.time() < deadline and not crashed["flag"]:
+                pump_for(2.0)
+                raw = js_value("(function (w) { const m = w && w.__mwRun; return m && m.done && m.label === %s"
+                               " ? JSON.stringify(m.result) : ''; })((document.getElementById('mc-brain') || {}).contentWindow)"
+                               % json.dumps(label), timeout_sec=60)
+                if raw:
+                    break
+            if not raw:
+                print("MEASURE {} unavailable after {:.0f}s".format(label, limit), flush=True)
+                return False
+            d = json.loads(raw)
+            print("MEASURE {} lowest={} average={:.1f} longestMs={:.0f} over100={} | worstAt={:.1f}s low1%={:.1f} p50Ms={:.1f} "
+                  "p95Ms={:.1f} p99Ms={:.1f} over34={} over50={} frames={} canvas={} server={}".format(
+                      label, d["worst"], d["average"], d["longest"], d["over100"], d["worstAt"], d["low1"], d["p50"], d["p95"],
+                      d["p99"], d["over34"], d["over50"], d["frames"], d["canvas"], d["server"]), flush=True)
+            print("MEASURE {} fpsPer5s={} freezes[at s, ms]={}".format(label, d["per"], d["freezes"][:60]), flush=True)
+            print("MEASURE {} defaults='{}' adaptive='{}'".format(label, d["defaults"], d["adaptive"].strip()), flush=True)
+            return True
+
         def print_frame_stats(label):
             try:
                 raw = js_value(frame_stats_read_js, timeout_sec=30)
@@ -2334,6 +2434,18 @@ def main():
                             pump_for(0.5)
                             got = in_game(expr)
                         check(bool(got), "js " + expr[:200])
+                    elif kind == "measure" and value:
+                        label, secs, mode = (value.split("@") + ["look"])[:3]
+                        got = js_value(measure_arm_js + "((document.getElementById('mc-brain') || {}).contentWindow, %s, %f, %s)"
+                                       % (json.dumps(label), float(secs), json.dumps(mode)))
+                        check(got == "armed", "measure " + label + ": " + str(got))
+                    elif kind == "measured" and value:
+                        # measured=LABEL@SECONDS: waits that long for the result and prints it.
+                        label, _, limit = value.partition("@")
+                        check(print_measured(label, float(limit or 120)), "measured " + label)
+                    elif kind == "type" and value:
+                        for ch in value:
+                            type_char(ch)
                     elif kind == "wprof" and value:
                         # wprof=SECONDS@NAME: CPU profiles of the page and its server worker, at the same time.
                         secs, _, label = value.partition("@")
