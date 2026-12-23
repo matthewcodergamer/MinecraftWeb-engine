@@ -13,45 +13,52 @@
 (function () {
   let params;
   try { params = new URLSearchParams(location.search); } catch (e) { params = new URLSearchParams(''); }
-  // On by default (?server=page turns it off, ?server=worker forces it). On phones it takes an
-  // iPhone 11 from about 25 to 39 FPS but needs some 30% more memory, and iOS kills a tab that uses
-  // too much: Safari then reloads the page with no error. So a phone starts with the worker and
-  // steps down after such a reload: 1 = the world on the page, 2 = also render distance 2.
+  // On by default (?server=page turns it off, ?server=worker forces it). On phones it gives more
+  // FPS, but the second instance needs hundreds of MB, and iOS kills a tab that uses too much:
+  // Safari then reloads the page with no error. So iPhones and iPads run the world on the page
+  // (1), other phones start with the worker (0), and each steps down after such a reload:
+  // 1 = the world on the page, 2 = also render distance 2.
   // (heap.js's device profile decides what a phone is: a laptop with a touch screen is not one.)
   const mode = params.get('server');
   const phone = !!(globalThis.__mcDevice && globalThis.__mcDevice.mobile);
   const level = phone && mode !== 'worker' && mode !== 'page' ? phoneLevel() : 0;
   const enabled = mode === 'worker' || (mode !== 'page' && level === 0 && typeof Worker === 'function');
 
-  /** The step this phone is on, one further when the last visit was cut off in the middle of a world. */
+  /** The step this phone is on, one further when the last visit was cut off while loading or in a world. */
   function phoneLevel() {
     const RUN = 'mw_phone_run', LEVEL = 'mw_phone_level', WEEK = 7 * 86400e3;
-    let at = 0;
+    let at = globalThis.__mcDevice.ios ? 1 : 0, cutOff = 0;
     try {
       const saved = JSON.parse(localStorage.getItem(LEVEL) || 'null');
-      if (saved && Date.now() - saved.t < WEEK) at = Math.min(2, saved.level | 0);
+      if (saved && Date.now() - saved.t < WEEK) at = Math.max(at, Math.min(2, saved.level | 0));
       const run = JSON.parse(localStorage.getItem(RUN) || 'null');
       localStorage.removeItem(RUN);
       // A visit that ends normally clears its record, and one sent to the background marks it, so a
       // record that still says "in a world, on screen" belongs to a tab the browser killed.
-      if (run && run.world && run.visible && Date.now() - run.t < 120e3) {
-        at = Math.min(2, (run.level | 0) + 1);
+      if (run && (run.world || run.loading) && run.visible && Date.now() - run.t < 120e3) {
+        at = Math.max(at, Math.min(2, (run.level | 0) + 1));
+        cutOff = run.loading ? (run.cutOff | 0) + 1 : 0;
         localStorage.setItem(LEVEL, JSON.stringify({ level: at, t: Date.now() }));
         console.warn('[SERVER] the last game was cut off (out of memory?); phone level ' + at);
       }
     } catch (e) { return at; /* no storage: always start from the top */ }
-    const inWorld = () => / level=true/.test(' ' + ((globalThis.__mc && globalThis.__mc['boot-state']) || ''));
-    let world = false, marked = false;
+    phoneLevel.cutOff = cutOff;
+    const boot = () => ' ' + ((globalThis.__mc && globalThis.__mc['boot-state']) || '');
+    let world = false, loading = true, marked = false;
     const mark = () => {
       const link = globalThis.__mcServerLink;
-      world = world || link.requested || inWorld();
-      if (!world && !link.warming) {
+      world = world || link.requested || / level=true/.test(boot());
+      // Loading ends with the first screen of the game's own, or with an error message.
+      loading = loading && !world && !(/ overlay=null /.test(boot()) && /screens\./.test(boot()))
+        && !(globalThis.__mc && globalThis.__mc.failedShown);
+      if (!world && !loading && !link.warming) {
         if (marked) { marked = false; try { localStorage.removeItem(RUN); } catch (e) { /* gone */ } }
         return;
       }
       marked = true;
-      try { localStorage.setItem(RUN, JSON.stringify({ level: at, world: true, visible: !document.hidden, t: Date.now() })); } catch (e) { /* full */ }
+      try { localStorage.setItem(RUN, JSON.stringify({ level: at, world: !loading, loading, cutOff, visible: !document.hidden, t: Date.now() })); } catch (e) { /* full */ }
     };
+    phoneLevel.mark = mark;
     const timer = setInterval(mark, 2000);
     document.addEventListener('visibilitychange', mark);
     addEventListener('pagehide', () => { clearInterval(timer); try { localStorage.removeItem(RUN); } catch (e) { /* gone */ } });
@@ -87,6 +94,7 @@
     stats: '',
     stage: '',
     ready: false,
+    loadingCutOff: phoneLevel.cutOff | 0,   // visits in a row that the browser killed while loading
     requested: false,   // a world was asked for at least once
     warming: false,     // started early from the title screen and still loading
     lastMessageAt: 0,
@@ -247,5 +255,6 @@
     if (document.hidden && worker && L.ready) worker.postMessage({ t: 'save', id: 0 });
   });
 
+  if (phoneLevel.mark) phoneLevel.mark();
   warmUp();
 })();

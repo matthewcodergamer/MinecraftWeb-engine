@@ -300,7 +300,7 @@
 <script src="native/natives.js?v=20261129a"></script>
 <script src="native/saves.js?v=20261223c"></script>
 <script>window.__mcSavesBoot = __mcSaves.boot();</script>
-<script src="native/server-link.js?v=20261223c"></script>
+<script src="native/server-link.js?v=20261223f"></script>
 <script src="native/sdl.js?v=20261223e"></script>
 <script src="native/shaders.js?v=20261223b"></script>
 <script src="native/stb.js?v=20261223b"></script>
@@ -1070,6 +1070,12 @@ function tooOld() {
     if (old) {
       msg('This device needs an update');
       fail(old);
+      return;
+    }
+    if (window.__mcServerLink && __mcServerLink.loadingCutOff >= 2) {
+      // Twice in a row the phone closed the page while it loaded. The next visit tries again.
+      msg('Out of memory');
+      fail('Your phone ran out of memory while loading Minecraft. Close your other tabs and apps, then open this page again.');
       return;
     }
     msg('Loading game resources…');
