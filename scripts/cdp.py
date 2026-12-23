@@ -1202,7 +1202,11 @@ def main():
                 G.present = function () {
                     const r = orig.apply(this, arguments);
                     const m = w.__mwRun;
-                    if (m && !m.done) m.frame(now());
+                    if (m && !m.done) {
+                        m.frame(now());
+                        // In the trace this mark carries the thread's processor clock (see frame_cpu).
+                        if (m.start) { w.performance.mark('mw-frame-' + m.label); w.performance.clearMarks('mw-frame-' + m.label); }
+                    }
                     return r;
                 };
             }
@@ -1268,6 +1272,49 @@ def main():
             };
             return 'armed';
         })"""
+
+        # The processor time of the page's thread in each measured frame, whatever else the machine
+        # was doing: a busy or virtual machine stops programs for 100 ms and more, which the frame
+        # times cannot tell from slow frames. Only the frame marks are traced, one event per frame.
+        frame_trace = {"on": False, "events": []}
+
+        def trace_pump(msg):
+            if msg.get("method") == "Tracing.dataCollected":
+                frame_trace["events"].extend(e for e in msg["params"]["value"] if str(e.get("name")).startswith("mw-frame-"))
+            elif msg.get("method") == "Tracing.tracingComplete":
+                frame_trace["on"] = False
+            else:
+                pump(msg)
+
+        def trace_frames():
+            if not frame_trace["on"]:
+                frame_trace.update(on=True, events=[])
+                ws.call("Tracing.start", {"transferMode": "ReportEvents", "traceConfig": {
+                    "includedCategories": ["blink.user_timing"], "excludedCategories": ["*"]}}, pump=trace_pump, timeout_sec=30)
+
+        def frame_cpu(label):
+            """Prints what the frames of a measurement would allow on a machine that never stops the game."""
+            if frame_trace["on"]:
+                ws.call("Tracing.end", {}, pump=trace_pump, timeout_sec=30)
+                end = time.time() + 30
+                while frame_trace["on"] and time.time() < end:
+                    msg = ws.recv(0.5)
+                    if msg:
+                        trace_pump(msg)
+            clock = [e["tts"] for e in sorted(frame_trace["events"], key=lambda e: e["ts"]) if e["name"] == "mw-frame-" + label and "tts" in e]
+            used = [(b - a) / 1000.0 for a, b in zip(clock, clock[1:])]
+            if len(used) < 10:
+                print("MEASURE {} processor time unavailable ({} frames)".format(label, len(used)), flush=True)
+                return
+            at, times = 0.0, [0.0]
+            for u in used:  # the display shows 60 frames a second at most
+                at += max(u, 1000 / 60.0)
+                times.append(at)
+            lowest = min((sum(1 for t in times[i:i + 62] if t < times[i] + 1000) for i in range(len(times)) if times[i] + 1000 <= at), default=0)
+            ranked = sorted(used)
+            print("MEASURE {} processor time alone: lowest={} average={:.1f} longestMs={:.0f} over100={} | meanMs={:.1f} p95Ms={:.1f} over33={} over50={}".format(
+                label, lowest, 1000 * len(used) / at, ranked[-1], sum(u > 100 for u in used), sum(used) / len(used),
+                ranked[int(0.95 * (len(ranked) - 1))], sum(u > 33.4 for u in used), sum(u > 50 for u in used)), flush=True)
 
         def print_measured(label, limit):
             """Waits for a measure= step and prints its result as one MEASURE line."""
@@ -2563,11 +2610,13 @@ def main():
                         label, secs, mode = (value.split("@") + ["look"])[:3]
                         got = js_value(measure_arm_js + "((document.getElementById('mc-brain') || {}).contentWindow, %s, %f, %s)"
                                        % (json.dumps(label), float(secs), json.dumps(mode)))
+                        trace_frames()
                         check(got == "armed", "measure " + label + ": " + str(got))
                     elif kind == "measured" and value:
                         # measured=LABEL@SECONDS: waits that long for the result and prints it.
                         label, _, limit = value.partition("@")
                         check(print_measured(label, float(limit or 120)), "measured " + label)
+                        frame_cpu(label)
                     elif kind == "type" and value:
                         for ch in value:
                             type_char(ch)
