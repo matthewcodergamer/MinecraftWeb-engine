@@ -1,0 +1,56 @@
+name: Decompile vanilla classes
+
+# Prints Vineflower output for the classes listed in .github/ci/decompile.txt
+# (one per line; "Class#member" prints only the lines around that member).
+on:
+  push:
+    branches: ["ci/decompile", "claude/clever-lovelace-vfpkkw"]
+    paths: [".github/ci/decompile.txt"]
+  workflow_dispatch:
+
+jobs:
+  decompile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Fetch the client and server
+        run: |
+          MC_VERSION=$(grep -m1 -oE 'MC_VERSION: *"?[0-9.a-z-]+' .github/workflows/verify-client-browser.yml | sed -E 's/.*: *"?//')
+          echo "version $MC_VERSION"
+          python3 scripts/fetch_minecraft.py --version "$MC_VERSION" --dest mc
+          find mc -name "*.jar" -not -path "*/libraries/*" | head -5
+      - name: Decompile
+        run: |
+          curl -fsSL -o vf.jar https://repo1.maven.org/maven2/org/vineflower/vineflower/1.11.1/vineflower-1.11.1.jar
+          JAR=$(find mc -name "*.jar" -not -path "*/libraries/*" | head -1)
+          echo "jar $JAR"
+          mkdir -p classes out
+          (cd classes && unzip -q -o "../$JAR" 'net/*' 'com/*')
+          LIBS=$(find mc/libraries -name "*.jar" | sed 's/^/-e=/' | tr '\n' ' ')
+          while read -r spec; do
+            [ -z "$spec" ] && continue
+            find_re=""; case "$spec" in *@*) find_re="${spec#*@}"; spec="${spec%%@*}" ;; esac
+            cls="${spec%%#*}"; member=""; [ "$spec" != "$cls" ] && member="${spec#*#}"
+            path="classes/$(echo "$cls" | tr . /)"
+            files="$path.class $( (ls ${path}\$*.class 2>/dev/null || true) | tr '\n' ' ')"
+            rm -rf out/*; mkdir -p in; rm -rf in/*
+            for f in $files; do rel="${f#classes/}"; mkdir -p "in/$(dirname "$rel")"; cp "$f" "in/$rel"; done
+            java -jar vf.jar -dgs=1 -rsy=1 -log=ERROR $LIBS -e="$JAR" in out >/dev/null 2>&1 || true
+            src=$(find out -name "$(basename "$path").java" | head -1)
+            echo "===== $spec"
+            if [ -z "$src" ]; then echo "(no output)"; continue; fi
+            if [ -n "$find_re" ]; then
+              grep -n -B12 -A25 -E "$find_re" "$src" || true
+            elif [ -n "$member" ]; then
+              grep -n -E "[ .]$member\(" "$src" | head -3
+              start=$(grep -n -E "^   [a-zA-Z].* $member\(" "$src" | head -1 | cut -d: -f1)
+              [ -n "$start" ] && sed -n "${start},$((start+120))p" "$src"
+            else
+              cat "$src"
+            fi
+          done < .github/ci/decompile.txt
