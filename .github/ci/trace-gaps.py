@@ -1,5 +1,5 @@
 """What every thread of the browser did during the longest gaps between two presented frames."""
-import collections, json, sys
+import bisect, collections, json, sys
 
 events = json.load(open(sys.argv[1]))
 limit = float(sys.argv[2]) if len(sys.argv) > 2 else 60
@@ -29,7 +29,7 @@ for e in sorted((e for e in events if e.get("ph") in "XBE" and "ts" in e), key=l
         slices[key].append((b["ts"], e["ts"] - b["ts"], cpu, b["name"], b.get("args") or {}))
 def label(key):
     return "{}/{}".format(procs.get(key[0], key[0]), names.get(key, key[1]))
-outer = {}
+outer, starts, slow_ones = {}, {}, {}
 for key, found in slices.items():
     found.sort(key=lambda s: (s[0], -s[1]))
     top, end = [], -1
@@ -38,6 +38,8 @@ for key, found in slices.items():
             top.append(s)
             end = s[0] + s[1]
     outer[key] = top
+    starts[key] = [s[0] for s in top]
+    slow_ones[key] = [s for s in found if s[1] > 3000]
 def what(s):
     args = s[4].get("task") or s[4].get("args") or s[4]
     src = ""
@@ -49,9 +51,8 @@ def what(s):
 def busy(key, a, b):
     total = cpu = 0.0
     known = True
-    for ts, dur, tdur, *_ in outer[key]:
-        if ts >= b:
-            break
+    first = max(0, bisect.bisect_left(starts[key], a) - 1)
+    for ts, dur, tdur, *_ in outer[key][first:bisect.bisect_left(starts[key], b)]:
         d = min(b, ts + dur) - max(a, ts)
         if d <= 0:
             continue
@@ -82,7 +83,7 @@ for i, (length, a, b) in enumerate(slow):
         if not any(n in label(key) for n in ("Main", "Compositor", "Worker", "Gpu", "GPU")):
             continue
         inside = collections.Counter()
-        for s in slices[key]:
+        for s in slow_ones[key]:
             if s[0] >= b:
                 break
             d = min(b, s[0] + s[1]) - max(a, s[0])

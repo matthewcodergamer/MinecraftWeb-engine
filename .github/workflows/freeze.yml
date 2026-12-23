@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - id: in
-        run: read -r run sha < .github/ci/freeze.txt; echo "run=$run" >> "$GITHUB_OUTPUT"; echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        run: read -r run sha _ < .github/ci/freeze.txt; echo "run=$run" >> "$GITHUB_OUTPUT"; echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with: { name: minecraft-web-client, path: new, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
       - name: Profile the first minute
