@@ -1,9 +1,8 @@
-net.minecraft.world.level.chunk.storage.RegionFile
-net.minecraft.world.level.chunk.storage.RegionFileStorage
-net.minecraft.world.level.chunk.storage.IOWorker
-net.minecraft.world.level.chunk.storage.SimpleRegionStorage
-net.minecraft.server.level.ChunkMap@save|readChunk|scheduleChunkLoad|isExistingChunkFull|markPositionReplaceable
-net.minecraft.world.level.chunk.ChunkAccess#markUnsaved
-net.minecraft.world.level.chunk.ChunkAccess#tryMarkSaved
-net.minecraft.world.level.chunk.LevelChunk#setBlockState
-net.minecraft.world.level.chunk.storage.SerializableChunkData
+net.minecraft.client.renderer.LevelRenderer#invalidateCompiledGeometry
+net.minecraft.client.renderer.RenderBuffers
+net.minecraft.client.renderer.SectionBufferBuilderPack
+net.minecraft.client.renderer.SectionBufferBuilderPool
+net.minecraft.client.renderer.chunk.ChunkSectionLayer
+net.minecraft.client.renderer.LevelRenderer@UberGpuBuffer|stagingBuffer|StagingBuffer|STAGING
+com.mojang.blaze3d.vertex.UberGpuBuffer
+net.minecraft.client.renderer.chunk.SectionRenderDispatcher@taging|Uber|BufferBuilderP
