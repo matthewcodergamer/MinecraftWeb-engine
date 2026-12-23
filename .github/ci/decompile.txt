@@ -1,8 +1,6 @@
-net.minecraft.client.renderer.LevelRenderer#invalidateCompiledGeometry
-net.minecraft.client.renderer.RenderBuffers
-net.minecraft.client.renderer.SectionBufferBuilderPack
-net.minecraft.client.renderer.SectionBufferBuilderPool
-net.minecraft.client.renderer.chunk.ChunkSectionLayer
-net.minecraft.client.renderer.LevelRenderer@UberGpuBuffer|stagingBuffer|StagingBuffer|STAGING
-com.mojang.blaze3d.vertex.UberGpuBuffer
-net.minecraft.client.renderer.chunk.SectionRenderDispatcher@taging|Uber|BufferBuilderP
+com.mojang.blaze3d.vertex.StagingBuffer
+com.mojang.blaze3d.vertex.TlsfAllocator
+com.mojang.blaze3d.vertex.ByteBufferBuilder
+net.minecraft.client.renderer.StagedVertexBuffer
+net.minecraft.client.renderer.texture.TextureAtlas#uploadInitialContents
+com.mojang.renderpearl.frontend.FrontendCommandEncoder#writeToTexture
