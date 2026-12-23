@@ -4,7 +4,14 @@ import json, os, re, subprocess, sys, time, urllib.parse
 udid, url, seconds, label = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
 LOG = "build/ios/server.log"
 EVERY = 10 if os.path.exists("build/ocr") else 30
-sh = lambda c, t=60: subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t).stdout
+LOW = float(sys.argv[5]) if len(sys.argv) > 5 else 0  # from this second on, Safari is told every 20 s that memory is low
+
+def sh(c, t=45):
+    try:
+        return subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t).stdout
+    except subprocess.TimeoutExpired:
+        return ""
+
 sh("xcrun simctl terminate %s com.apple.mobilesafari" % udid)
 time.sleep(3)
 skip = len(open(LOG, errors="replace").read())
@@ -27,8 +34,13 @@ def number(text):
     m = re.search(r"([\d.]+)\s*([KMG]?)B?", text)
     return float(m[1]) * {"": 1 / 1048576, "K": 1 / 1024, "M": 1, "G": 1024}[m[2]] if m else 0
 
-last_detail = 0
+last_detail, told = 0, 0
 while time.time() - start < seconds:
+    if LOW and time.time() - start > max(LOW, told + 20):
+        told = time.time() - start
+        sh('xcrun simctl spawn %s notifyutil -p org.WebKit.lowMemory' % udid)
+        print('LOWMEM {} {:.0f} s: told Safari that memory is low'.format(label, told))
+        time.sleep(4)
     procs = re.findall(r"^\s*(\d+)\s+(.*)$", sh("ps -axo pid,command | grep 'com.apple.WebKit' | grep -v grep"), re.M)
     row, now = [], time.time() - start
     alive = set()
@@ -51,7 +63,7 @@ while time.time() - start < seconds:
             print("MEMDETAIL {} at {:.0f} s, {:.0f} MB:".format(label, now, mb))
             for line in [l for l in out.splitlines() if re.search(r"\d+ [KMG]?B", l)][:16]:
                 print("MEMDETAIL    ", re.sub(r"\s+", " ", line)[:120])
-    for pid in [p for p in seen if p not in alive]:
+    for pid in [p for p in seen if p not in alive and procs]:
         gone.append(seen.pop(pid))
         print("MEM {} {:.0f} s: PROCESS GONE {}".format(label, now, gone[-1]))
     s, loads = state()

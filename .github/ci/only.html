@@ -4,7 +4,7 @@ const say = (s) => { document.getElementById('t').textContent = s; new Image().s
 (async () => {
   try {
     say('compiling');
-    window.m = await WebAssembly.compileStreaming(fetch('minecraft-java-edition-v26.3.wasm'), { builtins: ['js-string'], importedStringConstants: '\'' });
+    window.m = await WebAssembly.compileStreaming(fetch('var/' + new URLSearchParams(location.search).get('m') + '.wasm'), { builtins: ['js-string'], importedStringConstants: '\'' });
     say('compiled, waiting');
     setTimeout(() => say('compiled for 20 s'), 20000);
   } catch (e) { say('failed: ' + e); }
