@@ -1579,8 +1579,8 @@ def main():
             metrics = ws.call("Performance.getMetrics", pump=pump).get("result", {}).get("metrics", [])
             return {m.get("name"): m.get("value") for m in metrics}
 
-        def profile_worker(seconds, label):
-            """CPU profile of the server worker, over a protocol session of its own."""
+        def profile_both(seconds, label):
+            """CPU profiles of the page and the server worker (a protocol session of its own)."""
             found = []
 
             def listen(msg):
@@ -1597,35 +1597,39 @@ def main():
                         listen(msg)
 
             attach = {"waitForDebuggerOnStart": False, "flatten": True}
-            session = None
+            sides = [("page", None)]
             try:
                 ws.call("Target.setAutoAttach", dict(attach, autoAttach=True), pump=listen, timeout_sec=20)
                 listen_for(1.0)
                 session = next((f["sessionId"] for f in found
                                 if "server-worker" in f["targetInfo"].get("url", "")), None)
-                if not session:
+                if session:
+                    sides.append(("worker", session))
+                else:
                     print("WPROF {}: no server worker among {}".format(
                         label, [f["targetInfo"].get("url") for f in found]), flush=True)
-                    return
-                ws.call("Profiler.enable", pump=listen, timeout_sec=60, session=session)
-                ws.call("Profiler.setSamplingInterval", {"interval": 500}, pump=listen, timeout_sec=60, session=session)
-                ws.call("Profiler.start", pump=listen, timeout_sec=60, session=session)
+                for side, session in sides:
+                    ws.call("Profiler.enable", pump=listen, timeout_sec=60, session=session)
+                    ws.call("Profiler.setSamplingInterval", {"interval": 500}, pump=listen, timeout_sec=60, session=session)
+                    ws.call("Profiler.start", pump=listen, timeout_sec=60, session=session)
                 listen_for(seconds)
-                profile = ws.call("Profiler.stop", pump=listen, timeout_sec=120, session=session).get(
-                    "result", {}).get("profile")
-                if profile:
-                    print("WPROF {}: {:.0f}s of the server worker".format(label, seconds), flush=True)
+                profiles = [(side, ws.call("Profiler.stop", pump=listen, timeout_sec=120, session=session).get(
+                    "result", {}).get("profile")) for side, session in sides]
+                for side, profile in profiles:
+                    if not profile:
+                        continue
+                    print("WPROF {} {}: {:.0f}s".format(label, side, seconds), flush=True)
                     os.makedirs("build", exist_ok=True)
-                    write_json(os.path.join("build", "worker-{}.cpuprofile".format(re.sub(r"\W+", "-", label))), profile)
+                    write_json(os.path.join("build", "{}-{}.cpuprofile".format(side, re.sub(r"\W+", "-", label))), profile)
                     summarize_cpu_profile(profile)
-                    summarize_inclusive_by_name(profile, top=110)
+                    summarize_inclusive_by_name(profile, top=120)
                     summarize_callers(profile)
-                    print("WPROF {} end".format(label), flush=True)
+                    print("WPROF {} {} end".format(label, side), flush=True)
             except (TimeoutError, EOFError, OSError) as exc:
                 print("WPROF {} failed: {}: {}".format(label, type(exc).__name__, exc), flush=True)
             finally:
                 try:
-                    if session:
+                    for side, session in sides:
                         ws.call("Profiler.disable", pump=listen, timeout_sec=20, session=session)
                     ws.call("Target.setAutoAttach", dict(attach, autoAttach=False), pump=listen, timeout_sec=20)
                 except (TimeoutError, EOFError, OSError):
@@ -2331,9 +2335,9 @@ def main():
                             got = in_game(expr)
                         check(bool(got), "js " + expr[:200])
                     elif kind == "wprof" and value:
-                        # wprof=SECONDS@NAME: CPU profile of the server worker.
+                        # wprof=SECONDS@NAME: CPU profiles of the page and its server worker, at the same time.
                         secs, _, label = value.partition("@")
-                        profile_worker(float(secs), label or "worker")
+                        profile_both(float(secs), label or "worker")
                     elif kind == "reload":
                         # A new visit of the same browser: storage stays, everything else starts over.
                         ws.call("Page.reload", {}, pump=pump, timeout_sec=30)
