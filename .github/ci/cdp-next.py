@@ -1768,6 +1768,46 @@ def main():
             metrics = ws.call("Performance.getMetrics", pump=pump).get("result", {}).get("metrics", [])
             return {m.get("name"): m.get("value") for m in metrics}
 
+        def trace_all(seconds, path, during=None):
+            events, ended = [], []
+
+            def listen(msg):
+                if msg.get("method") == "Tracing.dataCollected":
+                    events.extend(msg["params"]["value"])
+                elif msg.get("method") == "Tracing.tracingComplete":
+                    ended.append(1)
+                else:
+                    pump(msg)
+            js_value("""(function (w) {
+                const G = w.__mcWebGPU; if (!G || G.mwTraced) return 0; G.mwTraced = true;
+                const present = G.present, done = G.fenceDone;
+                G.present = function () { const r = present.apply(this, arguments);
+                    w.performance.mark(w.__mcSDL && w.__mcSDL.relative ? 'mwp-world' : 'mwp'); return r; };
+                G.fenceDone = function (id) { const r = done.call(this, id); if (!r) w.performance.mark('mwf'); return r; };
+                return 1; })(document.getElementById('mc-brain').contentWindow)""")
+            answer = ws.call("Tracing.start", {"transferMode": "ReportEvents", "traceConfig": {
+                "recordMode": "recordContinuously", "traceBufferSizeInKb": 600000, "includedCategories": [
+                    "toplevel", "gpu", "viz", "cc", "blink", "devtools.timeline", "blink.user_timing", "v8", "benchmark",
+                    "disabled-by-default-v8.gc", "disabled-by-default-v8.compile", "disabled-by-default-v8.wasm.turbofan"],
+                "excludedCategories": ["*"]}}, pump=listen, timeout_sec=60)
+            print("TRACE start", json.dumps(answer)[:200], flush=True)
+            if during:
+                during()
+            end = time.time() + seconds
+            while time.time() < end:
+                msg = ws.recv(min(0.5, max(0.05, end - time.time())))
+                if msg:
+                    listen(msg)
+            ws.call("Tracing.end", pump=listen, timeout_sec=120)
+            end = time.time() + 240
+            while not ended and time.time() < end:
+                msg = ws.recv(0.5)
+                if msg:
+                    listen(msg)
+            with open(path, "w") as f:
+                json.dump(events, f)
+            print("TRACE {} events, complete={}".format(len(events), bool(ended)), flush=True)
+
         def profile_both(seconds, label, during=None):
             """CPU profiles of the page and the server worker (a protocol session of its own)."""
             found = []
@@ -2592,6 +2632,10 @@ def main():
                         # time. STEP (click=...) runs once both are recording.
                         secs, label, step = (value.split("@", 2) + ["", ""])[:3]
                         profile_both(float(secs), label or "worker", (lambda: click_button(step.partition("=")[2])) if step else None)
+                    elif kind == "trace" and value:
+                        # trace=SECONDS@FILE[@STEP]: every process and thread of the browser, for trace-gaps.py.
+                        secs, path, step = (value.split("@", 2) + ["", ""])[:3]
+                        trace_all(float(secs), path, (lambda: click_button(step.partition("=")[2])) if step else None)
                     elif kind == "reload":
                         # A new visit of the same browser: storage stays, everything else starts over.
                         ws.call("Page.reload", {}, pump=pump, timeout_sec=30)
