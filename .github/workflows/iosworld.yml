@@ -1,0 +1,48 @@
+name: iPhone memory with a world (temporary)
+on:
+  push:
+    paths: [".github/ci/iosworld.txt"]
+permissions: { contents: read, actions: read }
+jobs:
+  memory:
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: title, url: "game.html?server=page" }
+          - { name: page, url: "game.html?server=page&autostart=1" }
+          - { name: worker, url: "game.html?server=worker&autostart=1" }
+    name: iosworld-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: in
+        run: |
+          read -r run module from < .github/ci/iosworld.txt; echo "run=$run" >> "$GITHUB_OUTPUT"; echo "module=$module" >> "$GITHUB_OUTPUT"; echo "from=$from" >> "$GITHUB_OUTPUT"; cat .github/ci/iosworld.txt
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        if: steps.in.outputs.from != ''
+        with: { name: variants, path: var, run-id: "${{ steps.in.outputs.from }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: shader-pack, path: web/native, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+      - name: Boot an iPhone 11 and stage the page
+        id: sim
+        run: |
+          (mkdir -p build/ios; bash scripts/stage_probe.sh --beacon > stage.log 2>&1; W=build/web/minecraft-java-edition-v26.3.wasm
+           if [ -d var ]; then cp var/${{ steps.in.outputs.module }}.wasm $W; else python3 scripts/strip_wasm_names.py $W s.wasm; mv s.wasm $W; fi
+           node -e "WebAssembly.compile(require('fs').readFileSync('$W'),{builtins:['js-string'],importedStringConstants:\"'\"}).then(()=>console.log('VALID module'),e=>{console.log('INVALID module '+String(e).slice(0,300))})"
+           rm -rf build/web/packed build/web/clientmain*; python3 scripts/pack_downloads.py build/web/play.html $W build/web/minecraft-java-edition-v26.3-assets.bin build/web 1 > /dev/null; ls -la build/web | head -40) &
+          RT=$(xcrun simctl list runtimes -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x['isAvailable'] and 'iOS' in x['name']]; print(sorted(r,key=lambda x:[int(v) for v in x['version'].split('.')])[-1]['identifier'])")
+          UDID=$(xcrun simctl create phone com.apple.CoreSimulator.SimDeviceType.iPhone-11 "$RT"); echo "udid=$UDID" >> "$GITHUB_OUTPUT"; echo "$RT"
+          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null; wait
+      - name: Memory
+        env: { UDID: "${{ steps.sim.outputs.udid }}" }
+        run: |
+          python3 -u -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
+          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" 260 ${{ matrix.name }} 200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "iosworld-${{ matrix.name }}", path: build/ios, retention-days: 3 }
