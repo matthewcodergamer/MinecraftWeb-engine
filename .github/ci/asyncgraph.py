@@ -72,13 +72,10 @@ for i in range(n):
     cls = short(i).rsplit(".", 1)[0]
     if pattern.search(cls):
         groups[cls].append(i)
-print("\nclass: instructions, share pausable")
 rows = []
 for cls, ids in groups.items():
     s = sum(size[i] for i in ids) or 1
     rows.append((s, cls, sum(size[i] for i in ids if i in nowf) / s))
-for s, cls, a in sorted(rows, reverse=True)[:170]:
-    print(f"{s:7d} {a:5.0%} {cls}")
 
 
 def path(start, inside, goal):
@@ -97,72 +94,44 @@ def path(start, inside, goal):
     return "only an override of it pauses: " + ", ".join(short(c) for c in children[start] if c in inside)[:300]
 
 
-print("\nwhy some methods pause")
 want = re.compile(sys.argv[3])
-for i in range(n):
-    if want.search(short(i)):
-        print(f"* {short(i)} size {size[i]}: {'pauses' if i in now else 'by override' if i in nowf else 'no'}")
-        if i in nowf: print("    ", path(i, now, set(A))[:900])
+def roots(gone, inside, top=45):
+    """Shortest ways to a pause, as a tree: how much code hangs below each call."""
+    towards = {}; order = []; todo = collections.deque(i for i in A if i not in gone)
+    for i in todo: towards[i] = None
+    while todo:
+        i = todo.popleft(); order.append(i)
+        if i in stop: continue
+        for c in callers[i]:
+            if c in inside and c not in towards and c not in gone and "org.teavm.runtime.Fiber." not in names[c]:
+                towards[c] = i; todo.append(c)
+    w = {i: size[i] for i in order}
+    for i in reversed(order):
+        if towards[i] is not None: w[towards[i]] += w[i]
+    for i in sorted(order, key=lambda i: -w[i])[:top]:
+        way, k = [], i
+        while k is not None and len(way) < 7:
+            way.append(short(k).split("net.minecraft.")[-1]); k = towards[k]
+        print(f"   {w[i]:8d} {' > '.join(way)}")
 
 
-def dominators(seeds, inside):
-    """What each pausing method pauses through."""
-    post = []; seen = set(); stack = [(None, iter(seeds))]
-    while stack:
-        node, it = stack[-1]
-        for c in it:
-            if c in inside and c not in seen:
-                seen.add(c); stack.append((c, iter(() if c in stop else callers[c]))); break
-        else:
-            stack.pop(); post.append(node)
-    order = post[::-1]
-    index = {v: k for k, v in enumerate(order)}
-    preds = collections.defaultdict(list)
-    for s in seeds: preds[s].append(None)
-    for v in order[1:]:
-        for c in callees[v]:
-            if c in index and c not in stop: preds[v].append(c)
-    idom = {None: None}
-    changed = True
-    while changed:
-        changed = False
-        for v in order[1:]:
-            new = "?"
-            for p in preds[v]:
-                if p in idom:
-                    if new == "?": new = p
-                    else:
-                        a, b = p, new
-                        while a != b:
-                            while index[a] > index[b]: a = idom[a]
-                            while index[b] > index[a]: b = idom[b]
-                        new = a
-            if new != "?" and idom.get(v, "!") != new:
-                idom[v] = new; changed = True
-    weight = {v: (size[v] if v is not None else 0) for v in order}; count = {v: 1 for v in order}
-    for v in reversed(order):
-        if v is not None:
-            weight[idom[v]] += weight[v]; count[idom[v]] += count[v]
-    return idom, weight, count
-
-
-idom, weight, count = dominators(A, now)
-print("\nmethods that everything below them pauses through")
-for v in sorted((v for v in weight if v is not None), key=lambda v: -weight[v])[:110]:
-    d = idom[v]
-    print(f"{weight[v]:9d} {count[v]:6d} {short(v)}   [below {short(d) if d is not None else 'nothing'}]")
-
-# What if these did not pause? One question per line, methods by pattern.
-print("\nwhat if (each line on top of the ones before)")
+# What if these did not pause? One question per line, methods by pattern; each on top of the ones before.
 gone = set()
 for line in sys.argv[4:]:
     add = {i for i in now if re.search(line, names[i])}
-    alone = family(closure(A, add))
     gone |= add
-    left = family(closure(A, gone))
-    print(f"- {line} ({len(add)} methods): alone leaves {total(alone)}; together {total(left)}")
-if gone:
-    left = family(closure(A, gone))
-    print("\nshare pausable after all of that")
-    for s, cls, a in sorted(rows, reverse=True)[:170]:
-        print(f"{s:7d} {a:5.0%} {sum(size[i] for i in groups[cls] if i in left) / s:5.0%} {cls}")
+    left = closure(A, gone)
+    print(f"\n=== without {line} ({len(add)} methods): {total(left)}; with overrides {total(family(left))}")
+    print("    they themselves call " + ", ".join(sorted({short(c) for i in add for c in callees[i] if c in left})[:12])[:600])
+    roots(gone, left, 14)
+left = closure(A, gone)
+print("\n=== what still pauses, by the way to the pause")
+roots(gone, left, 90)
+leftf = family(left)
+print("\nwhy some methods still pause")
+for i in range(n):
+    if want.search(short(i)) and i in left: print(f"* {short(i)}: {path(i, left, set(A) - gone)[:420]}")
+print("\nclass: instructions, share pausable now and after")
+for s, cls, a in sorted(rows, reverse=True)[:330]:
+    b = sum(size[i] for i in groups[cls] if i in leftf) / s
+    if a > .5: print(f"{s:7d} {a:5.0%} {b:5.0%} {cls}")
