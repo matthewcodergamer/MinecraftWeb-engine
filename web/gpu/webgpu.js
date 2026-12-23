@@ -150,6 +150,14 @@
         G.lost = info;
         G.lostAt = performance.now();
         console.error('WebGPU device lost: ' + info.message);
+        // Phones take the GPU away from a page now and then (memory, a long time in the background).
+        // Nothing more can be drawn: say so instead of leaving a frozen picture. The world keeps
+        // being saved, so a reload continues where the player was.
+        if (info.reason !== 'destroyed' && typeof globalThis.__mcFail === 'function') {
+          const saves = globalThis.__mcSaves;
+          globalThis.__mcFail('The browser stopped the game\'s graphics. Reload the page to continue'
+            + (saves && saves.ok ? '; your world is saved.' : '.'));
+        }
       });
       G.device.addEventListener('uncapturederror', (e) => {
         if (G.errors.length < 50) G.errors.push(e.error.message);
