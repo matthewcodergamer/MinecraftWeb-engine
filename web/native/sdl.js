@@ -202,7 +202,16 @@
     return state.keys;
   }
 
+  // When Esc was last pressed, made up for a released mouse, and the mouse released by the page.
+  const escape = { pressed: -1e9, made: -1e9, released: -1e9, drop: false };
+
   function onKey(e, down) {
+    if (e.code === 'Escape') {
+      // A browser that reports the key after all: the game has it already.
+      if (down) escape.drop = performance.now() - escape.made < 500;
+      if (escape.drop) { e.preventDefault(); return; }
+      if (down) escape.pressed = performance.now();
+    }
     const sc = CODE_TO_SCANCODE[e.code];
     const browserShortcut = (e.ctrlKey || e.metaKey) && (e.code === 'KeyR' || e.code === 'KeyW' || e.code === 'KeyT');
     if (!browserShortcut) e.preventDefault();
@@ -275,12 +284,18 @@
       push({ type: EV.SDL_EVENT_MOUSE_WHEEL, x: dx, y: dy, direction: MOUSE.SDL_MOUSEWHEEL_NORMAL,
         mouse_x: state.mouseX, mouse_y: state.mouseY });
     }, { passive: false });
+    // Calls by the page itself (its own dialogs, the game letting go of the mouse) are not the Esc key.
+    const exitLock = document.exitPointerLock;
+    if (exitLock) document.exitPointerLock = function () { escape.released = performance.now(); return exitLock.call(document); };
     document.addEventListener('pointerlockchange', () => {
-      if (document.pointerLockElement !== c && state.relative) {
-        // the user pressed Esc (the browser consumes it): tell the game, like losing focus
-        push({ type: EV.SDL_EVENT_WINDOW_FOCUS_LOST });
-        push({ type: EV.SDL_EVENT_WINDOW_FOCUS_GAINED });
-      }
+      if (document.pointerLockElement === c || !state.relative) return;
+      const now = performance.now();
+      if (now - escape.released < 500 || now - escape.pressed < 500 || document.hidden || !document.hasFocus()) return;
+      // The player pressed Esc while the mouse was captured. The browser frees the mouse and keeps the key
+      // to itself, so the game gets it from here; otherwise only a second Esc opened the pause menu.
+      escape.made = now;
+      injectKey('Escape', true);
+      setTimeout(() => injectKey('Escape', false), 60);
     });
     window.addEventListener('blur', () => { state.focused = false; push({ type: EV.SDL_EVENT_WINDOW_FOCUS_LOST }); });
     window.addEventListener('focus', () => { state.focused = true; push({ type: EV.SDL_EVENT_WINDOW_FOCUS_GAINED }); });
