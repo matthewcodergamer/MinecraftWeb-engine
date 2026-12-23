@@ -13,6 +13,7 @@ jobs:
         include:
           - { name: iphone11, query: "touch=1", throttle: "1.5", phone: "--viewport 808x331 --dpr 2 --touch" }
           - { name: macbook2018, query: "tier=1", throttle: "2", phone: "" }
+          - { name: alloc, query: "touch=1", throttle: "1", phone: "--viewport 808x331 --dpr 2 --touch" }
     name: freeze-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -35,16 +36,19 @@ jobs:
           sleep 2
           title="String(((document.getElementById('mc-brain').contentWindow || {}).__mc || {})['boot-state'] || '')"
           cp .github/ci/control.html site/
-          for c in "workers=0" "workers=1&work=8"; do
-            python3 .github/ci/cdp-next.py "http://127.0.0.1:8766/control.html?$c" --gpu ${{ matrix.phone }} --emulate-focus --cpu-throttle ${{ matrix.throttle }} \
-              --window-size 1440,900 --timeout 90 --until-js "window.controlDone" 2>&1 | grep -m1 "CONTROL" || true
+          if [ "${{ matrix.name }}" != alloc ]; then
+          for c in "1 workers=0" "1 workers=0" "${{ matrix.throttle }} workers=0" "1 workers=1&work=8" "${{ matrix.throttle }} workers=1&work=8"; do
+            echo "CONTROL slowdown ${c%% *}: $(python3 .github/ci/cdp-next.py "http://127.0.0.1:8766/control.html?${c#* }" --gpu ${{ matrix.phone }} --emulate-focus --cpu-throttle ${c%% *} \
+              --window-size 1440,900 --timeout 90 --until-js "window.controlDone" 2>&1 | grep -m1 -o "CONTROL.*")"
           done
+          fi
           SHOTS="wait=8;click=Singleplayer@TitleScreen;click=World@CreateWorldScreen;wait=1;click=Seed for the world generator@CreateWorldScreen;type=8675309;wait=1"
-          SHOTS="$SHOTS;trace=75@build/trace.json@click=Create New World@CreateWorldScreen"
+          STEP="click=Create New World@CreateWorldScreen"
+          if [ "${{ matrix.name }}" = alloc ]; then SHOTS="$SHOTS;alloc=20,40@$STEP"; else SHOTS="$SHOTS;trace=50@build/trace.json@$STEP"; fi
           python3 .github/ci/cdp-next.py "http://127.0.0.1:8766/new/game.html?${{ matrix.query }}" \
             --gpu ${{ matrix.phone }} --emulate-focus --cpu-throttle ${{ matrix.throttle }} --window-size 1440,900 --timeout 300 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --until-js "document.getElementById('mc-brain') && document.getElementById('mc-brain').contentWindow && /overlay=null screen=[^ ]*TitleScreen loadFinished=true/.test($title)" \
             --shots "$SHOTS" > build/run.log 2>&1 || echo "run failed"
-          grep "^TRACE\|CRASH\|CHECK" build/run.log; tail -3 build/run.log | cut -c1-300; ls -la build
-          python3 .github/ci/trace-gaps.py build/trace.json 60 | cut -c1-900
+          grep "^TRACE\|^ALLOC\|^HEAP\|CRASH\|CHECK" build/run.log; tail -3 build/run.log | cut -c1-300; ls -la build
+          [ "${{ matrix.name }}" = alloc ] || python3 .github/ci/trace-gaps.py build/trace.json 60 | cut -c1-900

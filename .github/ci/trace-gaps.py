@@ -12,6 +12,7 @@ for e in events:
             procs[e["pid"]] = e["args"]["name"]
 marks = sorted(e["ts"] for e in events if e.get("name") == "mwp-world")
 fences = sorted(e["ts"] for e in events if e.get("name") == "mwf")
+print("TRACE marks", collections.Counter(e["name"] for e in events if str(e.get("name")).startswith("mw")))
 print("TRACE presents in the world:", len(marks), "span", (marks[-1] - marks[0]) / 1e6 if marks else 0, "s")
 if not marks:
     sys.exit()

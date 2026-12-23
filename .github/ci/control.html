@@ -10,15 +10,15 @@ const q = new URLSearchParams(location.search), out = [];
   const frame = () => {
     const t = performance.now();
     if (!start) start = t;
-    if (last && t - start > 5000) out.push(t - last);
+    if (last && t - start > 4000) out.push(t - last);
     last = t;
     while (performance.now() - t < work) { }
     const e = device.createCommandEncoder();
     e.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [Math.random(), 0, 0, 1] }] }).end();
     device.queue.submit([e.finish()]);
-    if (t - start < 45000) { requestAnimationFrame(frame); return; }
+    if (t - start < 24000) { requestAnimationFrame(frame); return; }
     out.sort((a, b) => a - b);
-    console.log('CONTROL workers=' + burn + ' work=' + work + ' frames=' + out.length + ' fps=' + (out.length / 40).toFixed(1) + ' p50=' + out[out.length >> 1].toFixed(0)
+    console.log('CONTROL workers=' + burn + ' work=' + work + ' frames=' + out.length + ' fps=' + (out.length / 20).toFixed(1) + ' p50=' + out[out.length >> 1].toFixed(0)
       + ' p95=' + out[Math.floor(out.length * .95)].toFixed(0) + ' over50=' + out.filter((x) => x > 50).length + ' over100=' + out.filter((x) => x > 100).length + ' longest=' + out[out.length - 1].toFixed(0));
     window.controlDone = true;
   };

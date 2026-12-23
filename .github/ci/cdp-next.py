@@ -1782,13 +1782,14 @@ def main():
                 const G = w.__mcWebGPU; if (!G || G.mwTraced) return 0; G.mwTraced = true;
                 const present = G.present, done = G.fenceDone;
                 G.present = function () { const r = present.apply(this, arguments);
-                    w.performance.mark(w.__mcSDL && w.__mcSDL.relative ? 'mwp-world' : 'mwp'); return r; };
+                    w.performance.mark(/screen=null/.test(String((w.__mc || {})['boot-state'] || '')) ? 'mwp-world' : 'mwp'); return r; };
                 G.fenceDone = function (id) { const r = done.call(this, id); if (!r) w.performance.mark('mwf'); return r; };
                 return 1; })(document.getElementById('mc-brain').contentWindow)""")
+            print("TRACE frame marks", js_value("""(function (w) { const G = w.__mcWebGPU; return [!!G, !!(G && G.mwTraced), G && G.frame,
+                String((w.__mc || {})['boot-state'] || '').slice(0, 160)].join(' ') })(document.getElementById('mc-brain').contentWindow)"""), flush=True)
             answer = ws.call("Tracing.start", {"transferMode": "ReportEvents", "traceConfig": {
                 "recordMode": "recordContinuously", "traceBufferSizeInKb": 600000, "includedCategories": [
-                    "toplevel", "gpu", "viz", "cc", "blink", "devtools.timeline", "blink.user_timing", "v8", "benchmark",
-                    "disabled-by-default-v8.gc", "disabled-by-default-v8.compile", "disabled-by-default-v8.wasm.turbofan"],
+                    "toplevel", "gpu", "viz", "devtools.timeline", "blink.user_timing", "v8", "disabled-by-default-v8.gc"],
                 "excludedCategories": ["*"]}}, pump=listen, timeout_sec=60)
             print("TRACE start", json.dumps(answer)[:200], flush=True)
             if during:
@@ -2632,6 +2633,39 @@ def main():
                         # time. STEP (click=...) runs once both are recording.
                         secs, label, step = (value.split("@", 2) + ["", ""])[:3]
                         profile_both(float(secs), label or "worker", (lambda: click_button(step.partition("=")[2])) if step else None)
+                    elif kind == "alloc" and value:
+                        # alloc=DELAY,SECONDS@STEP: what allocates on the page and in the server worker during play.
+                        secs, _, step = value.partition("@")
+                        delay, secs = (float(v) for v in secs.split(","))
+                        found = []
+
+                        def on(msg):
+                            if msg.get("method") == "Target.attachedToTarget":
+                                found.append(msg["params"])
+                            elif not msg.get("sessionId"):
+                                pump(msg)
+
+                        def run_for(sec):
+                            end = time.time() + sec
+                            while time.time() < end:
+                                msg = ws.recv(0.3)
+                                if msg:
+                                    on(msg)
+                        if step:
+                            click_button(step.partition("=")[2])
+                        run_for(delay)
+                        ws.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}, pump=on, timeout_sec=20)
+                        run_for(1)
+                        sides = [("page", None)] + [("worker", f["sessionId"]) for f in found if "server-worker" in f["targetInfo"]["url"]][:1]
+                        for side, session in sides:
+                            ws.call("HeapProfiler.enable", pump=on, session=session, timeout_sec=30)
+                            ws.call("HeapProfiler.startSampling", {"samplingInterval": 65536, "includeObjectsCollectedByMajorGC": True,
+                                    "includeObjectsCollectedByMinorGC": True}, pump=on, session=session, timeout_sec=30)
+                        run_for(secs)
+                        for side, session in sides:
+                            heap = ws.call("HeapProfiler.stopSampling", pump=on, session=session, timeout_sec=120).get("result", {}).get("profile")
+                            print("ALLOC {} over {:.0f} s".format(side, secs), flush=True)
+                            summarize_heap_sample(heap or {}, top=60)
                     elif kind == "trace" and value:
                         # trace=SECONDS@FILE[@STEP]: every process and thread of the browser, for trace-gaps.py.
                         secs, path, step = (value.split("@", 2) + ["", ""])[:3]
