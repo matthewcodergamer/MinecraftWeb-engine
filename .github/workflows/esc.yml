@@ -1,0 +1,32 @@
+name: Escape check (temporary)
+on:
+  push:
+    paths: [".github/ci/esc.txt"]
+permissions: { contents: read, actions: read }
+jobs:
+  esc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "51453189277", github-token: "${{ github.token }}" }
+      - run: mkdir -p build/web && cp -R web/. build/web/ && cp artifact/* build/web/
+      - name: Reopen a saved world
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8767 --directory build/web > /dev/null 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID" EXIT
+          sleep 2
+          python3 scripts/cdp.py "http://127.0.0.1:8767/game.html?wasm=1&diag=1&rd=2&adaptive=0&mobs=0&gfx=fast&clouds=fast" \
+            --timeout 900 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --actions "wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || ''); var ready = b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; if (!ready) { window.__mcTitleShotAt = 0; return false; } if (!window.__mcTitleShotAt) window.__mcTitleShotAt = performance.now(); return performance.now() - window.__mcTitleShotAt > 5000; })(document.getElementById('mc-brain').contentWindow);click=Singleplayer@TitleScreen;cycle=Game Mode|Game Mode: Creative;click=World@CreateWorldScreen;cycle=World Type|Superflat;click=Create New World@CreateWorldScreen" \
+            --actions-timeout 600 \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+            --shots "expectscreen=null@120;wait=5;until=Changed the block@@/setblock ~ 100 ~ minecraft:diamond_block@@60;wait=3;js=(w.__esc = [], ['keydown','keyup'].forEach(function(t){ w.addEventListener(t, function(e){ w.__esc.push(t + ' ' + e.code + (e.isTrusted ? '' : ' made')); }, true); w.parent.addEventListener(t, function(e){ w.__esc.push('OUTER ' + t + ' ' + e.code); }, true); }), w.document.addEventListener('pointerlockchange', function(){ w.__esc.push('lock=' + !!w.document.pointerLockElement); }), 'watching lock=' + !!w.document.pointerLockElement + ' relative=' + w.__mcSDL.relative + ' focus=' + w.document.hasFocus() + ' focused=' + w.__mcSDL.focused);js=JSON.stringify([w.__esc.splice(0), 'lock=' + !!w.document.pointerLockElement, 'relative=' + w.__mcSDL.relative, 'focus=' + w.document.hasFocus(), 'focused=' + w.__mcSDL.focused, String((w.__mc || {})['boot-state']).slice(0, 90)]);key=Escape;wait=1;js=JSON.stringify([w.__esc.splice(0), 'lock=' + !!w.document.pointerLockElement, 'relative=' + w.__mcSDL.relative, 'focus=' + w.document.hasFocus(), 'focused=' + w.__mcSDL.focused, String((w.__mc || {})['boot-state']).slice(0, 90)]);wait=4;js=JSON.stringify([w.__esc.splice(0), 'lock=' + !!w.document.pointerLockElement, 'relative=' + w.__mcSDL.relative, 'focus=' + w.document.hasFocus(), 'focused=' + w.__mcSDL.focused, String((w.__mc || {})['boot-state']).slice(0, 90)]);key=Escape;wait=1;js=JSON.stringify([w.__esc.splice(0), 'lock=' + !!w.document.pointerLockElement, 'relative=' + w.__mcSDL.relative, 'focus=' + w.document.hasFocus(), 'focused=' + w.__mcSDL.focused, String((w.__mc || {})['boot-state']).slice(0, 90)]);wait=4;js=JSON.stringify([w.__esc.splice(0), 'lock=' + !!w.document.pointerLockElement, 'relative=' + w.__mcSDL.relative, 'focus=' + w.document.hasFocus(), 'focused=' + w.__mcSDL.focused, String((w.__mc || {})['boot-state']).slice(0, 90)]);tap=Escape;wait=5;js=JSON.stringify([w.__esc.splice(0), 'lock=' + !!w.document.pointerLockElement, 'relative=' + w.__mcSDL.relative, 'focus=' + w.document.hasFocus(), 'focused=' + w.__mcSDL.focused, String((w.__mc || {})['boot-state']).slice(0, 90)])" \
+            --assert-js "window.__mc && window.__mc.stage !== 'failed'"
+
