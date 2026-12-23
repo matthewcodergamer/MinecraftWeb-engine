@@ -57,8 +57,21 @@ jobs:
           path: artifact
           run-id: ${{ github.event.inputs.run_id }}
           github-token: ${{ github.token }}
+      - name: Download the shader pack
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: shader-pack
+          path: web/native
+          run-id: ${{ github.event.inputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Stage the site with an error capture script
         run: bash scripts/stage_probe.sh
+      # The deployed page's downloads (web/native/download.js): Safari has to compile the stream too.
+      - name: Pack the downloads
+        run: |
+          python3 scripts/pack_downloads.py build/web/play.html build/web/minecraft-java-edition-v26.3.wasm \
+            build/web/minecraft-java-edition-v26.3-assets.bin build/web 6
       - name: Safari version and WebDriver
         run: |
           sw_vers
@@ -70,10 +83,12 @@ jobs:
           QUERY: ${{ github.event.inputs.query }}
         run: |
           set -uo pipefail
-          python3 -m http.server 8767 --directory build/web > /dev/null 2>&1 &
+          mkdir -p build/safari
+          python3 -m http.server 8767 --directory build/web > build/safari/server.log 2>&1 &
           for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:8767/game.html && break; sleep 1; done
           python3 scripts/safari_probe.py "http://127.0.0.1:8767/game.html?wasm=1&tutorial=0${QUERY:+&$QUERY}" \
             --minutes 12 --tag "safari-${{ matrix.os }}" 2>&1 | tee build/safari.log
+          grep -E "packed|shader-pack|\.wasm|assets\.bin" build/safari/server.log | head -20
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
@@ -96,8 +111,21 @@ jobs:
           path: artifact
           run-id: ${{ github.event.inputs.run_id }}
           github-token: ${{ github.token }}
+      - name: Download the shader pack
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: shader-pack
+          path: web/native
+          run-id: ${{ github.event.inputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Stage the site with error capture and a state beacon
         run: bash scripts/stage_probe.sh --beacon
+      # The deployed page's downloads (web/native/download.js): Safari has to compile the stream too.
+      - name: Pack the downloads
+        run: |
+          python3 scripts/pack_downloads.py build/web/play.html build/web/minecraft-java-edition-v26.3.wasm \
+            build/web/minecraft-java-edition-v26.3-assets.bin build/web 6
       - name: Boot an iPhone simulator
         id: sim
         run: |
@@ -141,6 +169,7 @@ jobs:
               print('IOSPROBE none yet', flush=True)
           PY
           done
+          grep -E "packed|shader-pack|\.wasm|assets\.bin" build/ios/server.log | grep -v __probe | head -20
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
