@@ -176,6 +176,48 @@ jobs:
             throttle: "1.5"
             extra: "&server=page&touch=1&pacing=unlocked&rd=3"
             phone: "1"
+          # The way to the credits: stronghold, Nether portal, End portal, dragon, exit portal, home;
+          # then death and respawn. Checks instead of measurements (scripts/cdp.py --shots).
+          - name: playthrough
+            os: macos-latest
+            gpu: "1"
+            world: default
+            seed: "8675309"
+            tier: "1"
+            throttle: "1"
+            extra: "&server=worker&commands=1&mobs=1"
+            shots: >-
+              cmd=/gamemode creative;expect=game mode;
+              cmd=/locate structure minecraft:stronghold;expect=nearest .*stronghold.* is at;
+              cmd=/fill ~-1 ~-1 ~ ~2 ~3 ~ minecraft:obsidian;expect=filled;
+              cmd=/fill ~ ~ ~ ~1 ~2 ~ minecraft:air;expect=filled;
+              cmd=/setblock ~ ~ ~ minecraft:fire;
+              until=Test passed@@/execute if dimension minecraft:the_nether@@120;
+              expectscreen=null@60;wait=8;shot=nether;
+              cmd=/execute in minecraft:overworld run tp @s 0 120 0;
+              until=Test passed@@/execute if dimension minecraft:overworld@@60;
+              expectscreen=null@60;wait=6;
+              cmd=/setblock ~ ~ ~ minecraft:end_portal;
+              until=Test passed@@/execute if dimension minecraft:the_end@@120;
+              expectscreen=null@60;
+              until=entity data@@/data get entity @e[type=minecraft:ender_dragon,limit=1] Health@@120;
+              cmd=/gamemode spectator;cmd=/tp @s 70 95 0 facing 0 75 0;wait=10;shot=end_dragon;
+              statsreset;wait=15;stats;
+              cmd=/gamemode creative;cmd=/tp @s 100 49 0;
+              cmd=/kill @e[type=minecraft:end_crystal];expect=Killed;
+              cmd=/damage @e[type=minecraft:ender_dragon,limit=1] 1000 minecraft:player_attack by @s;expect=Applied;
+              until=Test passed@@/execute unless entity @e[type=minecraft:ender_dragon]@@240;
+              cmd=/execute if entity @s[advancements={minecraft:end/kill_dragon=true}];expect=Test passed;
+              cmd=/gamemode spectator;cmd=/execute positioned 12.5 0 0.5 positioned over world_surface run tp @s ~ ~6 ~ facing 0 66 0;wait=6;shot=exit_portal;
+              cmd=/gamemode creative;
+              cmd=/execute positioned 1.5 0 1.5 positioned over world_surface run tp @s ~ ~ ~;
+              expectscreen=WinScreen@60;wait=8;page=credits;key=Escape;
+              expectscreen=null@90;
+              until=Test passed@@/execute if dimension minecraft:overworld@@60;
+              wait=5;shot=home;
+              cmd=/gamemode survival;cmd=/kill @s;
+              expectscreen=DeathScreen@30;wait=3;page=death;click=Respawn@DeathScreen;
+              expectscreen=null@60;wait=3;shot=respawned
     name: ${{ matrix.name }}
     steps:
       - name: Check out repository
@@ -253,6 +295,7 @@ jobs:
           SEED: ${{ matrix.seed }}
           USE_GPU: ${{ matrix.gpu }}
           PHONE: ${{ matrix.phone }}
+          SHOTS: ${{ matrix.shots }}
         run: |
           set -euo pipefail
           python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
@@ -282,6 +325,17 @@ jobs:
           if [ -n "${TIER:-}" ]; then EXTRA="&tier=${TIER}${EXTRA}"; fi
           PHONE_FLAGS="--pad-check"
           if [ "${PHONE:-}" = "1" ]; then PHONE_FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check --pad-check"; fi
+          if [ -n "${SHOTS:-}" ]; then
+            python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0${EXTRA}" \
+              $GPU_FLAG --emulate-focus --window-size 1280,720 --timeout 2400 \
+              --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+              --actions "${ACTIONS}" --actions-timeout 1500 \
+              --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" \
+              --shots "${SHOTS}" \
+              --assert-js "window.__mc && window.__mc.stage !== 'failed'" \
+              2>&1 | tee build/cdp.log
+            exit "${PIPESTATUS[0]}"
+          fi
           python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0${EXTRA}" \
             $GPU_FLAG $PHONE_FLAGS \
             --emulate-focus \
@@ -312,6 +366,6 @@ jobs:
           {
             echo "### ${{ matrix.name }}"
             echo '```'
-            grep -E "^(TOUCH|PAD|ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete|\\[SERVER\\] (stage|tps|world|worker|Java)" build/cdp.log | grep -v MWIMG | head -460 || true
+            grep -E "^ *[0-9.]+s CHECK|^(TOUCH|PAD|ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete|\\[SERVER\\] (stage|tps|world|worker|Java)" build/cdp.log | grep -v MWIMG | head -460 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

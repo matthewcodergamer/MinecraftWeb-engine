@@ -659,6 +659,7 @@ def main():
                 error_file.write(message + "\n\n")
                 error_file.flush()
 
+        shot_failures = []  # failed expect steps of --shots
         chat_feed = []  # in-game chat lines ("[CHAT] ...") for --shots goto= steps
 
         cast = {"on": False, "n": 0, "index": None}
@@ -2212,6 +2213,14 @@ def main():
 
             lost = [False]   # a goto failed: skip shots until the camera is placed again
             rec_name = [None]  # the clip being recorded (rec= ... recstop)
+            cmd_mark = [0]     # chat lines before the last cmd= step, for expect=
+
+            def check(passed, what):
+                """Prints the result of an expect step; a failed one fails the run."""
+                print("{:7.2f}s CHECK {} {}".format(time.time() - t0, "PASS" if passed else "FAIL", what), flush=True)
+                if not passed:
+                    shot_failures.append(what)
+
             os.makedirs(os.path.join("build", "shots"), exist_ok=True)
             taken = 0
             for raw in a.shots.split(";"):
@@ -2221,7 +2230,42 @@ def main():
                     if kind == "caststop":
                         stop_screencast()
                     elif kind == "cmd" and value:
+                        cmd_mark[0] = len(chat_feed)
                         run_command(value)
+                    elif kind == "expect" and value:
+                        # expect=REGEX: a chat line since the last cmd= matches within 20 s.
+                        deadline = time.time() + 20
+                        while not any(re.search(value, line) for line in chat_feed[cmd_mark[0]:]) and time.time() < deadline:
+                            pump_for(0.3)
+                        lines = chat_feed[cmd_mark[0]:]
+                        check(any(re.search(value, line) for line in lines),
+                              value + " <- " + " / ".join(line.split("[CHAT]")[-1].strip()[:160] for line in lines[-3:]))
+                    elif kind == "until" and value:
+                        # until=REGEX@@/command@@SECONDS: repeat the command until a reply matches.
+                        want, command, limit = (part.strip() for part in value.split("@@"))
+                        deadline = time.time() + float(limit)
+                        hit = None
+                        while hit is None and time.time() < deadline:
+                            mark = len(chat_feed)
+                            run_command(command)
+                            pump_for(1.0)
+                            hit = next((line for line in chat_feed[mark:] if re.search(want, line)), None)
+                        check(hit is not None, command + " -> " + (hit.split("[CHAT]")[-1].strip()[:160] if hit else
+                              "no '" + want + "' in " + limit + " s; last: " + " / ".join(chat_feed[-2:])[-240:]))
+                    elif kind == "expectscreen" and value:
+                        # expectscreen=NAME@SECONDS: the Java screen's class name contains NAME ("null": no screen).
+                        want, _, limit = value.partition("@")
+                        check(wait_screen(lambda n: n == "null" if want == "null" else want in n, float(limit or 30)),
+                              "screen " + want + " (now " + (screen_name() or "?") + ")")
+                    elif kind == "click" and value:
+                        # click=Label@Screen: click a button of the Java UI, waiting up to 30 s for it.
+                        deadline = time.time() + 30
+                        found = None
+                        while found is None and time.time() < deadline:
+                            found = js_value(find_button_js % json.dumps(value))
+                            if not found:
+                                pump_for(0.5)
+                        check(bool(found) and bool(click_at(found["x"], found["y"])), "click " + value)
                     elif kind == "goto" and value:
                         lost[0] = not go_to(value)
                     elif kind == "here":
@@ -2425,7 +2469,9 @@ def main():
                 except Exception as exc:
                     print("SHOTS step {} failed: {}: {}".format(raw, type(exc).__name__, exc), flush=True)
             print("{:7.2f}s SHOTS complete: {} screenshots".format(time.time() - t0, taken), flush=True)
-        assert_ok = True
+        assert_ok = not shot_failures
+        if shot_failures:
+            print("{} failed checks: {}".format(len(shot_failures), "; ".join(shot_failures)), flush=True)
         if ok:
             for expr in a.assert_js:
                 try:
