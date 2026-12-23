@@ -1,8 +1,9 @@
 """Opens a page in Safari on the booted simulator and prints the memory of its processes and the page's own state."""
-import json, re, subprocess, sys, time, urllib.parse
+import json, os, re, subprocess, sys, time, urllib.parse
 
 udid, url, seconds, label = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
 LOG = "build/ios/server.log"
+EVERY = 10 if os.path.exists("build/ocr") else 30
 sh = lambda c, t=60: subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t).stdout
 sh("xcrun simctl terminate %s com.apple.mobilesafari" % udid)
 time.sleep(3)
@@ -55,9 +56,12 @@ while time.time() - start < seconds:
         print("MEM {} {:.0f} s: PROCESS GONE {}".format(label, now, gone[-1]))
     s, loads = state()
     print("MEM {} {:5.0f} s: {} | page loads {} | {}".format(label, now, ", ".join(row) or "-", loads, s), flush=True)
-    if int(now / 30) > shots:
-        shots = int(now / 30)
-        sh("xcrun simctl io %s screenshot build/ios/%s-%02d.png" % (udid, label, shots))
+    if int(now / EVERY) > shots:
+        shots = int(now / EVERY)
+        png = "build/ios/%s-%02d.png" % (label, shots)
+        sh("xcrun simctl io %s screenshot %s" % (udid, png))
+        if os.path.exists("build/ocr"):
+            print("SCREEN {} {:.0f} s: {}".format(label, now, sh("build/ocr " + png).strip()[:400]), flush=True)
     time.sleep(2.5)
 pages = {k: v for k, v in peak.items() if k.startswith("page")}
 print("MEMPEAK {}: page {:.0f} MB, gpu {:.0f} MB, processes gone {}".format(label, max(pages.values(), default=0), max((v for k, v in peak.items() if k.startswith("gpu")), default=0), gone))
