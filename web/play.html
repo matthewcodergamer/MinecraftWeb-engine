@@ -1051,8 +1051,27 @@ function installMemoryWatch() {
   }, 10000);
 }
 
+/** What to tell a player whose browser cannot run the game at all ('' if it can): Safari before 18.2 has no Wasm GC. */
+function tooOld() {
+  if (params.get('wasm') === '0' || params.has('js')) return '';
+  try {
+    // a module whose only content is a struct type
+    if (WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 95, 1, 120, 0]))) return '';
+  } catch (e) { /* no WebAssembly */ }
+  const device = globalThis.__mcDevice || {};
+  return device.ios
+    ? 'Minecraft needs iOS 18.2 or newer. Update in Settings > General > Software Update, then open this page again.'
+    : 'This browser is too old for Minecraft. Update it' + (device.safari ? ' (Safari 18.2 or newer)' : '') + ', then open this page again.';
+}
+
 (async () => {
   try {
+    const old = tooOld();
+    if (old) {
+      msg('This device needs an update');
+      fail(old);
+      return;
+    }
     msg('Loading game resources…');
     // The resource archive and the Java module are independent downloads.
     // Running them one after the other added their full wall-clock times; on a
