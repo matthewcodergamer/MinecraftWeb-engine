@@ -173,6 +173,7 @@ jobs:
             --soak-screenshot build/smoke_soak.png \
             --cpu-profile build/smoke_profile.json \
             --cpu-profile-seconds 15 \
+            --shader-pack build/shader-pack.bin.gz \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
             --screenshot build/browser_title_or_world.png \
             --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'first-java-section-emitted')" \
@@ -184,6 +185,14 @@ jobs:
             --assert-js "(() => { const c = document.querySelector('canvas'); return !!c && c.width > 0 && c.height > 0; })()"
           cp build/browser_console.log build/smoke_console.log
           cp build/browser_error.txt build/smoke_error.txt
+
+      - name: Upload the shader pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: shader-pack
+          path: build/shader-pack.bin.gz
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Run real Java title-screen singleplayer test
         env:
@@ -203,6 +212,8 @@ jobs:
           # SelectWorldScreen button that 26.3 never shows in this case.
           # gfx/clouds exercise the override plumbing without asking the
           # software renderer to shade fancy leaves or volumetric clouds.
+          # This visit starts with the shaders of the one before, as visitors of the site do.
+          cp build/shader-pack.bin.gz build/web/native/
           python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&rd=6&adaptive=0&mobs=0&gfx=fast&clouds=fast" \
             --timeout 1800 \
             --soak-seconds 120 \

@@ -551,3 +551,7 @@ GETTER net.minecraft.world.level.levelgen.structure.placement.LazyRingPositions 
 # starts. The answers depend only on the shape's geometry, which most states share.
 REDIRECT net.minecraft.world.level.block.SupportType isSupporting(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z -> net.minecraft.world.phys.shapes.SupportShapeCache isSupporting
 REDIRECT_STATIC net.minecraft.world.level.block.Block isShapeFullBlock(Lnet/minecraft/world/phys/shapes/VoxelShape;)Z -> net.minecraft.world.phys.shapes.FullShapeCheck isShapeFullBlock
+
+# --- Block atlas: cutout coverage without sampling flat areas ---------------------------------
+# Same result as vanilla for every image; see AlphaCoverage.
+BODY_STATIC net.minecraft.client.renderer.texture.MipmapGenerator alphaTestCoverage(Lcom/mojang/blaze3d/platform/NativeImage;FF)F -> net.minecraft.client.renderer.texture.AlphaCoverage alphaTestCoverage

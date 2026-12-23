@@ -174,6 +174,26 @@ The TeaVM module imports **97 JavaScript/DOM/WebGPU functions**. There is **no d
 WASM→Vulkan translator** and no plan to add one: the native client needs a real platform layer
 (window, input, GPU, audio), not a binary translation step.
 
+### From the page to a world
+
+1. `web/game.html` opens `web/play.html` in a frame as soon as one deployment probe answers.
+2. `web/native/download.js` reads `packed/<MC_BUILD>.json` from the model repo and streams gzip copies
+   of the module (into `compileStreaming`) and the asset archive (into one buffer of its final size),
+   both at once. A dropped connection resumes with a `Range` request, and the packed bytes stay in
+   Cache Storage under their content hash. Without a manifest (local builds, `?packed=0`) the page
+   loads the raw files through `mcBridge` and OPFS as before.
+3. First visits get `web/native/shader-pack.bin.gz`: SPIR-V and WGSL the verify run compiled, found by
+   the hash of the exact shader input. Whatever is not in it is compiled on the spot and kept in
+   IndexedDB.
+4. About 1.5 s after the title screen appears, `web/native/server-link.js` starts the server worker,
+   which loads the vanilla data packs (`WorkerServerMain.prepare`). The first world that uses exactly
+   those packs takes them over; any other world loads its own. `?warm=0` turns this off.
+5. Stronghold positions are searched when a chunk near one generates or something asks for the nearest
+   (`LazyRingPositions`), not while the world is created.
+
+The `playthrough` scenario of `perf-mac.yml` goes from a new world through the stronghold search, a
+Nether portal, the End, the dragon and the credits back home, and fails if a step does not happen.
+
 ## Current performance state
 
 The best verified performance profile is **46090386545** (commit `6f6e281`, build `20261127c`) on
@@ -357,7 +377,8 @@ Useful test URLs:
 
 ### Deploy runbook
 
-Manual deploy (the workflow cannot be dispatched with the current PAT; direct HF uploads work):
+`deploy-hf.yml` (manual dispatch with the id of a passing verify run) strips the module, publishes the
+raw files, the gzip copies and the shader pack, and uploads the shell last. By hand:
 
 ```sh
 # One command: rebuild staging from the verified build, strip names, upload the wasm to the
@@ -367,7 +388,9 @@ HF_TOKEN=... /root/deploy-now.sh
 # Equivalent manual steps:
 python3 scripts/strip_wasm_names.py \
   build/web/minecraft-java-edition-v26.3.wasm build/web/minecraft-java-edition-v26.3.wasm
-# Upload that module to matthewcodergamer/minecraft-web-client (model repo).
+# Upload that module to matthewcodergamer/minecraft-web-client (model repo), and the `packed` folder of
+python3 scripts/pack_downloads.py web/play.html build/web/minecraft-java-edition-v26.3.wasm \
+  build/web/minecraft-java-edition-v26.3-assets.bin deploy/downloads
 HF_TOKEN=... python3 scripts/upload_hf.py <parts-dir> matthewcodergamer/minecraft-browser ""
 ```
 

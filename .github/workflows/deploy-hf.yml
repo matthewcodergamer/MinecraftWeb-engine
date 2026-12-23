@@ -66,6 +66,13 @@ jobs:
           test -s build/ci/minecraft-java-edition-v26.3-assets.bin
           ls -lh build/ci
 
+      # Shaders that run compiled, for first visits. Builds before it existed have none.
+      - name: Download the shader pack
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run download "$RUN_ID" --repo "${{ github.repository }}" --name shader-pack --dir web/native
+
       - name: Stage production names
         run: |
           set -euo pipefail

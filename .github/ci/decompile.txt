@@ -1,8 +1,0 @@
-net.minecraft.world.level.block.EndPortalBlock
-net.minecraft.client.renderer.texture.MipmapGenerator
-net.minecraft.client.renderer.texture.Stitcher
-net.minecraft.util.ARGB
-net.minecraft.util.RegistryContextSwapper
-net.minecraft.world.level.storage.WorldData
-net.minecraft.server.MinecraftServer#configurePackRepository
-net.minecraft.client.multiplayer.ClientPacketListener#handleRespawn

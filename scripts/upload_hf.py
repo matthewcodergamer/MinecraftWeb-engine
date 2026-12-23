@@ -295,6 +295,7 @@ def main() -> int:
         ("native/natives.js", "native/natives.js"),
         ("native/sdl.js", "native/sdl.js"),
         ("native/shaders.js", "native/shaders.js"),
+        ("native/shader-pack.bin.gz", "native/shader-pack.bin.gz"),
         ("native/stb.js", "native/stb.js"),
         ("site.webmanifest", "site.webmanifest"),
         ("ui/grass_block_icon.svg", "ui/grass_block_icon.svg"),

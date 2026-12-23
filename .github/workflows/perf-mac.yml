@@ -236,12 +236,23 @@ jobs:
           run-id: ${{ needs.pick-build.outputs.run_id }}
           github-token: ${{ github.token }}
 
+      # Exists once that run got through its first browser test; the game compiles without it.
+      - name: Download the shader pack
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: shader-pack
+          path: shader-pack
+          run-id: ${{ needs.pick-build.outputs.run_id }}
+          github-token: ${{ github.token }}
+
       - name: Stage the site
         run: |
           set -euo pipefail
           mkdir -p build/web
           cp -R web/. build/web/
           cp artifact/* build/web/
+          if [ -f shader-pack/shader-pack.bin.gz ]; then cp shader-pack/shader-pack.bin.gz build/web/native/; fi
           ls -la build/web/minecraft-java-edition-v26.3*
 
       - name: Optimize the module with Binaryen (experiment)

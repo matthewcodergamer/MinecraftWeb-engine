@@ -9,6 +9,7 @@ was met, 1 on timeout.
 """
 import argparse
 import base64
+import gzip
 import re
 import json
 import shlex
@@ -511,6 +512,9 @@ def main():
                     help="after the soak, sample the renderer's main thread and write a Chrome CPU profile JSON here")
     ap.add_argument("--cpu-profile-seconds", type=float, default=20.0,
                     help="duration of the CPU profile in seconds (default 20)")
+    ap.add_argument("--shader-pack",
+                    help="after the checks: write every shader this run compiled to this .bin.gz file "
+                         "(web/native/shaders.js, exportPack)")
     ap.add_argument("--shots",
                     help="after the wait condition: ';'-separated steps run in the game, e.g. "
                          "'cmd=/time set 1000;key=F1;wait=3;shot=forest-morning'. cmd= types a chat "
@@ -1349,11 +1353,16 @@ def main():
             def center(sel, fy=0.5):
                 return json.loads(ev("JSON.stringify((r => [r.x + r.width / 2, r.y + r.height * %s])"
                                      "(d.querySelector(%s).getBoundingClientRect()))" % (fy, json.dumps(sel))))
-            def touch(kind, *pts):
-                ws.call("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [
-                    {"x": x, "y": y, "id": i} for i, x, y in pts]}, pump=pump, timeout_sec=30)
+            def touch(kind, *pts, at=None):
+                event = {"type": kind, "touchPoints": [{"x": x, "y": y, "id": i} for i, x, y in pts]}
+                if at is not None:
+                    event["timestamp"] = at
+                ws.call("Input.dispatchTouchEvent", event, pump=pump, timeout_sec=30)
             def tap(x, y, hold=0.08):
-                touch("touchStart", (1, x, y)); pump_for(hold); touch("touchEnd")
+                # Each call returns only when the page handled the event. Without its own times a tap on
+                # a busy page is as long as the page was busy, and a long one means something else.
+                start = time.time()
+                touch("touchStart", (1, x, y), at=start); pump_for(hold); touch("touchEnd", at=start + hold)
             def screen():
                 return ev("(/(?:^| )screen=(\\S+)/.exec(String((w.__mc || {})['boot-state'] || '')) || [])[1]")
             def pos():
@@ -1402,7 +1411,7 @@ def main():
                 pump_for(3); touch("touchEnd"); pump_for(1)
                 shot("touch_mined.png")
                 tap(*center("#mt-pause")); pump_for(1.5)
-                print("TOUCH menu button -> screen", screen(), flush=True)
+                print("TOUCH menu button -> screen", screen(), "controls", ev("d.getElementById('mt').dataset.scheme"), flush=True)
                 shot("touch_pause.png")
                 js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', true)")
                 js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', false)")
@@ -2496,6 +2505,20 @@ def main():
                 heap_out["file"] = None
             if assert_ok:
                 run_cpu_profile()
+            if assert_ok and a.shader_pack:
+                encoded = js_value("(() => { const bytes = document.getElementById('mc-brain').contentWindow.__mcShaders"
+                                   ".exportPack(); let text = ''; for (let i = 0; i < bytes.length; i += 32768) text +="
+                                   " String.fromCharCode.apply(null, bytes.subarray(i, i + 32768)); return btoa(text); })()",
+                                   timeout_sec=120)
+                pack = base64.b64decode(encoded or "")
+                if pack[:4] != b"MWSP":
+                    print("shader pack: no data", flush=True)
+                    assert_ok = False
+                else:
+                    with open(a.shader_pack, "wb") as handle:
+                        handle.write(gzip.compress(pack, 9, mtime=0))
+                    print("shader pack: {:,} bytes, {:,} packed -> {}".format(
+                        len(pack), os.path.getsize(a.shader_pack), a.shader_pack), flush=True)
             if assert_ok:
                 for expr in a.eval:
                     try:

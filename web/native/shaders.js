@@ -112,6 +112,70 @@
     } catch (e) { /* quota or private mode: the in-memory cache still works */ }
   }
 
+  // The shader pack: the results of a CI run of this build, so that a first visit skips the compilers
+  // as well. Layout: "MWSP", u32 index length, JSON { ver, entries: [[kind, key, offset, length,
+  // samplers]] } (offsets from the end of the index), padding to 4 bytes, then SPIR-V words ('g') and
+  // WGSL text ('w'); the file is gzip. Entries are found by the hash of the exact input like all
+  // others, so a pack from another GPU or setting can only miss.
+  const PACK_URL = 'native/shader-pack.bin.gz?' + CACHE_VER.slice(4);
+
+  S.exportPack = function () {
+    const parts = [], entries = [], encoder = new TextEncoder();
+    let at = 0;
+    const add = (kind, key, bytes, samplers) => {
+      entries.push([kind, key, at, bytes.length, samplers]);
+      parts.push([at, bytes]);
+      at += (bytes.length + 3) & ~3;
+    };
+    for (const [key, words] of C.glsl) add('g', key, new Uint8Array(words.buffer, words.byteOffset, words.byteLength));
+    for (const [key, r] of C.wgsl) add('w', key, encoder.encode(r.code), r.samplers);
+    const index = encoder.encode(JSON.stringify({ ver: CACHE_VER, entries }));
+    const start = (8 + index.length + 3) & ~3;
+    const out = new Uint8Array(start + at);
+    out.set(encoder.encode('MWSP'));
+    new DataView(out.buffer).setUint32(4, index.length, true);
+    out.set(index, 8);
+    for (const [offset, bytes] of parts) out.set(bytes, start + offset);
+    return out;
+  };
+
+  S.importPack = function (buffer) {
+    const bytes = new Uint8Array(buffer), decoder = new TextDecoder();
+    if (decoder.decode(bytes.subarray(0, 4)) !== 'MWSP') throw new Error('not a shader pack');
+    const length = new DataView(buffer).getUint32(4, true);
+    const index = JSON.parse(decoder.decode(bytes.subarray(8, 8 + length)));
+    if (index.ver !== CACHE_VER) throw new Error('made by ' + index.ver);
+    const start = (8 + length + 3) & ~3;
+    let added = 0;
+    for (const [kind, key, offset, size, samplers] of index.entries) {
+      if ((kind === 'g' ? C.glsl : C.wgsl).has(key)) continue;
+      const from = start + offset;
+      if (from + size > bytes.length) throw new Error('truncated');
+      cachePut(kind, key, kind === 'g' ? new Uint32Array(buffer.slice(from, from + size))
+        : { code: decoder.decode(bytes.subarray(from, from + size)), samplers });
+      added++;
+    }
+    return added;
+  };
+
+  /** First visit only; never holds the boot up for more than 4 s. */
+  async function loadPack(base) {
+    if (C.disabled || C.loaded || typeof DecompressionStream !== 'function') return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(base + PACK_URL, { signal: controller.signal });
+      if (!response.ok) return;
+      const added = S.importPack(await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      C.packed = added;
+      console.log('[shaders] pack: ' + added + ' shaders compiled ahead of time');
+    } catch (e) {
+      console.warn('[shaders] pack not used: ' + (e && e.message || e));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function loadScriptOnce(src) {
     return new Promise((res, rej) => {
       const s = document.createElement('script');
@@ -143,7 +207,7 @@
 
   /** Both Emscripten loaders declare a global `Module`, so they are initialised one after the other. */
   S.init = async function (base) {
-    const cacheReady = cacheLoad().catch(() => {});
+    const cacheReady = cacheLoad().catch(() => {}).then(() => loadPack(base));
     await loadScript(base + 'vendor/twgsl.js');
     S.twgsl = await withRetry('vendor/twgsl.wasm', () => globalThis.twgsl(base + 'vendor/twgsl.wasm'));
     // glslang's Emscripten runtime binds console.log/warn when it starts; route them through a capture hook
