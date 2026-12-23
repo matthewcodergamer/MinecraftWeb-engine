@@ -488,6 +488,8 @@ REDIRECT_VIRTUAL net.minecraft.util.thread.BlockableEventLoop pollTask()Z -> net
 REDIRECT_VIRTUAL net.minecraft.server.level.ServerLevel guardEntityTick(Ljava/util/function/Consumer;Lnet/minecraft/world/entity/Entity;)V -> net.minecraft.util.thread.BrowserTaskSlicing guardEntityTick
 REDIRECT_VIRTUAL net.minecraft.server.level.ServerLevel tickChunk(Lnet/minecraft/world/level/chunk/LevelChunk;I)V -> net.minecraft.util.thread.BrowserTaskSlicing tickChunk
 REDIRECT_VIRTUAL net.minecraft.world.level.NaturalSpawner$ChunkGetter query(JLjava/util/function/Consumer;)V -> net.minecraft.util.thread.BrowserTaskSlicing query
+# Client ticks missed during a long frame run over the next frames, not all in one (see TickCatchUp).
+REDIRECT_VIRTUAL net.minecraft.client.DeltaTracker$Timer advanceGameTime(J)I -> mcport.rt.patch.TickCatchUp advanceGameTime
 # The same for a section's mesh, between two blocks (never on the render thread).
 REDIRECT_VIRTUAL net.minecraft.client.renderer.block.ModelBlockRenderer tesselateBlock(Lnet/minecraft/client/renderer/block/BlockQuadOutput;FFFLnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;J)V -> net.minecraft.util.thread.BrowserTaskSlicing tesselateBlock
 REDIRECT_VIRTUAL net.minecraft.client.renderer.block.FluidRenderer tesselate(Lnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/client/renderer/block/FluidRenderer$Output;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;)V -> net.minecraft.util.thread.BrowserTaskSlicing tesselate
