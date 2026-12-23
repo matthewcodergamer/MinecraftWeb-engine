@@ -372,6 +372,84 @@ def summarize_inclusive_by_name(profile, top=60):
               flush=True)
 
 
+GAP_NOISE = re.compile(r"^\((root|anonymous|program|idle|garbage)|js-to-wasm|wasm-to-js|TeaVM|org\.teavm\.runtime|@caller|"
+                       r"^java\.lang\.Thread|ForkJoin|\$lambda\$|CompletableFuture|wasm-runtime\.js|\$exported\$|^finish$|onmessage")
+
+
+def summarize_gaps(profile, marks, top=16):
+    """What the page did during its longest gaps between two presented frames.
+
+    marks holds page times (ms): present = presented frames, fence = polls that found the GPU not done
+    yet, pipe = [start, ms] of createPipeline calls, stall = [at, ms] when a separate idle thread did
+    not run either (the machine itself was busy or paused), visible = when the world appeared, cal = when
+    mwCalibrate started, which ties the profile's clock to the page's.
+    """
+    nodes = profile.get("nodes") or []
+    by_id = {int(n["id"]): n for n in nodes}
+    parent = {int(c): int(n["id"]) for n in nodes for c in n.get("children") or []}
+    names = {i: (n.get("callFrame") or {}).get("functionName") or "(anonymous)" for i, n in by_id.items()}
+    at, times = 0, []
+    for delta in profile.get("timeDeltas") or []:
+        at += delta
+        times.append(at / 1000.0)
+    samples = [int(s) for s in profile.get("samples") or []]
+    cal = next((t for t, s in zip(times, samples) if names.get(s) == "mwCalibrate"), None)
+    if cal is None:
+        print("GAPS: no calibration sample", flush=True)
+        return
+    shift = marks["cal"] - cal
+    times = [t + shift for t in times]
+    present = marks["present"]
+    visible = marks.get("visible") or present[0]
+    gaps = sorted(((b - a, a, b) for a, b in zip(present, present[1:]) if a >= visible), reverse=True)
+    print("GAPS after the world is visible: {} frames, over100={} over50={} (time asleep on the GPU, stalls of the "
+          "whole machine and work per gap below)".format(len(gaps), sum(g[0] > 100 for g in gaps),
+                                                          sum(g[0] > 50 for g in gaps)), flush=True)
+    total = {}
+    for index, (length, a, b) in enumerate(g for g in gaps if g[0] > 50):
+        idle, gc, leafs, incl = 0.0, 0.0, {}, {}
+        previous = None
+        for t, s in zip(times, samples):
+            if t < a:
+                previous = t
+                continue
+            if t > b:
+                break
+            d = t - (previous if previous is not None and previous > a else a)
+            previous = t
+            leaf = names.get(s, "?")
+            if leaf == "(idle)":
+                idle += d
+                continue
+            if leaf == "(garbage collector)":
+                gc += d
+            leafs[leaf] = leafs.get(leaf, 0) + d
+            seen, cur = set(), s
+            while cur in by_id:
+                n = names[cur]
+                if n not in seen and not GAP_NOISE.search(n):
+                    seen.add(n)
+                    incl[n] = incl.get(n, 0) + d
+                cur = parent.get(cur, 0)
+        for n, d in incl.items():
+            total[n] = total.get(n, 0) + d
+        if index >= top:
+            continue
+        polls = [t for t in marks["fence"] if a <= t <= b]
+        waited = sum(min(y - x, 12) for x, y in zip(polls, polls[1:]))
+        pipes = [p for p in marks["pipe"] if a <= p[0] <= b]
+        stalls = [s for s in marks["stall"] if a - 5 <= s[0] <= b + 5]
+        print("GAP {:4.0f} ms at {:5.1f}s: idle={:.0f} gpuWait={:.0f} gc={:.0f} pipelines={}({:.0f}ms) machineStall={:.0f}".format(
+            length, (a - visible) / 1000, idle, waited, gc, len(pipes), sum(p[1] for p in pipes), sum(s[1] for s in stalls)), flush=True)
+        print("GAP      in: " + "; ".join("{} {:.0f}".format(n.split(".")[-1], d)
+              for n, d in sorted(incl.items(), key=lambda x: -x[1])[:14]), flush=True)
+        print("GAP      self: " + "; ".join("{} {:.0f}".format(n.split(".")[-1], d)
+              for n, d in sorted(leafs.items(), key=lambda x: -x[1])[:7]), flush=True)
+    print("GAPS over 50 ms, all together:", flush=True)
+    for n, d in sorted(total.items(), key=lambda x: -x[1])[:60]:
+        print("GAPSUM {:7.0f} ms  {}".format(d, n), flush=True)
+
+
 def summarize_heap_sample(profile, top=45):
     """Live bytes per allocating function from a sampling heap profile.
 
@@ -1114,7 +1192,7 @@ def main():
         # measure=LABEL@SECONDS@MODE: times every presented frame from inside the page, with no
         # traffic from here while it runs. MODE look starts when the world becomes visible (the
         # game captures the mouse) and looks around; walk starts at once, holds W, jumps every
-        # 1.2 s and looks a little left and right.
+        # 1.2 s and weaves left and right.
         measure_arm_js = """(function (w, label, seconds, mode) {
             const G = w.__mcWebGPU, S = w.__mcSDL, now = () => w.performance.now();
             if (!G || !G.present || !S) return 'no renderer';
@@ -1145,7 +1223,7 @@ def main():
                     const dt = Math.min(t - this.last, 100) / 1000, at = (t - this.start) / 1000;
                     this.last = t;
                     if (mode === 'walk') {
-                        this.turn(12 * Math.cos(at * 0.8) * dt, 0);
+                        this.turn(20 * Math.cos(at * 0.5) * dt, 0);   // 40 degrees either way: around trees
                         if (at - this.jump > 1.2) {
                             this.jump = at;
                             S.injectKey('Space', true);
@@ -1679,7 +1757,7 @@ def main():
             metrics = ws.call("Performance.getMetrics", pump=pump).get("result", {}).get("metrics", [])
             return {m.get("name"): m.get("value") for m in metrics}
 
-        def profile_both(seconds, label):
+        def profile_both(seconds, label, during=None):
             """CPU profiles of the page and the server worker (a protocol session of its own)."""
             found = []
 
@@ -1698,6 +1776,7 @@ def main():
 
             attach = {"waitForDebuggerOnStart": False, "flatten": True}
             sides = [("page", None)]
+            marks_js = "(function (w) { %s })((document.getElementById('mc-brain') || {}).contentWindow || window)"
             try:
                 ws.call("Target.setAutoAttach", dict(attach, autoAttach=True), pump=listen, timeout_sec=20)
                 listen_for(1.0)
@@ -1712,6 +1791,29 @@ def main():
                     ws.call("Profiler.enable", pump=listen, timeout_sec=60, session=session)
                     ws.call("Profiler.setSamplingInterval", {"interval": 500}, pump=listen, timeout_sec=60, session=session)
                     ws.call("Profiler.start", pump=listen, timeout_sec=60, session=session)
+                js_value(marks_js % """
+                    const G = w.__mcWebGPU, now = () => w.performance.now();
+                    const m = w.__mwMarks = { present: [], fence: [], pipe: [], stall: [], visible: 0, cal: 0 };
+                    if (G && G.present && !G.mwMarked) {
+                        G.mwMarked = true;
+                        const present = G.present, done = G.fenceDone, pipe = G.createPipeline;
+                        G.present = function () {
+                            const r = present.apply(this, arguments), k = w.__mwMarks, t = now();
+                            k.present.push(t);
+                            if (!k.visible && w.__mcSDL && w.__mcSDL.relative) k.visible = t;
+                            return r;
+                        };
+                        if (done) G.fenceDone = function (id) { const r = done.call(this, id); if (!r) w.__mwMarks.fence.push(now()); return r; };
+                        if (pipe) G.createPipeline = function () { const t = now(), r = pipe.apply(this, arguments); w.__mwMarks.pipe.push([t, now() - t]); return r; };
+                        const probe = new w.Worker(w.URL.createObjectURL(new w.Blob(["let last = performance.now(); setInterval(() => {"
+                            + " const t = performance.now(); if (t - last > 40) postMessage([performance.timeOrigin + last, t - last]); last = t; }, 5)"])));
+                        probe.onmessage = (e) => w.__mwMarks.stall.push([e.data[0] - w.performance.timeOrigin, e.data[1]]);
+                    }
+                    function mwCalibrate() { const t = now(); while (now() - t < 40) { } return t; }
+                    m.cal = mwCalibrate();
+                    return 1;""")
+                if during:
+                    during()
                 listen_for(seconds)
                 profiles = [(side, ws.call("Profiler.stop", pump=listen, timeout_sec=120, session=session).get(
                     "result", {}).get("profile")) for side, session in sides]
@@ -1724,6 +1826,10 @@ def main():
                     summarize_cpu_profile(profile)
                     summarize_inclusive_by_name(profile, top=120)
                     summarize_callers(profile)
+                    if side == "page":
+                        marks = json.loads(js_value(marks_js % "return JSON.stringify(w.__mwMarks || null);", timeout_sec=60) or "null")
+                        if marks and len(marks["present"]) > 2:
+                            summarize_gaps(profile, marks)
                     print("WPROF {} {} end".format(label, side), flush=True)
             except (TimeoutError, EOFError, OSError) as exc:
                 print("WPROF {} failed: {}: {}".format(label, type(exc).__name__, exc), flush=True)
@@ -2226,6 +2332,10 @@ def main():
                 if cmd_sent[0] is None:
                     cmd_sent[0] = server_replies()   # chat lines from before the first command
                 for attempt in range(3):
+                    if "ChatScreen" in screen_name():
+                        # Left open by an earlier try: what is in its text field is unknown.
+                        press("Escape")
+                        wait_screen(lambda n: "ChatScreen" not in n, 15)
                     if "ChatScreen" not in screen_name():
                         wait_screen(lambda n: n == "null", 20)
                         type_char("/")          # opens chat with the slash already typed
@@ -2389,6 +2499,15 @@ def main():
                 if not passed:
                     shot_failures.append(what)
 
+            def click_button(spec):
+                deadline = time.time() + 30
+                found = None
+                while found is None and time.time() < deadline:
+                    found = js_value(find_button_js % json.dumps(spec))
+                    if not found:
+                        pump_for(0.5)
+                check(bool(found) and bool(click_at(found["x"], found["y"])), "click " + spec)
+
             os.makedirs(os.path.join("build", "shots"), exist_ok=True)
             taken = 0
             for raw in a.shots.split(";"):
@@ -2447,22 +2566,17 @@ def main():
                         for ch in value:
                             type_char(ch)
                     elif kind == "wprof" and value:
-                        # wprof=SECONDS@NAME: CPU profiles of the page and its server worker, at the same time.
-                        secs, _, label = value.partition("@")
-                        profile_both(float(secs), label or "worker")
+                        # wprof=SECONDS@NAME[@STEP]: CPU profiles of the page and its server worker, at the same
+                        # time. STEP (click=...) runs once both are recording.
+                        secs, label, step = (value.split("@", 2) + ["", ""])[:3]
+                        profile_both(float(secs), label or "worker", (lambda: click_button(step.partition("=")[2])) if step else None)
                     elif kind == "reload":
                         # A new visit of the same browser: storage stays, everything else starts over.
                         ws.call("Page.reload", {}, pump=pump, timeout_sec=30)
                         pump_for(4)
                     elif kind == "click" and value:
                         # click=Label@Screen: click a button of the Java UI, waiting up to 30 s for it.
-                        deadline = time.time() + 30
-                        found = None
-                        while found is None and time.time() < deadline:
-                            found = js_value(find_button_js % json.dumps(value))
-                            if not found:
-                                pump_for(0.5)
-                        check(bool(found) and bool(click_at(found["x"], found["y"])), "click " + value)
+                        click_button(value)
                     elif kind == "goto" and value:
                         lost[0] = not go_to(value)
                     elif kind == "here":

@@ -510,23 +510,28 @@ jobs:
           SERVER_PID=$!
           trap "kill $SERVER_PID" EXIT
           sleep 2
-          SHOTS="wait=8;click=Singleplayer@TitleScreen;click=World@CreateWorldScreen;wait=1;click=Seed for the World Generator@CreateWorldScreen;type=8675309;wait=1;page=WHICH_menu"
+          SHOTS="wait=8;click=Singleplayer@TitleScreen;click=World@CreateWorldScreen;wait=1;click=Seed for the world generator@CreateWorldScreen;type=8675309;wait=1;page=WHICH_menu"
           SHOTS="$SHOTS;measure=first60@60@look;click=Create New World@CreateWorldScreen;measured=first60@300"
-          SHOTS="$SHOTS;measure=walk@60@walk;measured=walk@120;key=F3;wait=2;page=WHICH_walked"
+          SHOTS="$SHOTS;measure=walk@60@walk;measured=walk@120;down=F3;wait=1;up=F3;wait=3;page=WHICH_walked"
           title="String(((document.getElementById('mc-brain').contentWindow || {}).__mc || {})['boot-state'] || '')"
           fail=0
-          for round in 1 2; do
-            for which in old new; do
+          run() {  # run BUILD ROUND STEPS
+              which=$1; round=$2
               echo "=== $which $round"
               python3 scripts/cdp.py "http://127.0.0.1:8766/$which/game.html?${{ matrix.query }}" \
                 --gpu ${{ matrix.phone }} --emulate-focus --cpu-throttle ${{ matrix.throttle }} \
                 --window-size 1440,900 --timeout 300 --screenshot build/end.png \
                 --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
                 --until-js "document.getElementById('mc-brain') && document.getElementById('mc-brain').contentWindow && /overlay=null screen=[^ ]*TitleScreen loadFinished=true/.test($title)" \
-                --shots "${SHOTS//WHICH/$which$round}" > build/run-$which-$round.log 2>&1 || { echo "run failed"; fail=1; }
-              grep "MEASURE\|CHECK\|condition met\|CRASH\|MWIMG" build/run-$which-$round.log
-            done
-          done
+                --shots "${3//WHICH/$which$round}" > build/run-$which-$round.log 2>&1 || { echo "run failed"; fail=1; }
+              grep "MEASURE\|CHECK\|condition met\|CRASH\|MWIMG\|^GAP\|^PROFILE-NAME\|^WPROF" build/run-$which-$round.log
+          }
+          # The first visit on a fresh machine is far slower than the rest, whichever build it is: that
+          # one is not counted. Then live, new, new, live, so that a drift hits both alike.
+          run old 0 "wait=8;click=Singleplayer@TitleScreen;click=Create New World@CreateWorldScreen;expectscreen=null@240;wait=20"
+          run old 1 "$SHOTS"; run new 1 "$SHOTS"; run new 2 "$SHOTS"; run old 2 "$SHOTS"
+          # Not counted either: what the new build does during its freezes.
+          run new 3 "${SHOTS%%;measure=*};measure=profiled@60@look;wprof=95@first-minute@click=Create New World@CreateWorldScreen;measured=profiled@60"
           echo "=== SUMMARY ${{ matrix.name }}"
           for which in old new; do
             for round in 1 2; do grep -h "MEASURE.*lowest=" build/run-$which-$round.log | sed "s/^/$which $round /;s/ |.*//"; done
