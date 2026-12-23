@@ -47,7 +47,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class WorkerServer extends MinecraftServer {
     private static final Logger LOGGER = LoggerFactory.getLogger(WorkerServer.class);
-    private static final long PLAYER_SAVE_MS = 30_000L;
+    private static final long PLAYER_SAVE_MS = 15_000L;
     private volatile boolean clientPaused;
     private volatile int requestedViewDistance = 4;
     private volatile int requestedSimulationDistance = 5;

@@ -11,6 +11,7 @@
 (function () {
   const DB = 'mc-saves';
   const LISTED = /^\/minecraft\/saves\/[^/]+\/(level\.dat|level\.dat_old|icon\.png)$/;
+  const STUCK_MS = 30000;
   let off = false;
   try { off = new URLSearchParams(location.search).get('saves') === '0'; } catch (e) { /* no address */ }
   let opening = null;
@@ -29,7 +30,7 @@
       if (off || typeof indexedDB === 'undefined') return false;
       try {
         // Safari has versions whose first open never answers.
-        await Promise.race([open(), new Promise((resolve, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs || 5000))]);
+        await answered(open(), timeoutMs);
         S.ok = true;
       } catch (e) {
         S.failed('open', e);
@@ -38,12 +39,22 @@
     },
 
     async boot() {
-      if (!await S.start()) return;
-      try {
-        S.booted = await S.list('', true);
-      } catch (e) {
-        S.failed('read', e);
+      if (off) return;
+      if (await S.start()) {
+        try {
+          S.booted = await S.list('', true);
+          return;
+        } catch (e) {
+          S.failed('read', e);
+        }
       }
+      // Nothing is saved in this visit. Say so once the player can read it.
+      const title = setInterval(() => {
+        if (!/screens\.TitleScreen/.test((globalThis.__mc && globalThis.__mc['boot-state']) || '')) return;
+        clearInterval(title);
+        S.tell(typeof indexedDB === 'undefined' ? 'This browser keeps no data for the site: worlds last until the page closes.'
+          : 'Your saved worlds could not be opened. Reload the page before you play, or this visit will not be saved.');
+      }, 1000);
     },
 
     /** Records of the files under a prefix; listing: with the contents the world list shows. */
@@ -148,6 +159,12 @@
     return answer;
   }
 
+  function answered(promise, ms) {
+    let timer;
+    const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('no answer from the storage')), ms || 8000); });
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  }
+
   function open() {
     if (opening) return opening;
     const mine = opening = new Promise((resolve, reject) => {
@@ -176,23 +193,31 @@
   async function run(stores, mode, body, options) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const db = await open();
+        const db = await answered(open());
         const t = db.transaction(stores, mode, options);
+        let stuck;
         const finished = new Promise((resolve, reject) => {
           t.oncomplete = resolve;
           t.onabort = () => reject(t.error || new Error('transaction aborted'));
+          // Aborted first, so that it cannot overwrite something newer when it wakes up after all.
+          // (That is also why nothing here calls t.commit(): no abort is possible after it.)
+          stuck = setTimeout(() => {
+            try { t.abort(); } catch (e) { /* already over */ }
+            reject(new Error('no answer from the storage'));
+          }, STUCK_MS);
         });
         finished.catch(() => {});
-        let result;
         try {
-          result = await body(t);
+          const result = await Promise.race([body(t), finished.then(() => new Promise(() => {}))]);
+          await finished;
+          return result;
         } catch (e) {
           // The transaction's own reason (such as no space left) says more than the request's.
           try { t.abort(); } catch (x) { /* already over */ }
           throw t.error || e;
+        } finally {
+          clearTimeout(stuck);
         }
-        await finished;
-        return result;
       } catch (e) {
         if (attempt >= 2 || (e && e.name === 'QuotaExceededError')) throw e;
         const old = opening;
@@ -211,7 +236,6 @@
       for (const [path, count] of batch.trim) blocks.delete(IDBKeyRange.bound([path, count], [path, []]));
       for (const [path, i, data] of batch.blocks) blocks.put(data, [path, i]);
       for (const file of batch.files) files.put(file);
-      if (t.commit) t.commit();
     }, { durability: strict ? 'strict' : 'relaxed' });
     S.commits++;
     for (const b of batch.blocks) S.bytes += b[2].byteLength;

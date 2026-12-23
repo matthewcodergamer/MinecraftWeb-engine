@@ -887,7 +887,10 @@ public final class ChunkBridge {
             }
             String folder = settingFolder();
             if (folder.isEmpty()) {
-                folder = name;
+                // A link with a seed: worlds are kept between visits, so another seed or type has
+                // to be another folder, or the link would open the world of the last one.
+                folder = name + (settingSeed().isBlank() ? "" : "_" + settingSeed())
+                        + (settingType().isEmpty() || "normal".equals(settingType()) ? "" : "_" + settingType());
             }
             folder = sanitizeFolder(folder);
 
@@ -1089,7 +1092,7 @@ public final class ChunkBridge {
 
     /**
      * A world on the page: players every 30 seconds instead of every five minutes, because a phone
-     * may end the tab at any time (the server worker does the same, see WorkerServer).
+     * may end the tab at any time (the server worker does so more often, see WorkerServer).
      */
     private static void savePlayers(Minecraft minecraft) {
         net.minecraft.client.server.IntegratedServer server = minecraft.getSingleplayerServer();
