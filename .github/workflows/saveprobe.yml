@@ -1,0 +1,39 @@
+name: Storage probe
+
+# Temporary: runs the smoke test of a finished build with every storage call logged.
+on:
+  push:
+    branches: ["claude/clever-lovelace-vfpkkw"]
+    paths: [".github/ci/saveprobe.txt"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: run
+        run: echo "id=$(head -1 .github/ci/saveprobe.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: site
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+      - name: Probe
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          W=$(dirname "$(find site -name play.html | head -1)")
+          cat .github/ci/saveprobe.js >> "$W/native/saves.js"
+          python3 -m http.server 8765 --directory "$W" > /dev/null 2>&1 &
+          sleep 2
+          timeout 400 python3 scripts/cdp.py "http://127.0.0.1:8765/game.html?smoke-world=1&wasm=1&diag=1&rd=6&adaptive=0" \
+            --timeout 330 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'first-java-section-emitted')" \
+            || true
