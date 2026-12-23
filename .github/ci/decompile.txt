@@ -1,8 +1,6 @@
-net.minecraft.client.renderer.GameRenderer
-net.minecraft.client.player.LocalPlayer
-net.minecraft.client.player.KeyboardInput
-net.minecraft.client.player.ClientInput
-net.minecraft.client.gui.Gui
-net.minecraft.client.gui.Hud
-net.minecraft.client.Camera
-net.minecraft.client.MouseHandler
+net.minecraft.client.gui.components.events.GuiEventListener
+net.minecraft.client.gui.navigation.ScreenRectangle
+net.minecraft.client.gui.components.AbstractSelectionList
+net.minecraft.client.gui.components.AbstractWidget
+net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+net.minecraft.client.gui.components.tabs.TabNavigationBar
