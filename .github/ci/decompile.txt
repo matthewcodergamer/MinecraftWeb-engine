@@ -1,20 +1,11 @@
-net.minecraft.world.level.block.state.SolidDebugger
-net.minecraft.world.level.block.Blocks@SolidDebugger
-net.minecraft.world.level.block.Blocks@initCache
-net.minecraft.world.level.chunk.ChunkGeneratorStructureState
-net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement
-net.minecraft.world.level.levelgen.structure.placement.StructurePlacement
-net.minecraft.world.level.chunk.ChunkGenerator
-net.minecraft.world.level.biome.BiomeSource
-net.minecraft.world.level.biome.MultiNoiseBiomeSource
-net.minecraft.world.level.biome.Climate
-com.mojang.blaze3d.platform.FramerateLimitTracker
-net.minecraft.server.level.PlayerSpawnFinder
-net.minecraft.client.gui.screens.LoadingOverlay
-net.minecraft.server.Bootstrap
-net.minecraft.client.gui.screens.WinScreen
-net.minecraft.world.level.dimension.end.EnderDragonFight
-net.minecraft.world.level.dimension.end.EndDragonFight
+net.minecraft.world.level.block.state.BlockBehaviour@class Cache
+net.minecraft.world.level.block.state.BlockBehaviour@void initCache
+net.minecraft.world.level.block.state.BlockBehaviour@isFaceSturdy
+net.minecraft.world.level.block.state.BlockBehaviour@calculateSolid
+net.minecraft.world.level.block.SupportType
+net.minecraft.world.phys.shapes.VoxelShape
+net.minecraft.world.phys.shapes.Shapes
+net.minecraft.world.level.block.Block@isShapeFullBlock|isFaceFull
 net.minecraft.world.entity.boss.enderdragon.EnderDragon
 net.minecraft.util.Util
 net.minecraft.resources.ResourceManagerRegistryLoadTask
@@ -24,3 +15,10 @@ net.minecraft.world.level.levelgen.densityfunction.CachingDensitySampler
 net.minecraft.world.level.levelgen.densityfunction.generator.NoiseFunction
 net.minecraft.world.level.levelgen.synth.PerlinNoise
 net.minecraft.world.level.levelgen.synth.NoiseStack
+net.minecraft.server.level.ServerLevel@ensureStructuresGenerated|EnderDragonFight
+net.minecraft.server.level.ServerChunkCache@ensureStructuresGenerated|getGeneratorState
+net.minecraft.world.item.EnderEyeItem
+net.minecraft.world.level.block.EndPortalFrameBlock
+net.minecraft.world.level.levelgen.feature.EndSpikeFeature
+net.minecraft.client.multiplayer.ClientPacketListener#handleGameEvent
+net.minecraft.util.profiling.Profiler

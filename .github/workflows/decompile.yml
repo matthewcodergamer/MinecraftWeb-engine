@@ -37,7 +37,7 @@ jobs:
             find_re=""; case "$spec" in *@*) find_re="${spec#*@}"; spec="${spec%%@*}" ;; esac
             cls="${spec%%#*}"; member=""; [ "$spec" != "$cls" ] && member="${spec#*#}"
             path="classes/$(echo "$cls" | tr . /)"
-            files="$path.class $(ls ${path}\$*.class 2>/dev/null | tr '\n' ' ')"
+            files="$path.class $( (ls ${path}\$*.class 2>/dev/null || true) | tr '\n' ' ')"
             rm -rf out/*; mkdir -p in; rm -rf in/*
             for f in $files; do rel="${f#classes/}"; mkdir -p "in/$(dirname "$rel")"; cp "$f" "in/$rel"; done
             java -jar vf.jar -dgs=1 -rsy=1 -log=ERROR $LIBS -e="$JAR" in out >/dev/null 2>&1 || true
@@ -45,7 +45,7 @@ jobs:
             echo "===== $spec"
             if [ -z "$src" ]; then echo "(no output)"; continue; fi
             if [ -n "$find_re" ]; then
-              grep -n -B12 -A25 -E "$find_re" "$src"
+              grep -n -B12 -A25 -E "$find_re" "$src" || true
             elif [ -n "$member" ]; then
               grep -n -E "[ .]$member\(" "$src" | head -3
               start=$(grep -n -E "^   [a-zA-Z].* $member\(" "$src" | head -1 | cut -d: -f1)
