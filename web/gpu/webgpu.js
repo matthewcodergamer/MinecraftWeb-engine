@@ -1962,6 +1962,7 @@
     CHECK.epoch++;
     SUB.serial++;
     clearUniformUsed = 0;
+    if (G.newFences.length && G.queue) watchFences();
     if (G.deferred.length) {
       const list = G.deferred;
       G.deferred = [];
@@ -1974,10 +1975,14 @@
     }
   };
 
-  // fences: resolved when all work submitted so far has completed
+  // Fences: done when all work recorded before them has completed. A fence does not submit by itself:
+  // the game creates its fences while it ends a frame, and one more submit for each cost slow
+  // machines about a millisecond. The frame's own submit carries them; with nothing recorded since
+  // the last submit they stand for that one. Fences of one submit share one completion promise.
+  G.newFences = [];
+  let watched = null;
   G.createFence = function () {
-    G.submit('fence');
-    const f = { done: false };
+    const f = { done: false, waiting: true };
     if (G.lost || !G.device || !G.queue) {
       // A lost device never resolves onSubmittedWorkDone. Complete the fence
       // immediately so Java's render thread can observe the failure instead of
@@ -1987,18 +1992,33 @@
       f.done = true;
       return put(f);
     }
-    let settled = false;
+    G.newFences.push(f);
+    if (!G.encoder) watchFences();
+    return put(f);
+  };
+  function watchFences() {
+    const added = G.newFences;
+    G.newFences = [];
+    for (const f of added) f.waiting = false;
+    if (watched && watched.serial === SUB.serial) {
+      if (watched.settled) for (const f of added) f.done = true;
+      else watched.list.push(...added);
+      return;
+    }
+    const w = watched = { serial: SUB.serial, list: added, settled: false };
     const finish = (error) => {
-      if (settled) return;
-      settled = true;
-      f.done = true;
-      if (error) {
-        // A rejected completion promise must not strand Java's Render thread.
-        // This can happen after device loss or invalid GPU command submission.
-        f.failed = true;
-        f.error = String(error && error.message || error);
-        console.error('WebGPU fence completion failed: ' + f.error);
+      if (w.settled) return;
+      w.settled = true;
+      for (const f of w.list) {
+        f.done = true;
+        if (error) {
+          // A rejected completion promise must not strand Java's Render thread.
+          // This can happen after device loss or invalid GPU command submission.
+          f.failed = true;
+          f.error = String(error && error.message || error);
+        }
       }
+      if (error) console.error('WebGPU fence completion failed: ' + String(error && error.message || error));
     };
     // Last-resort guard for a wedged GPU process. Normal frames settle in a
     // few milliseconds; a fence that takes 30 s means the device is gone.
@@ -2010,12 +2030,20 @@
       clearTimeout(timer);
       finish(error);
     });
-    return put(f);
-  };
-  G.fenceDone = (id) => !G.obj[id] || G.obj[id].done;
-  G.fencePromise = function (id) {
+  }
+  G.fenceDone = function (id) {
     const f = G.obj[id];
-    if (!f || f.done || G.lost) return Promise.resolve();
+    if (!f) return true;
+    // The game asks once right after creating a fence, without waiting. Whoever asks again is waiting
+    // for work that is not on its way yet.
+    if (f.waiting) {
+      if (f.asked) G.submit('fence');
+      f.asked = true;
+    }
+    return f.done;
+  };
+  G.fencePromise = function (id) {
+    if (G.fenceDone(id) || G.lost) return Promise.resolve();
     return G.queue.onSubmittedWorkDone();
   };
   G.destroyFence = (id) => release(id);
