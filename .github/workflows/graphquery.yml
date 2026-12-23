@@ -25,4 +25,6 @@ jobs:
           path: graph
           run-id: ${{ steps.ask.outputs.id }}
           github-token: ${{ github.token }}
-      - run: python3 .github/ci/asyncgraph.py "$(find graph -name '*.gz' | head -1)" "$(sed -n 2p .github/ci/graphquery.txt)" "$(sed -n 3p .github/ci/graphquery.txt)"
+      - run: |
+          mapfile -t ask < .github/ci/graphquery.txt
+          python3 .github/ci/asyncgraph.py "$(find graph -name '*.gz' | head -1)" "${ask[@]:1}"

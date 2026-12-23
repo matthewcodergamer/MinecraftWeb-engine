@@ -546,6 +546,21 @@ GETTER net.minecraft.world.level.levelgen.structure.placement.LazyRingPositions 
 GETTER net.minecraft.world.level.levelgen.structure.placement.LazyRingPositions biomeSource(Lnet/minecraft/world/level/chunk/ChunkGeneratorStructureState;)Lnet/minecraft/world/level/biome/BiomeSource; -> net.minecraft.world.level.chunk.ChunkGeneratorStructureState biomeSource
 GETTER net.minecraft.world.level.levelgen.structure.placement.LazyRingPositions ringPositions(Lnet/minecraft/world/level/chunk/ChunkGeneratorStructureState;)Ljava/util/Map; -> net.minecraft.world.level.chunk.ChunkGeneratorStructureState ringPositions
 
+# --- World generation: no thread checks, and heights looked up once ---------------------------
+# ThreadingDetector crashes the game when two threads change one block storage at the same time. It
+# takes three locks per block read or written. Threads here take turns on one JavaScript thread and
+# change over only where one sleeps, never inside a block access, so it can never find anything.
+BODY net.minecraft.util.ThreadingDetector checkAndLock()V -> mcport.rt.patch.LibraryPatches noThreadCheck
+BODY net.minecraft.util.ThreadingDetector checkAndUnlock()V -> mcport.rt.patch.LibraryPatches noThreadCheck
+# Same answers and blocks as vanilla; see ChunkBlocks and TerrainFill.
+BODY net.minecraft.world.level.LevelHeightAccessor isOutsideBuildHeight(I)Z -> net.minecraft.world.level.chunk.ChunkBlocks isOutsideBuildHeight
+BODY net.minecraft.world.level.chunk.ChunkAccess getMinY()I -> net.minecraft.world.level.chunk.ChunkBlocks getMinY
+BODY net.minecraft.world.level.chunk.ChunkAccess getHeight()I -> net.minecraft.world.level.chunk.ChunkBlocks getHeight
+BODY net.minecraft.world.level.chunk.ProtoChunk getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState; -> net.minecraft.world.level.chunk.ChunkBlocks getBlockState
+BODY net.minecraft.world.level.chunk.ProtoChunk setBlockState(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Lnet/minecraft/world/level/block/state/BlockState; -> net.minecraft.world.level.chunk.ChunkBlocks setBlockState
+GETTER net.minecraft.world.level.chunk.ChunkBlocks lightEngine(Lnet/minecraft/world/level/chunk/ProtoChunk;)Lnet/minecraft/world/level/lighting/LevelLightEngine; -> net.minecraft.world.level.chunk.ProtoChunk lightEngine
+BODY net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator doFill(Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/chunk/ChunkAccess;)V -> net.minecraft.world.level.levelgen.TerrainFill doFill
+
 # --- Block registration: each support shape is examined once ----------------------------------
 # Every block state joins its support shape with three test shapes on six faces while the game
 # starts. The answers depend only on the shape's geometry, which most states share.

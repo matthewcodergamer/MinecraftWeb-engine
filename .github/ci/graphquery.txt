@@ -1,0 +1,12 @@
+51309335210
+^net\.minecraft\.(world\.level\.(levelgen|chunk|lighting|biome|block|pathfinder|redstone)|server\.level|client\.renderer|client\.multiplayer|world\.phys|world\.entity|util|core|nbt|network)|^it\.unimi|^com\.mojang\.(blaze3d|serialization|datafixers)|^java\.(util|lang|nio|io)
+SurfaceSystem\.build|MaterialSystem\.build|NoiseBasedChunkGenerator\.(doFill|buildSurface|createStructures|applyBiomeDecoration)|PalettedContainer\.(get|set|getAndSet)$|ProtoChunk\.(get|set)BlockState|LevelChunk\.(get|set)BlockState|WorldGenRegion\.(getChunk|getBlockState|setBlock)$|LightEngine\.run|SectionCompiler\.compile|LevelRenderer\.(renderLevel|compileSections|setupRender|extractLevel)|GameRenderer\.render$|Minecraft\.runTick|RenderPass|CommandEncoder\.|BufferBuilder\.(addVertex|endVertex|beginElement)|Entity\.(move|tick|collide)$|BlockCollisions\.computeNext|HashMap\.(get|put)$|ObjectList|DensityFunction.*\.(compute|fill\w*|sample\w*)$|Climate.*search|PerlinNoise\.|OreFeature\.|ServerLevel\.tick$|ClientLevel\.tick\w*$
+^mcport\.rt\.FrameLoopAsync\.
+\.managedBlock\(
+^java\.lang\.Thread\.(yield|switchContext)
+java\.util\.concurrent\.locks\.ReentrantLock
+java\.util\.concurrent\.(CompletableFuture|FutureTask|Future)\.(join|get)\(
+java\.util\.concurrent\.Semaphore
+java\.util\.concurrent\.locks\.
+^java\.lang\.Object(Async)?\.(wait|waitImpl)
+^mcport\.rt\.fs\.

@@ -138,6 +138,7 @@ public final class WorldStart {
     public static void disconnectWithSavingScreen(Minecraft minecraft) {
         minecraft.disconnectWithSavingScreen();
         WorkerLink.releaseWorld();
+        net.minecraft.world.level.chunk.ChunkBlocks.forgetLevel();
     }
 
     /** The worker could not run this world of the menus: open it on the page instead. */

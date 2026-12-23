@@ -16,6 +16,11 @@ public final class LibraryPatches {
         // Intentionally empty: debug memory tracking is not available in the browser runtime.
     }
 
+    /** ThreadingDetector.checkAndLock/checkAndUnlock: threads here never change over inside a block access. */
+    public static void noThreadCheck(net.minecraft.util.ThreadingDetector detector) {
+        // Intentionally empty, see patches/rules.txt.
+    }
+
     /**
      * Gson UnsafeAllocator.create(): with no sun.misc.Unsafe/ObjectStreamClass, Gson's own
      * last-resort allocator is one that refuses to allocate. Same message shape as Gson's.

@@ -3,12 +3,14 @@ package org.teavm.classlib.java.util.concurrent;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Counting semaphore built on a Java monitor (works with TeaVM green threads). TeaVM's classlib
- * has no java.util.concurrent.Semaphore; the integrated server's chunk loading
+ * Counting semaphore for TeaVM green threads. TeaVM's classlib has no
+ * java.util.concurrent.Semaphore; the integrated server's chunk loading
  * (ChunkMap.createEmptyChunk) throws NoClassDefFoundError without it.
+ *
+ * <p>Java threads here share one JavaScript thread and change over only where one sleeps, so plain
+ * fields are enough: nothing can run between reading {@code permits} and writing it back.
  */
 public class TSemaphore {
-    private final Object monitor = new Object();
     private int permits;
     private int waiters;
     private final boolean fair;
@@ -32,24 +34,18 @@ public class TSemaphore {
 
     public void acquire(int count) throws InterruptedException {
         checkCount(count);
-        synchronized (monitor) {
-            waiters++;
-        }
+        waiters++;
         int emptyPolls = 0;
         try {
             while (true) {
-                synchronized (monitor) {
-                    if (permits >= count) {
-                        permits -= count;
-                        return;
-                    }
+                if (permits >= count) {
+                    permits -= count;
+                    return;
                 }
                 Thread.sleep(pollDelay(emptyPolls++));
             }
         } finally {
-            synchronized (monitor) {
-                waiters--;
-            }
+            waiters--;
         }
     }
 
@@ -78,13 +74,11 @@ public class TSemaphore {
 
     public boolean tryAcquire(int count) {
         checkCount(count);
-        synchronized (monitor) {
-            if (permits >= count) {
-                permits -= count;
-                return true;
-            }
-            return false;
+        if (permits >= count) {
+            permits -= count;
+            return true;
         }
+        return false;
     }
 
     public boolean tryAcquire(long timeout, TimeUnit unit) throws InterruptedException {
@@ -94,17 +88,13 @@ public class TSemaphore {
     public boolean tryAcquire(int count, long timeout, TimeUnit unit) throws InterruptedException {
         checkCount(count);
         long deadline = System.currentTimeMillis() + Math.max(0L, unit.toMillis(timeout));
-        synchronized (monitor) {
-            waiters++;
-        }
+        waiters++;
         int emptyPolls = 0;
         try {
             while (true) {
-                synchronized (monitor) {
-                    if (permits >= count) {
-                        permits -= count;
-                        return true;
-                    }
+                if (permits >= count) {
+                    permits -= count;
+                    return true;
                 }
                 long remaining = deadline - System.currentTimeMillis();
                 if (remaining <= 0) {
@@ -113,9 +103,7 @@ public class TSemaphore {
                 Thread.sleep(Math.min(remaining, pollDelay(emptyPolls++)));
             }
         } finally {
-            synchronized (monitor) {
-                waiters--;
-            }
+            waiters--;
         }
     }
 
@@ -125,33 +113,24 @@ public class TSemaphore {
 
     public void release(int count) {
         checkCount(count);
-        synchronized (monitor) {
-            permits += count;
-            monitor.notifyAll();
-        }
+        permits += count;
     }
 
     public int availablePermits() {
-        synchronized (monitor) {
-            return permits;
-        }
+        return permits;
     }
 
     public int drainPermits() {
-        synchronized (monitor) {
-            int drained = permits;
-            permits = 0;
-            return drained;
-        }
+        int drained = permits;
+        permits = 0;
+        return drained;
     }
 
     protected void reducePermits(int reduction) {
         if (reduction < 0) {
             throw new IllegalArgumentException();
         }
-        synchronized (monitor) {
-            permits -= reduction;
-        }
+        permits -= reduction;
     }
 
     public boolean isFair() {
@@ -159,15 +138,11 @@ public class TSemaphore {
     }
 
     public final boolean hasQueuedThreads() {
-        synchronized (monitor) {
-            return waiters > 0;
-        }
+        return waiters > 0;
     }
 
     public final int getQueueLength() {
-        synchronized (monitor) {
-            return waiters;
-        }
+        return waiters;
     }
 
     @Override

@@ -12,9 +12,13 @@ import java.util.concurrent.locks.Lock;
  * {@code Thread.sleep}. Parking on a monitor is not used because the Wasm-GC
  * {@code Object.wait} path can suspend a fiber permanently, which would wedge
  * chunk rendering and world generation.
+ *
+ * <p>Java threads here share one JavaScript thread and change over only where one
+ * sleeps, so plain fields are enough: nothing can run between the check of the
+ * owner and its assignment. (Vanilla locks and unlocks per block it places, and
+ * monitors around these fields were 5% of world generation.)
  */
 public class TReentrantLock implements Lock {
-    private final Object monitor = new Object();
     private Thread owner;
     private int holds;
     private int waiters;
@@ -51,72 +55,65 @@ public class TReentrantLock implements Lock {
     @Override
     public void lockInterruptibly() throws InterruptedException {
         Thread me = Thread.currentThread();
-        synchronized (monitor) {
-            if (owner == me) {
-                holds++;
-                return;
-            }
-            waiters++;
+        if (owner == me) {
+            holds++;
+            return;
         }
+        if (owner == null) {
+            owner = me;
+            holds = 1;
+            return;
+        }
+        waiters++;
         boolean locked = false;
         int emptyPolls = 0;
         try {
             while (!locked) {
-                synchronized (monitor) {
-                    if (owner == null) {
-                        owner = me;
-                        holds = 1;
-                        locked = true;
-                    }
+                if (owner == null) {
+                    owner = me;
+                    holds = 1;
+                    locked = true;
                 }
                 if (!locked) {
                     Thread.sleep(pollDelay(emptyPolls++));
                 }
             }
         } finally {
-            synchronized (monitor) {
-                waiters--;
-            }
+            waiters--;
         }
     }
 
     @Override
     public boolean tryLock() {
         Thread me = Thread.currentThread();
-        synchronized (monitor) {
-            if (owner == me) {
-                holds++;
-                return true;
-            }
-            if (owner == null) {
-                owner = me;
-                holds = 1;
-                return true;
-            }
-            return false;
+        if (owner == me) {
+            holds++;
+            return true;
         }
+        if (owner == null) {
+            owner = me;
+            holds = 1;
+            return true;
+        }
+        return false;
     }
 
     @Override
     public boolean tryLock(long time, TimeUnit unit) throws InterruptedException {
         Thread me = Thread.currentThread();
         long deadline = System.currentTimeMillis() + unit.toMillis(time);
-        synchronized (monitor) {
-            if (owner == me) {
-                holds++;
-                return true;
-            }
-            waiters++;
+        if (owner == me) {
+            holds++;
+            return true;
         }
+        waiters++;
         int emptyPolls = 0;
         try {
             while (true) {
-                synchronized (monitor) {
-                    if (owner == null) {
-                        owner = me;
-                        holds = 1;
-                        return true;
-                    }
+                if (owner == null) {
+                    owner = me;
+                    holds = 1;
+                    return true;
                 }
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) {
@@ -125,46 +122,34 @@ public class TReentrantLock implements Lock {
                 Thread.sleep(Math.min(left, pollDelay(emptyPolls++)));
             }
         } finally {
-            synchronized (monitor) {
-                waiters--;
-            }
+            waiters--;
         }
     }
 
     @Override
     public void unlock() {
-        synchronized (monitor) {
-            if (owner != Thread.currentThread()) {
-                throw new IllegalMonitorStateException();
-            }
-            if (--holds == 0) {
-                owner = null;
-            }
+        if (owner != Thread.currentThread()) {
+            throw new IllegalMonitorStateException();
+        }
+        if (--holds == 0) {
+            owner = null;
         }
     }
 
     public boolean isHeldByCurrentThread() {
-        synchronized (monitor) {
-            return owner == Thread.currentThread();
-        }
+        return owner == Thread.currentThread();
     }
 
     public boolean isLocked() {
-        synchronized (monitor) {
-            return owner != null;
-        }
+        return owner != null;
     }
 
     public int getHoldCount() {
-        synchronized (monitor) {
-            return owner == Thread.currentThread() ? holds : 0;
-        }
+        return owner == Thread.currentThread() ? holds : 0;
     }
 
     public boolean hasQueuedThreads() {
-        synchronized (monitor) {
-            return waiters > 0;
-        }
+        return waiters > 0;
     }
 
     public final boolean isFair() {
@@ -215,27 +200,23 @@ public class TReentrantLock implements Lock {
         private boolean awaitMillis(long millis) throws InterruptedException {
             Thread me = Thread.currentThread();
             int saved;
-            synchronized (monitor) {
-                if (owner != me) {
-                    throw new IllegalMonitorStateException();
-                }
-                saved = holds;
-                owner = null;
-                holds = 0;
-                waiting++;
+            if (owner != me) {
+                throw new IllegalMonitorStateException();
             }
+            saved = holds;
+            owner = null;
+            holds = 0;
+            waiting++;
             boolean signalled = false;
             boolean interrupted = false;
             long deadline = millis < 0 ? Long.MAX_VALUE : System.currentTimeMillis() + millis;
             int emptyPolls = 0;
             try {
                 while (true) {
-                    synchronized (monitor) {
-                        if (signals > 0) {
-                            signals--;
-                            signalled = true;
-                            break;
-                        }
+                    if (signals > 0) {
+                        signals--;
+                        signalled = true;
+                        break;
                     }
                     if (millis >= 0) {
                         long left = deadline - System.currentTimeMillis();
@@ -261,12 +242,10 @@ public class TReentrantLock implements Lock {
                 // Condition.await semantics.
                 emptyPolls = 0;
                 while (true) {
-                    synchronized (monitor) {
-                        if (owner == null) {
-                            owner = me;
-                            holds = saved;
-                            break;
-                        }
+                    if (owner == null) {
+                        owner = me;
+                        holds = saved;
+                        break;
                     }
                     try {
                         Thread.sleep(pollDelay(emptyPolls++));
@@ -275,9 +254,7 @@ public class TReentrantLock implements Lock {
                     }
                 }
             } finally {
-                synchronized (monitor) {
-                    waiting--;
-                }
+                waiting--;
             }
             if (interrupted) {
                 throw new InterruptedException();
@@ -287,18 +264,14 @@ public class TReentrantLock implements Lock {
 
         @Override
         public void signal() {
-            synchronized (monitor) {
-                if (signals < waiting) {
-                    signals++;
-                }
+            if (signals < waiting) {
+                signals++;
             }
         }
 
         @Override
         public void signalAll() {
-            synchronized (monitor) {
-                signals = waiting;
-            }
+            signals = waiting;
         }
     }
 }
