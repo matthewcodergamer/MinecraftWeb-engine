@@ -274,8 +274,8 @@ jobs:
           if [ "$USE_GPU" = "1" ] && [ "$(uname)" = "Darwin" ]; then GPU_FLAG="--gpu"; fi
           if [ "$(uname)" != "Darwin" ]; then export CHROME=/usr/bin/google-chrome; fi
           if [ -n "${TIER:-}" ]; then EXTRA="&tier=${TIER}${EXTRA}"; fi
-          PHONE_FLAGS=""
-          if [ "${PHONE:-}" = "1" ]; then PHONE_FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check"; fi
+          PHONE_FLAGS="--pad-check"
+          if [ "${PHONE:-}" = "1" ]; then PHONE_FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check --pad-check"; fi
           python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0${EXTRA}" \
             $GPU_FLAG $PHONE_FLAGS \
             --emulate-focus \
@@ -306,6 +306,6 @@ jobs:
           {
             echo "### ${{ matrix.name }}"
             echo '```'
-            grep -E "^(TOUCH|ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete|\\[SERVER\\] (stage|tps|world|worker|Java)" build/cdp.log | grep -v MWIMG | head -460 || true
+            grep -E "^(TOUCH|PAD|ADAPTER|CPU throttle|SOAK |SOAKSTATS|SOAKBUSY|LOADSTATS|WALK|CPUSOAK|PERF |PROFILE +[0-9.]+% +[0-9]+ |ALLOC|HEAP self)|perf-defaults|FENCE_WAIT|GPUCHECK|PROFILE-TREE|SOAK complete|WALK complete|CPUSOAK complete|\\[SERVER\\] (stage|tps|world|worker|Java)" build/cdp.log | grep -v MWIMG | head -460 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

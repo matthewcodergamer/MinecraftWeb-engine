@@ -481,6 +481,8 @@ def main():
     ap.add_argument("--dpr", type=float, default=2.0, help="device scale factor for --viewport")
     ap.add_argument("--touch", action="store_true",
                     help="with --viewport: emulate an iPhone's touch screen and user agent")
+    ap.add_argument("--pad-check", action="store_true",
+                    help="after the soak, play with a simulated Xbox controller and report what it did")
     ap.add_argument("--touch-check", action="store_true",
                     help="after the soak, play with the on-screen touch controls and report what they did")
     ap.add_argument("--gpu", action="store_true", help="use the real GPU instead of SwiftShader")
@@ -1273,6 +1275,69 @@ def main():
             except Exception as exc:
                 print("walk screenshot failed: {}: {}".format(type(exc).__name__, exc), flush=True)
 
+        def run_pad_check():
+            """Plays with a stand-in for navigator.getGamepads and prints PAD lines."""
+            def ev(expr):
+                return js_value("(() => { const w = document.getElementById('mc-brain').contentWindow; "
+                                "const d = w.document; return " + expr + "; })()", timeout_sec=30)
+            def screen():
+                return ev("(/(?:^| )screen=(\\S+)/.exec(String((w.__mc || {})['boot-state'] || '')) || [])[1]")
+            def pos():
+                return json.loads(ev("JSON.stringify((e => [e.x, e.y, e.z])(w.__mcEye || {}))"))
+            def press(i, hold=0.15, wait=1.2):
+                ev("(w.__pad.buttons[%d] = {pressed: true, value: 1}, 1)" % i); pump_for(hold)
+                ev("(w.__pad.buttons[%d] = {pressed: false, value: 0}, 1)" % i); pump_for(wait)
+            def axes(*v):
+                ev("(w.__pad.axes = %s, 1)" % json.dumps(list(v)))
+            def cursor():
+                return json.loads(ev("JSON.stringify([w.__mcPad.cursor.x, w.__mcPad.cursor.y].map(Math.round))"))
+            def shot(name):
+                try:
+                    capture("build/" + name)
+                except Exception as exc:
+                    print("pad screenshot failed: " + str(exc), flush=True)
+            try:
+                ev("(w.__pad = {id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)', index: 0,"
+                   " connected: true, mapping: 'standard', axes: [0, 0, 0, 0],"
+                   " buttons: Array.from({length: 17}, () => ({pressed: false, value: 0}))},"
+                   " w.navigator.getGamepads = () => [w.__pad], 1)")
+                press(4, wait=0.5)
+                print("PAD active={} name={}".format(ev("w.__mcPad.active"), ev("w.__mcPad.name")), flush=True)
+                axes(0, 0, 1, 0); pump_for(0.8); axes(0, 0, 0, 0); pump_for(0.5)   # turn away from the wall
+                before = pos(); axes(0, -1, 0, 0); pump_for(3); axes(0, 0, 0, 0); pump_for(0.6); after = pos()
+                print("PAD stick 3s moved {:.1f} blocks".format(
+                    ((after[0] - before[0]) ** 2 + (after[2] - before[2]) ** 2) ** 0.5), flush=True)
+                press(3)
+                print("PAD Y -> screen", screen(), "java kind", ev("w.__mcPad.screen"), "targets",
+                      ev("((w.__mcPad.targets || []).length - 2) / 5"), flush=True)
+                path = [cursor()]
+                for i in (13, 15, 13):
+                    press(i, 0.1, 0.4); path.append(cursor())
+                print("PAD d-pad cursor", path, flush=True)
+                shot("pad_inventory.png")
+                press(1); print("PAD B -> screen", screen(), flush=True)
+                axes(0, 0, 0, 1); pump_for(0.5); axes(0, 0, 0, 0); pump_for(0.3)
+                ev("(w.__pad.buttons[7] = {pressed: true, value: 1}, 1)"); pump_for(4)
+                ev("(w.__pad.buttons[7] = {pressed: false, value: 0}, 1)"); pump_for(0.8)
+                shot("pad_mined.png")
+                press(9); print("PAD Menu -> screen", screen(), "targets", ev("((w.__mcPad.targets || []).length - 2) / 5"), flush=True)
+                path = []
+                for i in (13, 13, 12):
+                    press(i, 0.1, 0.4); path.append(cursor())
+                print("PAD pause menu cursor", path, flush=True)
+                shot("pad_pause.png")
+                press(1); print("PAD B -> screen", screen(), flush=True)
+                press(15); pump_for(0.5); print("PAD chat -> screen", screen(), "keyboard",
+                      ev("d.getElementById('pad-keys').classList.contains('on')"), flush=True)
+                press(0, wait=0.4); shot("pad_chat.png"); press(1); print("PAD B -> screen", screen(), flush=True)
+                ev("(w.navigator.getGamepads = () => [], 1)"); pump_for(1.5)
+                print("PAD unplugged -> screen", screen(), flush=True)
+                js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', true)")
+                js_value("document.getElementById('mc-brain').contentWindow.__mcSDL.injectKey('Escape', false)")
+                pump_for(1)
+            except Exception as exc:
+                print("PAD failed: {}: {}".format(type(exc).__name__, exc), flush=True)
+
         def run_touch_check():
             """Uses the Bedrock touch controls like a thumb would and prints TOUCH lines."""
             def ev(expr):
@@ -1486,6 +1551,8 @@ def main():
                 run_cpu_bound_soak()
             if a.touch_check:
                 run_touch_check()
+            if a.pad_check:
+                run_pad_check()
             if a.min_fps > 0 and measured < a.min_fps:
                 print("SOAK FPS FAIL: {:.1f} < {:.1f}".format(measured, a.min_fps), flush=True)
                 return False

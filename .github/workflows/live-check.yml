@@ -71,8 +71,8 @@ jobs:
           # No wasm=1 here: that forces a same-origin module, and the live
           # client streams it from the model repository like a real visit.
           FULL="${URL}${SEP}diag=1&adaptive=0&tier=${TIER}&seed=8675309&name=Live8675309&type=normal&mode=survival"
-          PHONE_FLAGS=""
-          if [ "${{ matrix.phone }}" = "1" ]; then PHONE_FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check"; fi
+          PHONE_FLAGS="--pad-check"
+          if [ "${{ matrix.phone }}" = "1" ]; then PHONE_FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check --pad-check"; fi
           python3 scripts/cdp.py "$FULL" \
             --gpu \
             --emulate-focus \
