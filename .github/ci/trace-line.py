@@ -9,12 +9,13 @@ for e in events:
         (names if e["name"] == "thread_name" else procs)[(e["pid"], e["tid"]) if e["name"] == "thread_name" else e["pid"]] = e["args"]["name"]
 timed = sorted((e for e in events if "ts" in e and e.get("ph") != "M"), key=lambda e: e["ts"])
 stamps = [e["ts"] for e in timed]
-marks = [e["ts"] for e in timed if e.get("name") == "mwp-world"]
+marks = [e["ts"] for e in timed if str(e.get("name")).startswith("mwp")]
+marks = [m for m in marks if m > marks[-1] - 24e6]  # the last 24 s: in the world
 presents = collections.Counter(e["name"] for e in timed if str(e.get("name")).startswith("mw"))
 print("LINE marks", dict(presents))
 gaps = [(a, b) for a, b in zip(marks, marks[1:]) if low * 1000 <= b - a <= high * 1000]
 print("LINE {} gaps of {:.0f}-{:.0f} ms".format(len(gaps), low, high))
-page = next((e["pid"], e["tid"]) for e in timed if e.get("name") == "mwp-world") if marks else None
+page = next((e["pid"], e["tid"]) for e in timed if str(e.get("name")).startswith("mwp")) if marks else None
 wanted = ("CrRendererMain", "Compositor", "VizCompositorThread", "CrGpuMain", "CrBrowserMain")
 def show(a, b):
     print("LINE ---- {:.1f} ms at {:.2f} s".format((b - a) / 1000, (a - marks[0]) / 1e6))

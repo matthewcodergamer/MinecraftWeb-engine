@@ -1,0 +1,27 @@
+<!doctype html><title>empty page</title><style>body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c></canvas><script>
+// What the test machine itself can do: a page that only clears a full-window canvas, 60 s, with the
+// numbers perf-mac.yml reports for the game. ?busy=1 adds a worker that never rests, as the game's server.
+const busy = /[?&]busy=1/.test(location.search), stamps = [];
+(async () => {
+  const canvas = document.getElementById('c'), scale = devicePixelRatio;
+  canvas.width = innerWidth * scale; canvas.height = innerHeight * scale;
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice(), context = canvas.getContext('webgpu');
+  context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+  if (busy) new Worker(URL.createObjectURL(new Blob(['setInterval(() => { const t = performance.now(); while (performance.now() - t < 40) { } }, 1)'])));
+  const from = performance.now() + 5000;
+  const frame = () => {
+    const now = performance.now(), encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [now % 1000 / 1000, 0, 0, 1] }] }).end();
+    device.queue.submit([encoder.finish()]);
+    if (now >= from) stamps.push(now);
+    if (now < from + 60000) { requestAnimationFrame(frame); return; }
+    const gaps = stamps.slice(1).map((t, i) => t - stamps[i]), sorted = gaps.slice().sort((a, b) => a - b), pick = (q) => sorted[Math.floor(q * (sorted.length - 1))].toFixed(1);
+    let lowest = Infinity;
+    for (let i = 0, j = 0; i < stamps.length && stamps[i] + 1000 <= now; i++) { while (j < stamps.length && stamps[j] < stamps[i] + 1000) j++; lowest = Math.min(lowest, j - i); }
+    console.log(`EMPTY busy=${+busy} lowest=${lowest} average=${(1000 * gaps.length / (stamps[stamps.length - 1] - stamps[0])).toFixed(1)} longestMs=${pick(1)} over100=${gaps.filter((g) => g > 100).length}`
+      + ` | p50Ms=${pick(0.5)} p95Ms=${pick(0.95)} p99Ms=${pick(0.99)} over34=${gaps.filter((g) => g > 34).length} over50=${gaps.filter((g) => g > 50).length} canvas=${canvas.width}x${canvas.height}`);
+    window.emptyDone = true;
+  };
+  requestAnimationFrame(frame);
+})();
+</script>

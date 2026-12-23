@@ -1,0 +1,22 @@
+name: Read traces (temporary)
+on:
+  push:
+    paths: [".github/ci/traceread.txt"]
+permissions: { contents: read, actions: read }
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { name: [iphone11, iphone11-unlocked] }
+    name: read-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: in
+        run: echo "run=$(cut -d" " -f1 .github/ci/traceread.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with: { name: "trace-${{ matrix.name }}", path: t, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+      - run: |
+          python3 .github/ci/trace-gaps.py t/trace.json.gz 60 | cut -c1-700
+          python3 .github/ci/trace-line.py t/trace.json.gz 85 190 6 | cut -c1-190

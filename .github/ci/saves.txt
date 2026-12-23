@@ -1,6 +1,6 @@
 expectjs=(new URLSearchParams(w.location.search).get('server') === 'page') !== !!w.__mcServerLink.ready@@30;
 expectjs=/flat|normal/.test(w.__mc['world-preset'])@@30;
-cmd=/setblock 0 200 0 minecraft:diamond_block;expect=Changed the block;
+cmd=/tp @s 0.5 260 0.5;until=Changed the block@@/setblock 0 200 0 minecraft:diamond_block@@60;
 cmd=/tp @s 0.5 201 0.5;
 cmd=/give @s minecraft:golden_apple 7;expect=Gave 7;
 wait=3;shot=saves_built;
