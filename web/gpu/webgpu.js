@@ -4116,9 +4116,11 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
   /**
    * Reclaims caches at a frame boundary. Bind groups and pipeline plans are
    * pure caches; dropping them is safe and returns GPU/JS memory after a
-   * resource reload. Upload chunks are only released after 120 frames so a
-   * submitted command buffer can no longer reference them.
+   * resource reload. Upload chunks are only released after 240 frames without use,
+   * so a submitted command buffer can no longer reference them. Each is 4 MB twice
+   * (native heap and GPU), and the texture atlases leave six behind at start.
    */
+  const KEEP_TRANSIENT = 8 << 20;
   function trimCaches() {
     if (G.planTotal > 2048) {
       G.stats.planEvictions += G.planTotal;
@@ -4131,12 +4133,12 @@ fn DoBSLColorSaturation(c0: vec3<f32>) -> vec3<f32> {
     if (clearBindGroupCache.size > 256) clearBindGroupCache.clear();
     let bytes = 0;
     for (const c of G.transient) bytes += c.size;
-    if (bytes > (64 << 20)) {
+    if (bytes > KEEP_TRANSIENT) {
       const idle = G.transient
-        .filter((c) => !c.dead && G.frame - (c.lastUsed || 0) >= 120)
+        .filter((c) => !c.dead && G.frame - (c.lastUsed || 0) >= 240)
         .sort((a, b) => (a.lastUsed || 0) - (b.lastUsed || 0));
       for (const c of idle) {
-        if (bytes <= (48 << 20)) break;
+        if (bytes <= KEEP_TRANSIENT) break;
         bytes -= c.size;
         c.dead = true;
         release(c.id);

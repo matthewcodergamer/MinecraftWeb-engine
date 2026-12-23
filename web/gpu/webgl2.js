@@ -435,11 +435,14 @@
   // range is uploaded into its own small buffer ("segment") with bufferData, which gives the driver
   // fresh storage. Segment buffer objects are pooled and reused two frames later.
   const POOL = { other: [], elem: [] };
+  const poolLow = { other: 0, elem: 0 };   // fewest left in the pool since the last trimPool
   const RETIRED = [];
   let ALIGN = 16;
   function newSeg(kind, bytes) {
     const gl = W.gl;
     const buf = POOL[kind].pop() || gl.createBuffer();
+    if (POOL[kind].length < poolLow[kind]) poolLow[kind] = POOL[kind].length;
+    buf.__mcBytes = bytes.length;
     if (kind === 'elem') { bindElem(buf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes, gl.STREAM_DRAW); }
     else { bindCopyWrite(buf); gl.bufferData(gl.COPY_WRITE_BUFFER, bytes, gl.STREAM_DRAW); }
     W.stats.segments++;
@@ -454,6 +457,25 @@
       n += 3;
     }
     if (n) RETIRED.splice(0, n);
+  }
+
+  /**
+   * Buffer objects in the pool keep the data of their last use. Those the last period never reached
+   * give it back (the texture atlases leave 24 MB behind at start); the objects stay pooled.
+   */
+  function trimPool() {
+    const gl = W.gl;
+    for (const kind of ['other', 'elem']) {
+      const pool = POOL[kind];
+      for (let i = Math.min(poolLow[kind], pool.length) - 1; i >= 0; i--) {
+        const buf = pool[i];
+        if (buf.__mcBytes <= 65536) continue;
+        if (kind === 'elem') { useScratch(); bindElem(buf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 16, gl.STREAM_DRAW); }
+        else { bindCopyWrite(buf); gl.bufferData(gl.COPY_WRITE_BUFFER, 16, gl.STREAM_DRAW); }
+        buf.__mcBytes = 16;
+      }
+      poolLow[kind] = pool.length;
+    }
   }
 
   // Transient chunks: Java writes into the chunk's CPU copy (native heap). Bytes written since the last
@@ -513,6 +535,22 @@
       c.used = 0;
       c.synced = 0;
     }
+  }
+
+  /** Frees 4 MB chunks (in the native heap) that no frame needed lately; two stay. Between frames only. */
+  function trimTransient() {
+    const idle = W.transient.filter((c) => !c.used && W.frame - c.lastUsed >= 240).sort((a, b) => a.lastUsed - b.lastUsed);
+    let bytes = 0;
+    for (const c of W.transient) bytes += c.size;
+    for (const c of idle) {
+      if (bytes <= (8 << 20)) break;
+      bytes -= c.size;
+      release(c.id);
+      H().free(c.shadow);
+      W.transient.splice(W.transient.indexOf(c), 1);
+    }
+    W.stats.transientBytes = bytes;
+    W.stats.transientChunks = W.transient.length;
   }
 
   /**
@@ -1992,6 +2030,7 @@
     sampleFrameCounters();
     warmPrograms();
     if ((W.frame & 63) === 0) trimUniformWrites();
+    if ((W.frame & 255) === 0 && gl && !W.lost) { trimTransient(); trimPool(); }
     // GPU latency, sampled every 15th frame: one fence, polled until it signals. getSyncParameter is a
     // round trip to the GPU process in Safari, so it is not polled every frame.
     if (gl && !W.lost && !gpuProbe && W.frame % 15 === 0) {

@@ -50,6 +50,8 @@ public class PortTransformer implements ClassHolderTransformer {
     private static final Map<String, java.util.Set<MethodDescriptor>> STUBS = new HashMap<>();
     /** Helper class -> static method (T owner) that reads a private field of T. */
     private static final Map<String, Map<MethodDescriptor, FieldReference>> GETTERS = new HashMap<>();
+    /** Class -> int constant -> static method that supplies the number instead. */
+    private static final Map<String, Map<Integer, MethodReference>> CONSTANTS = new HashMap<>();
     private static final java.util.Set<String> ZERO_NATIVES = new java.util.HashSet<>();
     /** owner + "." + name+descriptor -> instrumentation id from a TRACE rule. */
     private static final Map<String, Integer> TRACES = new HashMap<>();
@@ -84,6 +86,11 @@ public class PortTransformer implements ClassHolderTransformer {
                     }
                     if (p.length != 6 || !p[3].equals("->")) {
                         throw new IllegalArgumentException("bad rule: " + line);
+                    }
+                    if (p[0].equals("CONSTANT")) {
+                        CONSTANTS.computeIfAbsent(p[1], k -> new HashMap<>()).put(Integer.valueOf(p[2]),
+                                new MethodReference(p[4], p[5], ValueType.INTEGER));
+                        continue;
                     }
                     MethodDescriptor desc = MethodDescriptor.parse(p[2]);
                     if (p[0].equals("GETTER")) {
@@ -161,6 +168,10 @@ public class PortTransformer implements ClassHolderTransformer {
                 getterBody(getter, rule.getValue());
                 count("GETTER " + cls.getName() + "." + rule.getKey());
             }
+        }
+        Map<Integer, MethodReference> constants = CONSTANTS.get(cls.getName());
+        if (constants != null) {
+            replaceConstants(cls, constants);
         }
         boolean stubAll = STUB_CLASSES.contains(cls.getName());
         java.util.Set<MethodDescriptor> stubs = STUBS.get(cls.getName());
@@ -278,6 +289,41 @@ public class PortTransformer implements ClassHolderTransformer {
         // A typo in a TRACE rule would otherwise look exactly like "that stage was never reached".
         for (String missing : pendingTraces) {
             System.out.println("TRACE_MISS " + cls.getName() + "." + missing);
+        }
+    }
+
+    /** Every CONSTANT rule is required: a number that is not in the class any more stops the build. */
+    private static void replaceConstants(ClassHolder cls, Map<Integer, MethodReference> constants) {
+        java.util.Set<Integer> missing = new java.util.HashSet<>(constants.keySet());
+        for (MethodHolder method : cls.getMethods()) {
+            Program program = method.getProgram();
+            if (program == null) {
+                continue;
+            }
+            for (BasicBlock block : program.getBasicBlocks()) {
+                for (Instruction insn : block) {
+                    if (!(insn instanceof org.teavm.model.instructions.IntegerConstantInstruction)) {
+                        continue;
+                    }
+                    org.teavm.model.instructions.IntegerConstantInstruction constant =
+                            (org.teavm.model.instructions.IntegerConstantInstruction) insn;
+                    MethodReference to = constants.get(constant.getConstant());
+                    if (to == null) {
+                        continue;
+                    }
+                    InvokeInstruction invoke = new InvokeInstruction();
+                    invoke.setType(InvocationType.SPECIAL);
+                    invoke.setMethod(to);
+                    invoke.setReceiver(constant.getReceiver());
+                    invoke.setLocation(constant.getLocation());
+                    constant.replace(invoke);
+                    missing.remove(constant.getConstant());
+                    count("CONSTANT " + cls.getName() + "." + method.getDescriptor() + " " + constant.getConstant());
+                }
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException("Required CONSTANT rule did not match: " + cls.getName() + " " + missing);
         }
     }
 
