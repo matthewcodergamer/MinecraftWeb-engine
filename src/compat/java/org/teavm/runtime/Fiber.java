@@ -349,10 +349,16 @@ public final class Fiber {
         }
         if (fiber.isResuming()) {
             fiber.state = STATE_RUNNING;
-            if (fiber.exception != null) {
-                throw fiber.exception;
+            // Forget the outcome once it is delivered: a kept exception (an interrupted sleep, say) was
+            // thrown again at every later suspension of the same fiber.
+            Object result = fiber.result;
+            fiber.result = null;
+            Throwable exception = fiber.exception;
+            if (exception != null) {
+                fiber.exception = null;
+                throw exception;
             }
-            return fiber.result;
+            return result;
         }
         int suspendId = ++suspendCount;
         fiber.lastSuspend = call.getClass().getName();
@@ -367,12 +373,21 @@ public final class Fiber {
         }
         lastPendingCall = pendingCall;
 
-        fiber.state = STATE_SUSPENDING;
         AsyncCallbackImpl callback = new AsyncCallbackImpl(pendingCall, javaThread, fiber);
         pendingCall.callback = callback;
         try {
+            // The fiber counts as suspending only once run() has returned. A method the compiler made
+            // pausable returns early after any pausable call it makes while its fiber is suspending, so an
+            // async body that made one (the null check of a method reference is enough) never got to its
+            // browser call, and the fiber slept for good.
             call.run(callback);
+            if (fiber.state == STATE_SUSPENDING) {
+                BrowserRuntime.report("error", "fiber-" + fiber.id + " suspended inside an async body: "
+                        + fiber.lastSuspend);
+            }
+            fiber.state = STATE_SUSPENDING;
         } catch (Throwable t) {
+            fiber.state = STATE_SUSPENDING;
             // An async body that throws used to escape here, leaving the fiber in
             // STATE_SUSPENDING forever with no callback and no resume: the boot then
             // stalls with zero evidence of the real failure. Convert the throw into

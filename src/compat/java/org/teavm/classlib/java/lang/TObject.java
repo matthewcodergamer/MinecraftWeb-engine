@@ -53,10 +53,7 @@ public class TObject {
         int count;
         int id;
         int traceId;
-        // Incremented by notify/notifyAll. Object.wait polls this instead of
-        // parking on a monitor callback: the callback path can strand a
-        // Wasm-GC fiber when the timer and notify race, which wedged the
-        // render thread inside LockSupport.parkNanos during world load.
+        // Incremented by notify/notifyAll; Object.wait returns once it has changed.
         int waitGeneration;
         int waiting;
         MonitorRegistry.Entry entry;
@@ -850,97 +847,75 @@ public class TObject {
         waitImpl(timeout, nanos);
     }
 
+    /**
+     * Gives the monitor up, sleeps until a notify, the timeout or an interrupt, and takes the monitor
+     * back. An ordinary method, not an {@code @Async} body: it suspends (in sleep, and for the monitor if
+     * another thread holds it), which an async body must not do.
+     */
     private void waitImpl(long timeout, int nanos) throws TInterruptedException {
-        TObjectAsync.waitImpl(this, timeout, nanos);
-    }
-
-    final void waitImpl(long timeout, int nanos, AsyncCallback<Void> callback) {
         Monitor monitor = this.monitor;
         int lockCount = monitor.count;
         int generation = monitor.waitGeneration;
         boolean timed = timeout > 0 || nanos > 0;
-        long deadline = timed
-                ? System.currentTimeMillis() + (timeout > 0 ? timeout : 0L) + (nanos > 0 ? 1L : 0L)
-                : 0L;
-        boolean interrupted = false;
-        Throwable failure = null;
+        long deadline = timed ? System.currentTimeMillis() + timeout + (nanos > 0 ? 1 : 0) : 0;
+        if (deadline < 0) {
+            timed = false; // wait(Long.MAX_VALUE)
+        }
 
-        // Keep the monitor object alive for the whole wait. Without this the
-        // owner's release can delete the monitor while the waiter is polling,
-        // and the notifier would then bump a brand-new monitor's generation.
+        // The listener and the count keep the monitor object alive while nobody owns it.
+        Waiter waiter = new Waiter(TThread.currentThread());
+        if (monitor.notifyListeners == null) {
+            monitor.notifyListeners = new WaitQueue<>();
+        }
+        monitor.notifyListeners.add(waiter);
         ++monitor.waiting;
         try {
             monitorExit(this, lockCount);
-        } catch (Throwable t) {
-            --monitor.waiting;
-            abandonMonitor(this);
-            try {
-                MonitorRegistry.callbackError("wait exit " + errorText(t));
-            } catch (Throwable ignored) {
-            }
-            callback.error(t);
-            return;
-        }
-
-        try {
-            // Poll the notify generation instead of parking on a monitor
-            // callback. TeaVM's Wasm-GC Object.wait timer/notify handoff can
-            // lose the resume and leave the render thread suspended forever
-            // (seen in LockSupport.parkNanos during world load). Thread.sleep
-            // uses the working async timer path; spurious wakeups are legal.
+            long delay = 1;
             while (monitor.waitGeneration == generation) {
+                long sleep = delay;
                 if (timed) {
                     long left = deadline - System.currentTimeMillis();
                     if (left <= 0) {
                         break;
                     }
-                    TThread.sleep(left > 2 ? 2 : left);
-                } else {
-                    TThread.sleep(2);
+                    sleep = Math.min(sleep, left);
                 }
+                TThread.sleep(sleep);
+                delay = Math.min(delay * 2, MAX_WAIT_POLL_MS);
             }
-        } catch (TInterruptedException e) {
-            interrupted = true;
-        } catch (Throwable t) {
-            failure = t;
-        }
-
-        --monitor.waiting;
-        try {
+        } finally {
+            waiter.finished = true;
+            --monitor.waiting;
+            if (monitor.notifyListeners != null) {
+                monitor.notifyListeners.remove(waiter);
+            }
             monitorEnter(this, lockCount);
-        } catch (Throwable t) {
-            abandonMonitor(this);
-            callback.error(t);
-            return;
-        }
-
-        if (failure != null) {
-            callback.error(failure);
-        } else if (interrupted) {
-            callback.error(new TInterruptedException());
-        } else {
-            callback.complete(null);
         }
     }
 
-    /** Drops ownership of a monitor whose waiter failed before parking cleanly. */
-    private static void abandonMonitor(TObject o) {
-        try {
-            Monitor monitor = o.monitor;
-            if (monitor == null || monitor.owner == null) {
-                return;
+    /** Longest sleep between two looks at the notify counter; a notify ends the sleep at once. */
+    private static final long MAX_WAIT_POLL_MS = 50;
+
+    /** Ends a waiting thread's sleep when it is notified. */
+    private static final class Waiter implements NotifyListener {
+        private final TThread thread;
+        boolean finished;
+
+        Waiter(TThread thread) {
+            this.thread = thread;
+        }
+
+        @Override
+        public boolean expired() {
+            return finished;
+        }
+
+        @Override
+        public void run() {
+            if (!finished) {
+                thread.wakeFromPoll();
             }
-            monitor.owner = TThread.currentThread();
-            monitor.ownerFiber = currentFiber();
-            monitor.ownerFiberId = currentFiberId();
-            monitor.count = 0;
-            clearOwner(monitor);
-            if (monitor.enteringThreads != null && !monitor.enteringThreads.isEmpty()) {
-                EventQueue.offer(() -> waitForOtherThreads(o));
-            } else {
-                o.isEmptyMonitor();
-            }
-        } catch (Throwable ignored) {
         }
     }
 

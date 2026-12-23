@@ -4,12 +4,8 @@ import org.teavm.interop.Async;
 import org.teavm.interop.AsyncCallback;
 
 /**
- * Keeps asynchronous monitor callbacks outside the java.lang.Object overlay.
- *
- * TeaVM's Wasm-GC output reaches the generated Object async-call adapters but,
- * in the browser probe, does not execute their callback overloads. These
- * equivalent adapters live on an ordinary class so the generated async
- * dispatch does not collide with Object's special lowering.
+ * Entering a contended monitor. The async pair lives outside java.lang.Object because Wasm GC lowers
+ * that class specially; for the same reason only TObject itself may read {@code TObject.monitor}.
  */
 final class TObjectAsync {
     private TObjectAsync() {
@@ -20,12 +16,5 @@ final class TObjectAsync {
 
     static void monitorEnterWait(TObject object, int count, AsyncCallback<Void> callback) {
         TObject.monitorEnterWait(object, count, callback);
-    }
-
-    @Async
-    static native void waitImpl(TObject object, long timeout, int nanos) throws TInterruptedException;
-
-    static void waitImpl(TObject object, long timeout, int nanos, AsyncCallback<Void> callback) {
-        object.waitImpl(timeout, nanos, callback);
     }
 }
