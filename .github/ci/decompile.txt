@@ -1,8 +1,4 @@
-com.mojang.blaze3d.vertex.StagingBuffer
-net.minecraft.client.renderer.SectionBufferBuilderPack
-net.minecraft.client.renderer.SectionBufferBuilderPool
-net.minecraft.client.renderer.RenderBuffers
-net.minecraft.client.renderer.block.BlockModelLighter
-net.minecraft.client.renderer.LevelRenderer@134217728|stagingBuffer|uploadTerrain|\.lock\(\)|compileSync|compileAsync
-net.minecraft.client.renderer.ViewArea
-net.minecraft.client.renderer.StagedVertexBuffer
+net.minecraft.world.level.storage.LevelStorageSource
+net.minecraft.util.filefix.FileFixerUpper
+net.minecraft.world.level.storage.LevelSummary
+net.minecraft.client.gui.screens.worldselection.WorldOpenFlows

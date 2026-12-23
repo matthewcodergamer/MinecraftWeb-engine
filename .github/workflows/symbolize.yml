@@ -1,0 +1,31 @@
+name: Name a stack trace
+
+# Temporary: maps the offsets of a wasm stack trace to methods, against the build that threw it.
+on:
+  push:
+    branches: ["claude/clever-lovelace-vfpkkw"]
+    paths: [".github/ci/symbolize.txt"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  name:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - id: ask
+        run: echo "id=$(sed -n 1p .github/ci/symbolize.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: build
+          run-id: ${{ steps.ask.outputs.id }}
+          github-token: ${{ github.token }}
+      - run: |
+          M=$(find build -name '*.wasm' | head -1); ls -la "$M"
+          head -c 4 "$M" | xxd
+          case "$(head -c 2 "$M" | xxd -p)" in 1f8b) mv "$M" m.gz; gunzip -c m.gz > "$M" ;; esac
+          python3 .github/ci/symbolize.py "$M" $(sed 1d .github/ci/symbolize.txt)
