@@ -1285,8 +1285,10 @@ def main():
             def pos():
                 return json.loads(ev("JSON.stringify((e => [e.x, e.y, e.z])(w.__mcEye || {}))"))
             def press(i, hold=0.15, wait=1.2):
-                ev("(w.__pad.buttons[%d] = {pressed: true, value: 1}, 1)" % i); pump_for(hold)
-                ev("(w.__pad.buttons[%d] = {pressed: false, value: 0}, 1)" % i); pump_for(wait)
+                # released by the page itself: a round trip through here is long enough to auto-repeat
+                ev("(w.__pad.buttons[%d] = {pressed: true, value: 1}, w.setTimeout(() => {"
+                   " w.__pad.buttons[%d] = {pressed: false, value: 0}; }, %d), 1)" % (i, i, int(hold * 1000)))
+                pump_for(hold + wait)
             def axes(*v):
                 ev("(w.__pad.axes = %s, 1)" % json.dumps(list(v)))
             def cursor():
