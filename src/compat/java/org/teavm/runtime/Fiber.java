@@ -52,6 +52,12 @@ public final class Fiber {
     private int id;
 
     private static Fiber current;
+    // Read by the code CoroutineTransformation adds to every method that can pause: what state the
+    // current fiber is in (both false outside a fiber), and the frames its paused methods left.
+    private static boolean suspending;
+    private static boolean resuming;
+    private static PlatformObject frames;
+    private PlatformObject savedFrames;
     private static PendingCall lastPendingCall;
     private static int startCount;
     private static int resumeCount;
@@ -128,6 +134,16 @@ public final class Fiber {
             default:
                 return Integer.toString(state);
         }
+    }
+
+    /** Every change of the current fiber, or of its state, goes through here. */
+    private static void setCurrent(Fiber fiber, int state) {
+        current = fiber;
+        if (fiber != null) {
+            fiber.state = state;
+        }
+        suspending = fiber != null && state == STATE_SUSPENDING;
+        resuming = fiber != null && state == STATE_RESUMING;
     }
 
     public void push(int value) {
@@ -348,7 +364,7 @@ public final class Fiber {
         } catch (Throwable ignored) {
         }
         if (fiber.isResuming()) {
-            fiber.state = STATE_RUNNING;
+            setCurrent(fiber, STATE_RUNNING);
             // Forget the outcome once it is delivered: a kept exception (an interrupted sleep, say) was
             // thrown again at every later suspension of the same fiber.
             Object result = fiber.result;
@@ -385,9 +401,9 @@ public final class Fiber {
                 BrowserRuntime.report("error", "fiber-" + fiber.id + " suspended inside an async body: "
                         + fiber.lastSuspend);
             }
-            fiber.state = STATE_SUSPENDING;
+            setCurrent(fiber, STATE_SUSPENDING);
         } catch (Throwable t) {
-            fiber.state = STATE_SUSPENDING;
+            setCurrent(fiber, STATE_SUSPENDING);
             // An async body that throws used to escape here, leaving the fiber in
             // STATE_SUSPENDING forever with no callback and no resume: the boot then
             // stalls with zero evidence of the real failure. Convert the throw into
@@ -508,7 +524,10 @@ public final class Fiber {
             BrowserRuntime.report("trace", "fiber-" + id + "-start-enter");
         }
         Fiber former = current;
-        current = this;
+        PlatformObject formerFrames = frames;
+        frames = savedFrames;
+        savedFrames = null;
+        setCurrent(this, state);
         if (owner == null) {
             try {
                 owner = Thread.currentThread();
@@ -544,11 +563,13 @@ public final class Fiber {
                     break;
                 }
                 isPendingResume = false;
-                state = STATE_RESUMING;
+                setCurrent(this, STATE_RESUMING);
             }
         } finally {
             // A failed fiber must not leave itself installed as the current thread.
-            current = former;
+            savedFrames = frames;
+            frames = formerFrames;
+            setCurrent(former, former != null ? former.state : STATE_RUNNING);
         }
         if (!isSuspending()) {
             finished = true;
