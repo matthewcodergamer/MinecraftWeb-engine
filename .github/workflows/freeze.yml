@@ -34,13 +34,13 @@ jobs:
           python3 -m http.server 8766 --directory site > /dev/null 2>&1 &
           sleep 2
           title="String(((document.getElementById('mc-brain').contentWindow || {}).__mc || {})['boot-state'] || '')"
-          for round in 0 1; do
+          for round in 1; do
             shots="measure=first60@60@look;measured=first60@200"
             [ $round = 1 ] && shots="measure=first60@60@look;wprof=80@first-minute;measured=first60@200"
-            python3 scripts/cdp.py "http://127.0.0.1:8766/new/game.html?${{ matrix.query }}&server=worker&seed=8675309&name=CI&type=normal&mode=survival" \
+            python3 .github/ci/cdp-next.py "http://127.0.0.1:8766/new/game.html?${{ matrix.query }}&server=worker&seed=8675309&name=CI&type=normal&mode=survival" \
               --gpu ${{ matrix.phone }} --emulate-focus --cpu-throttle ${{ matrix.throttle }} --window-size 1440,900 --timeout 300 \
               --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" \
               --until-js "document.getElementById('mc-brain') && document.getElementById('mc-brain').contentWindow && /TitleScreen loadFinished=true/.test($title)" \
               --shots "$shots" > build/run-$round.log 2>&1 || echo "run $round failed"
-            echo "=== round $round"; grep "MEASURE\|^GAP\|^PROFILE-NAME\|^PROFILE \|^PROFILE-TREE\|^WPROF\|CRASH" build/run-$round.log | cut -c1-400
+            echo "=== round $round"; grep "MEASURE\|^GAP\|^PROFILE-NAME\|^PROFILE \|^PROFILE-TREE\|^WPROF\|CRASH" build/run-$round.log | cut -c1-600
           done
