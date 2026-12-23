@@ -60,3 +60,19 @@ print("CAUSE per frame: gap {:.1f} ms, page busy {:.1f}, of that processor time 
     total / len(rows), sum(r[1] for r in rows) / len(rows), sum(r[2] for r in rows) / len(rows), sum(r[2] > 33 for r in rows), sum(r[2] > 50 for r in rows), sum(r[2] > 100 for r in rows), max(r[2] for r in rows)))
 for r in sorted(rows, reverse=True)[:16]:
     print("CAUSE {:5.0f} ms at {:5.1f} s: page busy {:4.0f}, processor time {:4.0f}, idle past a due timer {:4.0f}, fence polls {}".format(r[0], r[5], r[1], r[2], r[3], r[4]))
+# what the page thread did in the frames that needed the most processor time
+heavy = sorted(((cpu(b) - cpu(a), a, b) for a, b in zip(marks, marks[1:])), reverse=True)[:14]
+for used, a, b in heavy:
+    names = collections.Counter()
+    for e in (m for m in main if a <= m["ts"] < b and m.get("ph") == "X" and m.get("dur", 0) > 2500):
+        src = (e.get("args") or {}).get("src_func") or ((e.get("args") or {}).get("data") or {}).get("functionName") or ""
+        names["{} {}".format(e["name"], src).strip()] += e["dur"]
+    small = collections.Counter(m["name"] for m in main if a <= m["ts"] < b)
+    print("HEAVY {:4.0f} ms processor time in {:4.0f} ms at {:5.1f} s: {}".format(used / 1000, (b - a) / 1000, (a - marks[0]) / 1e6,
+        "; ".join("{} {:.0f}".format(n[:60], d / 1000) for n, d in names.most_common(9))))
+    print("HEAVY      events: {}".format("; ".join("{} x{}".format(n[:36], c) for n, c in small.most_common(9))))
+pauses = collections.Counter(); longest = {}
+for e in main:
+    if e.get("ph") == "X" and e["name"] in ("MajorGC", "MinorGC", "V8.GCFinalizeMC", "V8.GCIncrementalMarkingStart", "V8.GCScavenger", "V8.GCCompactor", "V8.GCHandleGCRequest", "V8.GCIncrementalMarking") and e["ts"] >= marks[0]:
+        pauses[e["name"]] += e["dur"]; longest[e["name"]] = max(longest.get(e["name"], 0), e["dur"])
+print("HEAVY collector on the page: " + "; ".join("{} {:.0f} ms (longest {:.0f})".format(n, d / 1000, longest[n] / 1000) for n, d in pauses.most_common()))
