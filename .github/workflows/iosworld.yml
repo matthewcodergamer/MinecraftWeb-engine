@@ -11,9 +11,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: title, url: "game.html?server=page" }
-          - { name: page, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
-          - { name: worker, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=worker" }
+          - { name: page, seconds: 480, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
+          - { name: worker, seconds: 330, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=worker" }
+          - { name: worker2, seconds: 330, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=worker" }
+          - { name: play, seconds: 260, url: "play.html" }
     name: iosworld-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +43,7 @@ jobs:
         env: { UDID: "${{ steps.sim.outputs.udid }}" }
         run: |
           python3 -u -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
-          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" 260 ${{ matrix.name }} 200
+          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" ${{ matrix.seconds }} ${{ matrix.name }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "iosworld-${{ matrix.name }}", path: build/ios, retention-days: 3 }

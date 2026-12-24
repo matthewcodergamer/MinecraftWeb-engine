@@ -19,6 +19,7 @@ before = set(re.findall(r"^\s*(\d+)", sh("ps -axo pid,command | grep 'WebKit.*We
 sh("xcrun simctl openurl %s '%s'" % (udid, url))
 start = time.time()
 peak, shots, seen, gone = {}, 0, {}, []
+told_errors = []
 
 def state():
     text = open(LOG, errors="replace").read()[skip:]
@@ -27,6 +28,13 @@ def state():
         return "no state yet", len(re.findall(r'"GET /game.html', text))
     d = json.loads(urllib.parse.unquote(found[-1]))
     host, brain = d.get("host") or {}, d.get("brain") or {}
+    if "failed" in (host.get("stage"), brain.get("stage"), host.get("javaStage"), brain.get("javaStage")) and not told_errors:
+        told_errors.append(1)
+        for tag, one in (("host", host), ("brain", brain)):
+            print("FAILED {} {}: stage {} {} | {}".format(label, tag, one.get("stage"), one.get("javaStage"), re.sub(r"\s+", " ", str(one.get("text")))[:400]))
+            for line in one.get("errors") or []:
+                print("FAILED {} {}   {}".format(label, tag, re.sub(r"\s+", " ", line)[:500]))
+        print("FAILED {} gl2 {} {} gpu {}".format(label, json.dumps(d.get("gl2"))[:500], json.dumps(d.get("gl2warn"))[:1500], json.dumps(brain.get("gpu"))), flush=True)
     return "{} | {} | {} | frame {} heap {} | {}".format(d.get("t"), host.get("javaStage") or d.get("stage"), re.sub(r"net\.minecraft\.client\.gui\.screens\.", "", str(brain.get("boot"))[:110]),
         (d.get("gl2") or {}).get("frame"), brain.get("heapMB"), re.sub(r"\s+", " ", str(host.get("text") or d.get("text") or ""))[-90:]), len(re.findall(r'"GET /(?:game|only).html', text))
 
