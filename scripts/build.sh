@@ -90,7 +90,7 @@ echo "=== PORT COMPATIBILITY AUDIT ==="
 grep '^SEVERE_EXACT' "build/$ENTRY.$TARGET.log" || true
 grep -E 'PATCH_RULE_DIAG|PATCH_METHOD_DIAG|PATCH_RULE_MATCH net\.minecraft\.world\.attribute\.EnvironmentAttributeReader|PATCH (BODY|REDIRECT|STUB|ZERO_NATIVE) (java\.io\.Reader|java\.util\.zip\.Inflater|io\.netty\.buffer\.VarHandleByteBufferAccess|io\.netty\.util\.internal\.PlatformDependent0)|classes compiled:|^(LINK|ERROR) ' "build/$ENTRY.$TARGET.log" | tail -n 260 || true
 # Every rule for the game's own classes that found its call site: one that is missing here was not applied.
-grep -E '^PATCH (REDIRECT net\.minecraft\.|CONSTANT )|^SAME_FUNCTIONS ' "build/$ENTRY.$TARGET.log" | sort | head -n 200 || true
+grep -E '^PATCH (REDIRECT net\.minecraft\.|CONSTANT )|^(SAME_FUNCTIONS|LAZY_TABLES|CLASS_HELPERS) ' "build/$ENTRY.$TARGET.log" | sort | head -n 200 || true
 echo "=== END PORT COMPATIBILITY AUDIT ==="
 if [ "$BUILD_STATUS" -ne 0 ]; then
   echo "TeaVM build failed with exit code $BUILD_STATUS; matching diagnostics from build/$ENTRY.$TARGET.log:"
