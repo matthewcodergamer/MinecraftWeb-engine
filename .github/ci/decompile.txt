@@ -1,6 +1,0 @@
-com.mojang.blaze3d.vertex.StagingBuffer
-com.mojang.blaze3d.vertex.TlsfAllocator
-com.mojang.blaze3d.vertex.ByteBufferBuilder
-net.minecraft.client.renderer.StagedVertexBuffer
-net.minecraft.client.renderer.texture.TextureAtlas#uploadInitialContents
-com.mojang.renderpearl.frontend.FrontendCommandEncoder#writeToTexture

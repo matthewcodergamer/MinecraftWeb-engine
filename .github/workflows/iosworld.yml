@@ -12,8 +12,8 @@ jobs:
       matrix:
         include:
           - { name: title, url: "game.html?server=page" }
-          - { name: page, url: "game.html?server=page&autostart=1" }
-          - { name: worker, url: "game.html?server=worker&autostart=1" }
+          - { name: page, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
+          - { name: worker, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=worker" }
     name: iosworld-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4

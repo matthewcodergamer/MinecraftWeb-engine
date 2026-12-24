@@ -1,8 +1,0 @@
-51309335210
-^net\.minecraft\.(world\.level\.(levelgen|chunk|lighting|biome|block|pathfinder|redstone)|server\.level|client\.renderer|client\.multiplayer|world\.phys|world\.entity|util|core|nbt|network)|^it\.unimi|^com\.mojang\.(blaze3d|serialization|datafixers|renderpearl)|^java\.(util|lang|nio|io)|^mcport
-SurfaceSystem\.build|MaterialSystem\.build|NoiseBasedChunkGenerator\.(doFill|buildSurface|applyBiomeDecoration)|PalettedContainer\.(get|set|getAndSet)$|ProtoChunk\.(get|set)BlockState|LevelChunk\.(get|set)BlockState|WorldGenRegion\.(getBlockState|setBlock)$|LightEngine\.run|SectionCompiler\.compile|LevelRenderer\.(renderLevel|render|extractLevel)$|RenderPass\.\w+$|BufferBuilder\.(addVertex|endVertex)|Entity\.(move|tick|collide)$|BlockCollisions\.computeNext|HashMap\.(get|put)$|DensityFunctions.*\.(compute|fill\w*)$|Climate.*search|PerlinNoise\.|OreFeature\.|BlockPos\.\w+$|Mth\.\w+$
-\.toString\(\)Ljava/lang/String;
-\.(hashCode\(\)I|equals\(Ljava/lang/Object;\)Z|compareTo\(Ljava/lang/Object;\)I|compare\(Ljava/lang/Object;Ljava/lang/Object;\)I)
-^java\.lang\.(Throwable|[A-Z]\w*(Error|Exception))\.
-^(java\.util\.logging|org\.slf4j|org\.apache\.logging|com\.mojang\.logging|mcport\.rt\.BrowserLogger)
-\.<clinit>\(
