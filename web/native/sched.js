@@ -43,6 +43,14 @@
   const period = 1000 / target;
 
   const queue = new Map();
+  // The render thread's own wake-ups during a frame. In one queue with the rest it waited for every
+  // background thread's turn, each up to one whole task (a chunk step is 100 ms and more on a
+  // phone), so one short wait in a frame could take seconds. Now it is next but one: never two in
+  // a row while others wait, or a render thread that waits for another by asking again and again
+  // would keep that one from running.
+  const first = new Map();
+  const ordered = params.get('order') === 'on';
+  let firstRunning = false, firstLast = false, seenFrame = 0;
   let seq = 0;
   let posted = false;
   const ch = new MessageChannel();
@@ -78,8 +86,14 @@
     return Math.max(1, S.lastPresent + budgetMs() + period - now());
   }
 
+  /** Is the render thread running now? A frame starts outside this queue, by setting resumeAt. */
+  function ownPost() {
+    const frame = (globalThis.__mcFrames || {}).resumeAt || 0;
+    return frame !== 0 && (firstRunning || frame !== seenFrame);
+  }
+
   function kick() {
-    if (posted || !queue.size) return;
+    if (posted || !(queue.size || first.size)) return;
     posted = true;
     ch.port2.postMessage(0);
   }
@@ -94,6 +108,17 @@
 
   ch.port1.onmessage = function () {
     posted = false;
+    if (first.size && !(firstLast && queue.size)) {
+      const own = first.entries().next().value;
+      first.delete(own[0]);
+      S.ran++;
+      kick();
+      firstRunning = firstLast = true;
+      try { own[1](); } finally { firstRunning = false; }
+      return;
+    }
+    firstLast = false;
+    seenFrame = (globalThis.__mcFrames || {}).resumeAt || 0;
     if (!queue.size) return;
     if (shouldPause()) {
       if (!S.paused) {
@@ -107,19 +132,19 @@
     const it = queue.entries().next().value;
     queue.delete(it[0]);
     S.ran++;
-    if (queue.size) kick();
+    kick();
     it[1]();
   };
 
   globalThis.__mcImmediate = {
     post: function (fn) {
       const id = -(++seq);
-      queue.set(id, fn);
-      if (!S.paused) kick();
+      (ordered && ownPost() ? first : queue).set(id, fn);
+      if (!S.paused || first.size) kick();
       return id;
     },
-    cancel: function (id) { queue.delete(id); },
-    size: function () { return queue.size; },
+    cancel: function (id) { queue.delete(id) || first.delete(id); },
+    size: function () { return queue.size + first.size; },
   };
 
   // Frame boundaries come from the Java frame loop itself: FrameLoopAsync sets

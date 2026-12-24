@@ -1,0 +1,52 @@
+name: Where pictures wait (temporary)
+on:
+  push:
+    branches: [claude/clever-lovelace-vfpkkw]
+    paths: [.github/ci/framewait.txt]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wait:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: a, order: "plain high plain high" }
+          - { name: b, order: "high plain high plain" }
+    name: framewait-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - id: pick
+        run: echo "run=$(head -1 .github/ci/framewait.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: minecraft-web-client
+          path: new
+          run-id: ${{ steps.pick.outputs.run }}
+          github-token: ${{ github.token }}
+      - env: { MW_PERF_DIAG: "1" }
+        run: |
+          set -uo pipefail
+          mkdir -p site build; cp -R web/. site/; cp new/* site/
+          python3 -m http.server 8766 --directory site > /dev/null 2>&1 &
+          sleep 2
+          title="String(((document.getElementById('mc-brain').contentWindow || {}).__mc || {})['boot-state'] || '')"
+          SHOTS="wait=6;click=Singleplayer@TitleScreen;click=World@CreateWorldScreen;wait=1;click=Seed for the world generator@CreateWorldScreen;type=8675309;wait=1"
+          SHOTS="$SHOTS;measure=first60@60@look;click=Create New World@CreateWorldScreen;measured=first60@300;measure=walk@30@walk;measured=walk@90"
+          n=0
+          for kind in warm ${{ matrix.order }}; do
+            n=$((n+1)); q="touch=1"; [ $kind = high ] && q="touch=1&order=on"
+            steps="$SHOTS"; [ $kind = warm ] && steps="wait=6;click=Singleplayer@TitleScreen;click=Create New World@CreateWorldScreen;expectscreen=null@240;wait=10"
+            echo "=== $kind $n"
+            python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?$q" --gpu --viewport 808x331 --dpr 2 --touch --emulate-focus --cpu-throttle 1.5 \
+              --window-size 1440,900 --timeout 300 --screenshot build/end.png \
+              --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {} $(cat .github/ci/framewait.js)" \
+              --until-js "document.getElementById('mc-brain') && document.getElementById('mc-brain').contentWindow && /overlay=null screen=[^ ]*TitleScreen loadFinished=true/.test($title)" \
+              --shots "$steps" > build/run.log 2>&1 || echo "run failed"
+            [ $kind = warm ] || grep -o "FRAMEWAIT.*\|MEASURE.*\|.*CHECK FAIL.*" build/run.log | cut -c1-900 | sed "s/^/$kind $n /"
+          done
