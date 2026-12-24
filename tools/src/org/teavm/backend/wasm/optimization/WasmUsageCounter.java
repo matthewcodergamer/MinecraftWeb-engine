@@ -56,7 +56,8 @@ public class WasmUsageCounter extends WasmDefaultInstructionVisitor implements W
     private ObjectIntMap<WasmCompositeType> usagesByTypes = new ObjectIntHashMap<>();
 
     public void applyToModule(WasmModule module) {
-        // The last step before the module is written (MinecraftWeb-engine; the rest is TeaVM 0.16).
+        // The last steps before the module is written (MinecraftWeb-engine; the rest is TeaVM 0.16).
+        LazyTables.apply(module);
         SameFunctions.merge(module);
         for (var type : module.types) {
             type.acceptVisitor(this);
