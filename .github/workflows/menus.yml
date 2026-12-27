@@ -1,0 +1,30 @@
+name: Menu buttons (temporary)
+on:
+  push:
+    paths: [".github/ci/menus.txt"]
+permissions: { contents: read, actions: read }
+jobs:
+  click:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: multiplayer, q: "", steps: "click=Multiplayer@TitleScreen;wait=5" }
+          - { name: realms, q: "", steps: "click=Minecraft Realms@TitleScreen;wait=5" }
+          - { name: packs, q: "", steps: "click=Options...@TitleScreen;wait=2;click=Resource Packs...@OptionsScreen;wait=5" }
+          - { name: options, q: "", steps: "click=Options...@TitleScreen;wait=2;click=Video Settings...@OptionsScreen;wait=4;key=Escape;wait=2;click=Controls...@OptionsScreen;wait=4;key=Escape;wait=2;click=Language...@OptionsScreen;wait=4;key=Escape;wait=2;click=Skin Customization...@OptionsScreen;wait=4;key=Escape;wait=2;click=Music & Sounds...@OptionsScreen;wait=4;key=Escape;wait=2;click=Chat Settings...@OptionsScreen;wait=4;key=Escape;wait=2;click=Accessibility Settings...@OptionsScreen;wait=4;key=Escape;wait=2;click=Credits & Attribution...@OptionsScreen;wait=3;key=Escape;wait=2;click=Telemetry Data...@OptionsScreen;wait=4" }
+          - { name: f3, q: "&seed=8675309&name=F3&type=flat&mode=creative&commands=1", steps: "wait=5;key=F3;wait=6" }
+          - { name: pause, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=2;click=Advancements@PauseScreen;wait=4;key=Escape;wait=2;click=Statistics@PauseScreen;wait=4;key=Escape;wait=2;click=Save and Quit to Title@PauseScreen;wait=15" }
+    name: menus-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          read -r BASE < .github/ci/menus.txt
+          export CHROME="$(command -v google-chrome)"
+          UNTIL="(function(w){ var b=String((((w||{}).__mc)||{})['boot-state']||''); return ${{ matrix.q != '' }} ? window.__mc.javaStage==='world-level-and-player-ready' : /TitleScreen/.test(b) && /overlay=null/.test(b) && /loadFinished=true/.test(b); })((document.getElementById('mc-brain')||{}).contentWindow)"
+          python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.4${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --until-js "$UNTIL" \
+            --shots "wait=3;${{ matrix.steps }};js=(w.__f0=w.__mcWebGPU.frame,1);wait=6;expectjs=w.__mcWebGPU.frame>w.__f0+2@@20;js=String(w.__mc['boot-state']).slice(0,140)" > cdp.log 2>&1
+          echo "exit $?"; grep -aE "CHECK|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-260 | tail -40; true
