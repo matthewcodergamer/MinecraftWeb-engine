@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: |
-          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q "torch==2.6.0" --index-url https://download.pytorch.org/whl/cpu
           pip install -q "kokoro>=0.9.4" soundfile pip
           python3 .github/ci/youtube/voice.py .github/ci/youtube/voice.json
           tar -czf voice.tgz voice
