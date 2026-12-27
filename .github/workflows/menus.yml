@@ -11,8 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: skin, q: "", steps: "click=Options...@TitleScreen;wait=4;click=Skin Customization...@OptionsScreen;wait=5;shot=skin;js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=4;click=Music & Sounds...@OptionsScreen;wait=5;shot=sounds;js=String(w.__mc['boot-state']).slice(0,140)" }
-          - { name: lan, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=4;click=World Options...@PauseScreen;wait=5;shot=world;js=String(w.__mc['boot-state']).slice(0,140);js=String(w.__mc['screen-buttons']).slice(0,220);js=String(w.__mc['screen-buttons']).slice(220,440);js=String(w.__mc['screen-buttons']).slice(440,660);click=Open to LAN*;wait=6;shot=lan;js=String(w.__mc['boot-state']).slice(0,140);js=String(w.__mc['screen-buttons']).slice(0,220);js=String(w.__mc['screen-buttons']).slice(220,440);js=String(w.__mc['screen-buttons']).slice(440,660);click=Start LAN World*;wait=8;shot=opened;js=String(w.__mc['boot-state']).slice(0,140)" }
+          - { name: f3, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;page=before;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380);key=F3;wait=6;page=f3on;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380);js=String(w.__mc['boot-state']).slice(0,140);key=F3;wait=5;page=f3off;js=String(w.__mc['boot-state']).slice(0,140);down=F3;wait=1;up=F3;wait=3;page=f3held;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380)" }
+          - { name: walk, q: "&seed=8675309&name=P&mode=survival&commands=1", steps: "wait=5;measure=walk@40@walk;wait=15;page=walking;measured=walk@120;page=walked;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380);js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=4;page=paused" }
     name: menus-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
           python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.5${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --until-js "$UNTIL" \
             --shots "wait=3;${{ matrix.steps }};js=(w.__f0=w.__mcWebGPU.frame,1);wait=6;expectjs=w.__mcWebGPU.frame>w.__f0+2@@20;js=String(w.__mc['boot-state']).slice(0,140)" > cdp.log 2>&1
-          echo "exit $?"; grep -aE "CHECK|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-260 | tail -40; echo ==== tail; tail -12 cdp.log | cut -c1-400; true
+          echo "exit $?"; grep -aE "MWIMG" cdp.log; grep -aiE "WebGPU: |gpu.{0,30}error|invalid|validation|uncaptured|destroyed" cdp.log | grep -av MWIMG | cut -c1-700 | sort | uniq -c | sort -rn | head -12; grep -aE "CHECK|MEASURE|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-400 | grep -av MWIMG | tail -40; echo ==== tail; tail -12 cdp.log | cut -c1-400; true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "menus-${{ matrix.name }}", path: build/shots, retention-days: 3 }
