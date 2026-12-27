@@ -18,6 +18,7 @@ JOBS = {
     # name: (seed, game mode, picture scale)
     "loader": (None, None, 1), "chaos": ("2026120600", "creative", 0.8), "worlds": (VILLAGE, "creative", 0.8),
     "dims": ("4833034338", "creative", 0.8), "proof": (VILLAGE, "creative", 1), "window": (VILLAGE, "creative", 1),
+    "chaos2": ("2026120600", "creative", 0.8), "dragon2": ("4833034338", "creative", 0.8),
 }
 
 
@@ -150,6 +151,39 @@ def proof():
     return s
 
 
+# Open ground around the player: a strip of grass, 44 blocks ahead (west), 14 behind.
+ARENA = "cmd=/fill ~-44 ~ ~-13 ~14 ~8 ~13 minecraft:air;cmd=/fill ~-44 ~-1 ~-13 ~14 ~-1 ~13 minecraft:grass_block;cmd=/kill @e[type=minecraft:item];wait=2;settle=20"
+RECIPES = "cmd=/recipe give @s *;cmd=/gamerule block_drops false"
+
+
+def chaos2():
+    s = [SETUP, RECIPES, stand("biome:minecraft:sunflower_plains|biome:minecraft:plains|biome:minecraft:meadow", 90), CENTER % (90, 0), RES,
+         "cmd=/effect give @s minecraft:strength infinite 2 true;cmd=/difficulty normal", mark("a")]
+    pile = "cmd=/fill ~-7 ~ ~-1 ~-5 ~2 ~1 minecraft:tnt;wait=0.5"
+    light = "wait=0.8;down=KeyW;wait=0.5;up=KeyW;wait=0.2;btn=right90;wait=0.4;down=KeyS;wait=2.6;up=KeyS;wait=6"
+    s += [ARENA, give("flint_and_steel"), pile, "wait=6", "fx=1", take("tnt-1", light), CLEAR, ahead("a", -70), CENTER % (90, 0), mark("a2"), "cmd=/kill @e[tag=a]", ARENA]
+    s += [give("diamond_sword"), give("shield", "weapon.offhand"), "wait=8"]
+    husks = "".join("cmd=/summon minecraft:husk ^%d ^ ^%d;" % xz for xz in ((-2, 14), (1, 15), (3, 17), (-4, 18), (0, 20), (2, 22)))
+    for fx in (1, 0):
+        s += [back("a2"), "fx=%d" % fx, take("fight-%d" % fx, "wait=1;btn=right900;wait=1.2;" + swings(7) + ";pan=-14,0,1;" + swings(5) + ";pan=22,0,1.4;" + swings(7), husks), CLEAR]
+    s += [back("a2"), "fx=1", take("creeper-1", "pan=2,0,3;wait=3;pan=-3,1,4;wait=4;wait=3", "cmd=/summon minecraft:creeper ^ ^ ^10;cmd=/summon minecraft:creeper ^3 ^ ^14 {powered:1b};"), CLEAR]
+    s += [ahead("a2", -70), CENTER % (90, 0), mark("a3"), ARENA, give("flint_and_steel"), "wait=8;cmd=/fill ~-14 ~ ~-4 ~-5 ~3 ~4 minecraft:tnt;fx=0", take("tnt-big", light + ";wait=4"), CLEAR]
+    s += ["cmd=/time set 11500;cmd=/weather thunder;wait=8", back("a2"), "fx=1",
+          take("storm-1", "pan=7,-0.5,12;wait=12", "cmd=/summon minecraft:lightning_bolt ^4 ^ ^26;"), "cmd=/weather clear"]
+    return s
+
+
+def dragon2():
+    dragon = "@e[type=minecraft:ender_dragon,limit=1]"
+    s = [SETUP, RECIPES, "cmd=/gamemode spectator", LOUD, "cmd=/execute in minecraft:the_end run tp @s 40 90 40 135 8;wait=25;settle=60", QUIET, "fx=0;key=F1;wait=1"]
+    hover = "cmd=/data merge entity %s {DragonPhase:10};wait=1;cmd=/execute at %s run tp @s ^%d ^%d ^%d facing entity %s;"
+    for i, (a, b, c) in enumerate(((7, 3, -17), (-9, 0, -15), (0, 9, -24))):
+        s += ["fx=%d" % (i == 2), take("dragon-%d" % i, "pan=1,0,6;wait=6.5", hover % (dragon, dragon, a, b, c, dragon))]
+    s += ["fx=0;cmd=/data merge entity %s {DragonPhase:3};wait=6" % dragon, take("dragon-land", "wait=12", "cmd=/tp @s 17 72 17 facing 0 68 0;")]
+    s += ["cmd=/tp @s 20 73 20 facing 0 74 0;wait=2;key=F1;cmd=/damage %s 900 minecraft:player_attack by @s" % dragon, "statsreset;rec=dragon-death;wait=34;recstop;stats=dragon-death"]
+    return s
+
+
 def window():
     s = [SETUP, "here;cmd=/gamemode spectator", "cmd=/time set 4500;at=25,575@back=34,dy=18,yaw=30,fy=5;settle=120", QUIET, "os=window-village;key=F1;wait=1;os=window-village-nohud;key=F1"]
     s += ["cmd=/gamemode creative;wait=1;char=e;wait=2;os=window-inventory;key=Escape;wait=1;key=Escape;wait=2;os=window-pause;key=Escape;wait=1"]
@@ -162,7 +196,7 @@ def shots(job):
         done = "js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=6;pan=12,0,4;wait=4.5;recstop"
         net = "js=('[NET] ' + JSON.stringify([w.top, w].map(x => x.performance.getEntriesByType('resource').map(e => [e.name.replace(/.*\\//, '').slice(0, 60), e.transferSize, e.encodedBodySize, Math.round(e.duration)]).filter(e => e[2] > 200000))))"
         return done + ";" + net
-    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window}[job]())
+    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window, "chaos2": chaos2, "dragon2": dragon2}[job]())
 
 
 def actions(job):

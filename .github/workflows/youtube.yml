@@ -31,6 +31,8 @@ jobs:
         run: |
           set +e; set -uo pipefail
           mkdir -p build/videos build/shots build/cast
+          # The recorder's keyboard table has no ^ or *.
+          python3 -c "p='scripts/cdp.py';s=open(p).read();k='\"#\": (\"Digit3\", 51, True)}';assert k in s;open(p,'w').write(s.replace(k,k[:-1]+', \"^\": (\"Digit6\", 54, True), \"*\": (\"Digit8\", 56, True)}'))"
           Y="python3 .github/ci/youtube/takes.py"; URL="$($Y url $JOB)"
           PRE="try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}"
           READY="window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')"
