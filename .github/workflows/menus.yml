@@ -11,9 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: skin, q: "", steps: "click=Options...@TitleScreen;wait=5;js=String(w.__mc['screen-buttons']).slice(0,220);js=String(w.__mc['screen-buttons']).slice(220,440);js=String(w.__mc['screen-buttons']).slice(440,660);js=String(w.__mc['screen-buttons']).slice(660,880);click=Skin Customization...@OptionsScreen;wait=5;shot=skin;js=String(w.__mc['boot-state']).slice(0,140);js=String(w.__mc['screen-buttons']).slice(0,220);js=String(w.__mc['screen-buttons']).slice(220,440);js=String(w.__mc['screen-buttons']).slice(440,660);js=String(w.__mc['screen-buttons']).slice(660,880);click=Skin Customization...@OptionsScreen;wait=8;shot=skin2;js=String(w.__mc['boot-state']).slice(0,140)" }
-          - { name: options-3, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Music & Sounds...@OptionsScreen;wait=4;shot=sounds;js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=3;click=Chat Settings...@OptionsScreen;wait=4;shot=chat;js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=3;click=Accessibility Settings...@OptionsScreen;wait=4;shot=access;js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=3" }
-          - { name: lan, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=4;shot=pause;js=String(w.__mc['screen-buttons']).slice(0,220);js=String(w.__mc['screen-buttons']).slice(220,440);js=String(w.__mc['screen-buttons']).slice(440,660);js=String(w.__mc['screen-buttons']).slice(660,880)" }
+          - { name: skin, q: "", steps: "click=Options...@TitleScreen;wait=4;click=Skin Customization...@OptionsScreen;wait=5;shot=skin;js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=4;click=Music & Sounds...@OptionsScreen;wait=5;shot=sounds;js=String(w.__mc['boot-state']).slice(0,140)" }
+          - { name: lan, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=4;click=World Options...@PauseScreen;wait=5;shot=world;js=String(w.__mc['boot-state']).slice(0,140);js=String(w.__mc['screen-buttons']).slice(0,220);js=String(w.__mc['screen-buttons']).slice(220,440);js=String(w.__mc['screen-buttons']).slice(440,660);click=Open to LAN*;wait=6;shot=lan;js=String(w.__mc['boot-state']).slice(0,140);js=String(w.__mc['screen-buttons']).slice(0,220);js=String(w.__mc['screen-buttons']).slice(220,440);js=String(w.__mc['screen-buttons']).slice(440,660);click=Start LAN World*;wait=8;shot=opened;js=String(w.__mc['boot-state']).slice(0,140)" }
     name: menus-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +27,7 @@ jobs:
           sleep 2
           export CHROME="$(command -v google-chrome)"
           UNTIL="(function(w){ var b=String((((w||{}).__mc)||{})['boot-state']||''); return ${{ matrix.q != '' }} ? window.__mc.javaStage==='world-level-and-player-ready' : /TitleScreen/.test(b) && /overlay=null/.test(b) && /loadFinished=true/.test(b); })((document.getElementById('mc-brain')||{}).contentWindow)"
-          python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.4${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
+          python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.5${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --until-js "$UNTIL" \
             --shots "wait=3;${{ matrix.steps }};js=(w.__f0=w.__mcWebGPU.frame,1);wait=6;expectjs=w.__mcWebGPU.frame>w.__f0+2@@20;js=String(w.__mc['boot-state']).slice(0,140)" > cdp.log 2>&1
           echo "exit $?"; grep -aE "CHECK|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-260 | tail -40; echo ==== tail; tail -12 cdp.log | cut -c1-400; true
