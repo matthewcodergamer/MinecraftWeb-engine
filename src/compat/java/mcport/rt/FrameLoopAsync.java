@@ -56,7 +56,9 @@ public final class FrameLoopAsync {
      * between frames. When any of them is waiting to run, the next frame starts
      * after a gap of half the last frame's work (2-20 ms), so a busy server
      * keeps about a third of the thread instead of one slice per frame; when
-     * nothing is waiting the frame starts immediately.</p>
+     * nothing is waiting the frame starts immediately. The queue of those slices
+     * (web/native/sched.js) starts the frame itself once the gap is over, because
+     * the browser can leave a due timer behind many queued slices.</p>
      */
     @JSBody(params = {"vsync", "resume"}, script = ""
             + "var done = false, timer = 0; var finish = function(source) { if (done) return; done = true;"
@@ -77,8 +79,9 @@ public final class FrameLoopAsync {
             + " timer = setTimeout(function() { finish('raf-fallback'); }, 250); return; }"
             + "var imm = globalThis.__mcImmediate;"
             + "if (vsync && imm && imm.size && imm.size() > 0) {"
-            + " timer = setTimeout(function() { timer = 0; finish('unlocked-shared'); },"
-            + " Math.min(20, Math.max(2, work * 0.5))); return; }"
+            + " var gap = Math.min(20, Math.max(2, work * 0.5));"
+            + " timer = setTimeout(function() { timer = 0; finish('unlocked-shared'); }, gap);"
+            + " if (imm.at) imm.at(gap, function() { finish('unlocked-shared'); }); return; }"
             + "var ch = window.__mcFrameChannel || (window.__mcFrameChannel = new MessageChannel());"
             + "ch.port1.onmessage = function() { finish(vsync ? 'unlocked' : 'message-channel'); };"
             + " ch.port2.postMessage(0);")
