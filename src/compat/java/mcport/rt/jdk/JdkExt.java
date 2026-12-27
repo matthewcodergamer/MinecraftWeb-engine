@@ -478,4 +478,8 @@ public final class JdkExt {
     public static java.nio.file.WatchService newWatchService(java.nio.file.FileSystem fileSystem) throws java.io.IOException {
         throw new java.io.IOException("Watching a folder is not available in the browser");
     }
+
+    public static long durationToSeconds(java.time.Duration duration) {
+        return duration.getSeconds();
+    }
 }

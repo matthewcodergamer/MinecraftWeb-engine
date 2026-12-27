@@ -776,17 +776,13 @@ public final class ChunkBridge {
         if (!(screen instanceof net.minecraft.client.gui.screens.Screen)) {
             return;
         }
-        String name = screen.getClass().getName();
-        if (!(screen instanceof TitleScreen)
-                && !name.endsWith("SelectWorldScreen")
-                && !name.endsWith("CreateWorldScreen")
-                && !name.endsWith("PauseScreen")
-                && !name.endsWith("DeathScreen")
-                && !name.endsWith("ConfirmScreen")) {
+        // The inventory and the chat are open during play: no work for those.
+        if (screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+                || screen instanceof net.minecraft.client.gui.screens.ChatScreen) {
             return;
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("screen=").append(name);
+        sb.append("screen=").append(screen.getClass().getName());
         try {
             com.mojang.blaze3d.platform.Window window = minecraft.getWindow();
             sb.append(" scale=").append(window.getGuiScale());

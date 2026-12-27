@@ -54,6 +54,7 @@ REDIRECT java.lang.Runtime maxMemory()J -> mcport.rt.jdk.JdkExt runtimeMaxMemory
 REDIRECT java.lang.Class getGenericSuperclass()Ljava/lang/reflect/Type; -> mcport.rt.jdk.JdkExt classGetGenericSuperclass
 REDIRECT java.lang.String lines()Ljava/util/stream/Stream; -> mcport.rt.jdk.JdkExt stringLines
 REDIRECT java.nio.file.FileSystem newWatchService()Ljava/nio/file/WatchService; -> mcport.rt.jdk.JdkExt newWatchService
+REDIRECT java.time.Duration toSeconds()J -> mcport.rt.jdk.JdkExt durationToSeconds
 
 # --- JOML: no sun.misc.Unsafe in a browser; use JOML's own NIO implementation --------------
 BODY_STATIC org.joml.MemUtil createInstance()Lorg/joml/MemUtil; -> org.joml.BrowserMemUtil createInstance

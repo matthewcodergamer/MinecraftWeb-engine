@@ -22,6 +22,10 @@ public class TMulticastSocket implements Closeable {
     public void leaveGroup(InetAddress address) {
     }
 
+    public void receive(TDatagramPacket packet) throws IOException {
+        throw new IOException("Not available in a browser");
+    }
+
     @Override
     public void close() {
     }
