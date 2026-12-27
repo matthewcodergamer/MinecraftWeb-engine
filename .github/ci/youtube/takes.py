@@ -184,10 +184,17 @@ def dragon2():
     return s
 
 
+MARK = "js=(console.log('[MARK] %s ' + (Date.now() / 1000)), 1)"
+
+
 def window():
-    s = [SETUP, "here;cmd=/gamemode spectator", "cmd=/time set 4500;at=25,575@back=34,dy=18,yaw=30,fy=5;settle=120", QUIET, "os=window-village;key=F1;wait=1;os=window-village-nohud;key=F1"]
-    s += ["cmd=/gamemode creative;wait=1;char=e;wait=2;os=window-inventory;key=Escape;wait=1;key=Escape;wait=2;os=window-pause;key=Escape;wait=1"]
-    # A real screen recording of the whole window, if the runner allows it.
+    """Filmed from outside, so every scene leaves a time mark in the log."""
+    s = ["js=(w.history.replaceState(null, '', w.location.pathname), w.top.history.replaceState(null, '', '/'), 1)", SETUP, "here;cmd=/gamemode spectator", "cmd=/time set 4500;at=25,575@back=34,dy=18,yaw=30,fy=5;settle=120", QUIET, "smooth=60,30"]
+    s += ["fx=1;key=F1;wait=2", MARK % "fly", "down=KeyW;pan=4,0,14;wait=5;up=KeyW;wait=9", MARK % "fly-end", "key=F1", LOUD]
+    s += ["cmd=/time set 5000;at=25,575@back=0,dy=2,yaw=30,fy=0;cmd=%s 30 -2;wait=2;settle=40;cmd=/gamemode survival" % G, give("diamond_sword"), give("shield", "weapon.offhand"), QUIET, "smooth=60,30"]
+    s += [MARK % "walk", "down=KeyW;pan=8,0,12;wait=4;tap=Space;wait=2;tap=Space;wait=2;tap=Space;wait=2;up=KeyW;wait=2", MARK % "walk-end"]
+    s += [MARK % "shaders", "fx=0;wait=2.5;fx=1;wait=2.5;fx=0;wait=2;fx=1;wait=3", MARK % "shaders-end", "cmd=/gamemode creative;wait=11"]
+    s += [MARK % "inventory", "char=e;wait=4;key=Escape;wait=1;key=Escape;wait=3", MARK % "pause-end"]
     return s
 
 

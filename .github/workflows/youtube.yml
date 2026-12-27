@@ -40,8 +40,12 @@ jobs:
           ARGS=(--gpu --emulate-focus --cpu-throttle 1 --timeout 4500 --soak-seconds 0 --walk-seconds 0 --actions-timeout 1500)
           if [ "$JOB" = window ]; then
             (mkdir -p /tmp/pw && cd /tmp/pw && npm i --silent playwright-core@1.56 > /dev/null 2>&1)
-            system_profiler SPDisplaysDataType | grep -i resolution || true
-            screen() { ffmpeg -hide_banner -loglevel error -y -f avfoundation -capture_cursor 1 -framerate 30 -i "$(ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | sed -n 's/.*\[\([0-9]*\)\] Capture screen 0.*/\1/p'):none" -c:v h264_videotoolbox -b:v 14M -pix_fmt yuv420p "build/videos/$1.mp4" < /dev/null > "build/$1.log" 2>&1 & SCR=$!; sleep 2; echo "SCREEN $1 $(date +%s)"; }
+            brew install displayplacer cliclick > /dev/null 2>&1
+            defaults write com.apple.dock autohide -bool true; killall Dock
+            ID=$(displayplacer list | sed -n 's/^Persistent screen id: //p' | head -1); displayplacer list | grep -E "mode|esolution" | head -60
+            displayplacer "id:$ID res:1920x1080 hz:60 color_depth:8 scaling:off origin:(0,0) degree:0" || displayplacer "id:$ID res:1920x1080 origin:(0,0) degree:0" || true
+            sleep 2; system_profiler SPDisplaysDataType | grep -i resolution || true
+            screen() { ffmpeg -hide_banner -loglevel error -y -f avfoundation -capture_cursor 1 -framerate 30 -i "$(ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | sed -n 's/.*\[\([0-9]*\)\] Capture screen 0.*/\1/p'):none" -c:v h264_videotoolbox -b:v 24M -pix_fmt yuv420p "build/videos/$1.mp4" < /dev/null > "build/$1.log" 2>&1 & SCR=$!; sleep 2; echo "SCREEN $1 $(date +%s)"; }
             stopscreen() { kill -INT $SCR; for i in 1 2 3 4 5 6 7 8; do kill -0 $SCR 2> /dev/null || break; sleep 1; done; tail -3 build/window-*.log; }
             screen window-open
             NODE_PATH=/tmp/pw/node_modules node .github/ci/youtube/window.js 2>&1 | tee build/window.log
