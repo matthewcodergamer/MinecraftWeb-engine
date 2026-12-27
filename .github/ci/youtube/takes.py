@@ -230,7 +230,7 @@ def village3():
     for k, view, high, yaw in ((1, "", 34, 0), (2, "key=F5;wait=0.3;", 40, 180), (3, "", 30, 90)):
         s += ["cmd=/effect give @s minecraft:slow_falling 5 0 true;cmd=/execute at @e[tag=v,limit=1] run tp @s ~ ~%d ~ %d 6;wait=0.6" % (high, yaw),
               view + "statsreset;rec=elytra-%d;wait=0.3;tap=Space;wait=0.5;btn=right90;pan=9,0,16;wait=6;btn=right90;wait=8;recstop;stats=elytra-%d" % (k, k)]
-        s += ["cmd=/execute at @e[tag=v,limit=1] run tp @s ~ ~ ~;wait=2"]
+        s += ["cmd=/execute at @e[tag=v,limit=1] run tp @s ~ ~ ~;wait=2" + (";key=F5;wait=0.3;key=F5" if view else "")]
     s += [back("v"), "cmd=/tp @s ~ ~ ~ 0 6;cmd=/item replace entity @s armor.chest with minecraft:air;wait=1", "cmd=/summon minecraft:villager ~ ~ ~2.4 {NoAI:1b,Rotation:[180f,0f],VillagerData:{profession:'minecraft:farmer',level:2,type:'minecraft:plains'}}",
           "cmd=/give @s minecraft:wheat 64;cmd=/give @s minecraft:emerald 32", take("trade", "wait=1.6;btn=right90;wait=6")]
     return s
