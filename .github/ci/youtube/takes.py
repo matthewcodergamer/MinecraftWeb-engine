@@ -1,0 +1,182 @@
+"""The gameplay takes of the YouTube video: python3 takes.py url|shots|actions JOB.
+
+Every take is real time and recorded from the live site. The steps are those of scripts/cdp.py.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts"))
+import shorts_plan as p
+
+LIVE = "https://matthewcodergamer-minecraft-browser.static.hf.space/game.html"
+VILLAGE = "4531747349467873992"
+QUIET = "cmd=/stopsound @s music;cmd=/gamerule send_command_feedback false;wait=11"
+LOUD = p.LOUD
+G = p.GROUND
+
+JOBS = {
+    # name: (seed, game mode, picture scale)
+    "loader": (None, None, 1), "chaos": ("2026120600", "creative", 0.8), "worlds": (VILLAGE, "creative", 0.8),
+    "dims": ("4833034338", "creative", 0.8), "proof": (VILLAGE, "creative", 1), "window": (VILLAGE, "creative", 1),
+}
+
+
+def url(job):
+    seed, mode, scale = JOBS[job]
+    u = LIVE + "?tutorial=0&pacing=unlocked&adaptive=0&rd=6&shaders=%d&scale=%s" % (0 if job in ("loader", "proof") else 1, scale)
+    if seed:
+        u += "&seed=%s&name=TheVideo&type=normal&mode=%s&commands=1" % (seed, mode)
+    return u
+
+
+def take(name, steps, before=""):
+    return ("cmd=/stopsound @s music;wait=1;smooth=30,30;" + before + "statsreset;rec=" + name + ";" + steps + ";recstop;stats=" + name)
+
+
+SETUP = ("wait=8;cmd=/gamerule fall_damage false;cmd=/gamerule drowning_damage false;cmd=/gamerule advance_time false;"
+         "cmd=/gamerule advance_weather false;cmd=/weather clear;cmd=/time set 3000;wait=2")
+
+
+def stand(goto, yaw, pitch=0, time=3000, mode="survival"):
+    """On the ground at a place, with the chunks built and the chat gone."""
+    return ";".join(["here;cmd=/gamemode spectator", LOUD, "cmd=/time set %d" % time,
+                     "goto=%s@back=0,dy=2,yaw=%d,fy=0" % (goto, yaw) if goto else "wait=0",
+                     "settle=90", "cmd=%s %s %s" % (G, yaw, pitch), "wait=2;settle=40", "cmd=/gamemode " + mode, QUIET, "smooth=90,30"])
+
+
+def mark(tag):
+    return "cmd=/summon minecraft:marker ~ ~ ~ {Tags:['%s']};cmd=/tp @e[tag=%s,limit=1] ~ ~ ~ ~ ~" % (tag, tag)
+
+
+def back(tag):
+    return "cmd=/execute at @e[tag=%s,limit=1] run tp @s ~ ~ ~ ~ ~;wait=2" % tag
+
+
+def swings(n, gap=0.55):
+    return ";".join(["btn=left90;wait=%s" % gap] * n)
+
+
+def give(item, slot="weapon.mainhand", n=1):
+    return "cmd=/item replace entity @s %s with minecraft:%s %d" % (slot, item, n)
+
+
+CENTER = "cmd=/execute align xz run tp @s ~0.5 ~ ~0.5 %s %s"
+CLEAR = "cmd=/kill @e[type=!minecraft:player,type=!minecraft:marker]"
+RES = "cmd=/effect give @s minecraft:resistance infinite 255 true"
+
+
+def ahead(tag, blocks):
+    """Moves a marker (and the player) along its direction, on the ground."""
+    return ("cmd=/execute at @e[tag=%s,limit=1] positioned ^ ^ ^%d positioned over motion_blocking_no_leaves run tp @e[tag=%s,limit=1] ~ ~ ~;wait=1;%s;settle=30"
+            % (tag, blocks, tag, back(tag)))
+
+
+def chaos():
+    s = [SETUP, stand("biome:minecraft:sunflower_plains|biome:minecraft:plains|biome:minecraft:meadow", 90), CENTER % (90, 0), RES,
+         "cmd=/effect give @s minecraft:strength infinite 2 true;cmd=/difficulty normal", mark("a")]
+    # A pile of TNT lit with flint and steel: 4 s of fuse to back away from it.
+    pile = "cmd=/fill ~-7 ~ ~-1 ~-5 ~2 ~1 minecraft:tnt;wait=0.5"
+    light = "wait=0.8;down=KeyW;wait=0.55;up=KeyW;pan=0,8,0.4;wait=0.5;btn=right90;wait=0.4;down=KeyS;wait=2.4;up=KeyS;pan=0,-8,0.6;wait=6"
+    s += [give("flint_and_steel"), pile, "fx=1", take("tnt-1", light), CLEAR, ahead("a", -40), "fx=0", give("flint_and_steel"), pile, take("tnt-0", light), CLEAR]
+    s += [ahead("a", -40), give("diamond_sword"), give("shield", "weapon.offhand")]
+    husks = "".join("cmd=/summon minecraft:husk ^%d ^ ^%d;" % xz for xz in ((-2, 12), (1, 13), (3, 15), (-4, 16), (0, 18)))
+    for fx in (1, 0):
+        s += [back("a"), "fx=%d" % fx, take("fight-%d" % fx, "wait=1;btn=right900;wait=1.2;" + swings(7) + ";pan=-14,0,1;" + swings(5) + ";pan=22,0,1.4;" + swings(7), husks), CLEAR]
+    s += [back("a"), "fx=1", take("creeper-1", p.MOVES["creeper"], p.PRE["creeper"]), CLEAR, ahead("a", -40)]
+    s += ["cmd=/time set 14200;cmd=/weather thunder;wait=8", back("a"),
+          take("storm-1", "pan=7,0,14;wait=14", "cmd=/summon minecraft:lightning_bolt ^4 ^ ^26;"), "cmd=/weather clear"]
+    return s
+
+
+def worlds():
+    s = [SETUP, "here;cmd=/gamemode spectator", "cmd=/time set 4500;at=25,575@back=34,dy=20,yaw=30,fy=5;settle=120", QUIET, "smooth=90,30"]
+    s += ["fx=1;key=F1;wait=1", take("village-air", "down=KeyW;pan=5,0,12;wait=4;up=KeyW;wait=8"), "key=F1", LOUD]
+    s += ["cmd=/time set 5000;at=25,575@back=0,dy=2,yaw=30,fy=0;cmd=%s 30 -2;wait=2;settle=40;cmd=/gamemode survival" % G, give("iron_sword"), QUIET, mark("v")]
+    s += ["key=F5;wait=0.5", take("village-third", "down=KeyW;down=ControlLeft;pan=8,0,14;tap=Space;wait=2;tap=Space;wait=2;tap=Space;wait=2;tap=Space;wait=2;tap=Space;wait=2;wait=4;up=ControlLeft;up=KeyW"),
+          "key=F5;wait=0.3;key=F5", back("v"), take("village-walk", "down=KeyW;pan=8,0,3;wait=3;pan=4,0,3;wait=3;tap=Space;pan=8,0,3;wait=3;up=KeyW;pan=-20,0,2;wait=2.5")]
+    s += [back("v"), CENTER % (30, 4), "cmd=/summon minecraft:villager ^ ^ ^2 {NoAI:1b,Rotation:[210f,0f],VillagerData:{profession:'minecraft:farmer',level:2,type:'minecraft:plains'}}",
+          "cmd=/give @s minecraft:wheat 64;cmd=/give @s minecraft:emerald 32", take("trade", "wait=1.5;btn=right90;wait=6"), "key=Escape;wait=1", LOUD]
+    for i, t in enumerate((5200, 12200)):
+        s += ["here;cmd=/gamemode spectator;cmd=/time set %d" % t, "goto=biome:minecraft:cherry_grove@back=30,dy=%d,yaw=%d,fy=6;settle=120" % (14 + 6 * i, 40), QUIET, "smooth=90,30;key=F1;wait=1;fx=0;wait=1",
+              take("shaders-%d" % i, "pan=2.5,0,16;wait=3.5;fx=1;wait=4.5;fx=0;wait=1.6;fx=1;wait=6"), "key=F1", LOUD]
+    s += ["cmd=/time set 5000;goto=biome:minecraft:warm_ocean|biome:minecraft:lukewarm_ocean@back=6,dy=-5,yaw=30,fy=0;settle=90;cmd=/effect give @s minecraft:night_vision infinite 0 true", QUIET,
+          "key=F1;wait=1", take("reef", "down=KeyW;pan=6,1,10;wait=4;up=KeyW;wait=6"), "key=F1", LOUD, "cmd=/effect clear @s"]
+    s += ["cmd=/time set 3500;cmd=/gamemode spectator;at=25,575@back=0,dy=40,yaw=30,fy=0;settle=120;cmd=/gamemode survival",
+          give("elytra", "armor.chest"), give("firework_rocket", n=64), RES, QUIET, mark("e")]
+    up = "cmd=/effect give @s minecraft:slow_falling 4 0 true;cmd=/execute at @e[tag=e,limit=1] run tp @s ~ ~%d ~ 0 %d;wait=0.5;"
+    # One loop off camera builds the chunks along the path.
+    s += [up % (60, 6) + "tap=Space;pan=20,0,30;wait=30"]
+    for k, view, high in ((1, "", 40), (2, "key=F5;wait=0.3;", 45)):
+        s += [up % (high, 5) + view + "statsreset;rec=elytra-%d;tap=Space;wait=0.5;btn=right90;pan=20,0,16;wait=7;btn=right90;wait=9;recstop;stats=elytra-%d" % (k, k)]
+        s += ["cmd=/execute at @e[tag=e,limit=1] run tp @s ~ ~ ~;wait=2"]
+    return s
+
+
+def dims():
+    s = [SETUP]
+    sword = [give("netherite_sword"), give("shield", "weapon.offhand"), "cmd=/effect give @s minecraft:fire_resistance infinite 0 true", RES]
+    s += ["cmd=/gamemode spectator", LOUD, "cmd=/execute in minecraft:the_end run tp @s 40 90 40 135 8;wait=25;settle=60", QUIET, "fx=0"]
+    dragon = "@e[type=minecraft:ender_dragon,limit=1]"
+    hover = "cmd=/data merge entity %s {DragonPhase:10};wait=1.5;cmd=/execute at %s run tp @s ^%d ^%d ^%d facing entity %s;"
+    face, face2 = hover % (dragon, dragon, 9, 4, -20, dragon), hover % (dragon, dragon, -12, 1, 22, dragon)
+    far = "cmd=/data merge entity %s {DragonPhase:0};cmd=/tp @s 34 92 34 facing 0 78 0;wait=2;" % dragon
+    s += [take("dragon-far", "pan=-6,0,14;wait=14", far), "key=F1;wait=1", take("dragon-a", "pan=1,0,9;wait=9", face), take("dragon-b", "pan=-1,0,9;wait=9", face2),
+          "fx=1;wait=2", take("dragon-fx", "pan=1,0,9;wait=9", face), "fx=0"]
+    s += ["cmd=/tp @s 22 74 22 facing 0 76 0;wait=2;cmd=/data merge entity %s {DragonPhase:0};cmd=/damage %s 900 minecraft:player_attack by @s" % (dragon, dragon),
+          "statsreset;rec=dragon-death;wait=42;recstop;stats=dragon-death", "key=F1"]
+    for i, (where, yaw) in enumerate((("biome:minecraft:crimson_forest", 40), ("structure:minecraft:fortress", 120), ("biome:minecraft:nether_wastes", 60))):
+        s += [LOUD, "here;cmd=/gamemode spectator;cmd=/execute in minecraft:the_nether run tp @s 0 120 0;wait=6",
+              "goto=%s@abs=1,dy=1,yaw=%d,pitch=4;settle=90;cmd=/gamemode survival" % (where, yaw)] + sword + [QUIET, "fx=%d" % (i % 2),
+              take("nether-%d" % i, "pan=8,0,2;wait=2;down=KeyW;pan=-7,0,4;wait=3;tap=Space;wait=2;tap=Space;wait=2;up=KeyW;pan=20,-2,3;wait=3.5")]
+    return s
+
+
+def proof():
+    s = [SETUP, stand("biome:minecraft:meadow|biome:minecraft:plains", 90), CENTER % (90, 0), mark("p")]
+    s += [take("f3", "key=F3;pan=6,0,9;wait=9;key=F3")]
+    s += ["cmd=/gamemode creative;wait=1", back("p"), take("commands", "wait=0.6;cmd=/time set midnight;wait=1.6;cmd=/summon minecraft:lightning_bolt ^ ^ ^14;wait=1.6;cmd=/time set day;wait=1.6")]
+    s += [take("inventory", "wait=0.6;char=e;wait=2.5;" + ";".join(["js=(w.__mcSDL.injectWheel(0,-1),1);wait=0.35"] * 8) + ";wait=1"), "key=Escape;wait=1;cmd=/gamemode survival"]
+    # A tree three blocks ahead, cut from the ground up.
+    s += [back("p"), "cmd=/place feature minecraft:oak ~-3 ~ ~", give("iron_axe"), "cmd=/tp @s ~ ~ ~ 90 24",
+          take("chop", "wait=0.4;btn=left700;wait=1;pan=0,-42.6,0.5;wait=0.6;btn=left700;wait=1;pan=0,-44,0.5;wait=0.6;btn=left700;wait=1;pan=0,-35,0.5;wait=0.6;btn=left700;wait=1.1;pan=0,50,1;down=KeyW;wait=1.2;up=KeyW;wait=0.5")]
+    # A pillar, one jump and one block at a time.
+    s += [ahead("p", -20), give("oak_planks", n=64), "cmd=/tp @s ~ ~ ~ 90 88", take("pillar", ";".join(["tap=Space;wait=0.27;btn=right90;wait=0.55"] * 7) + ";pan=30,-60,1.4;wait=2.5")]
+    # Diamonds at the end of a torch-lit tunnel.
+    s += ["cmd=/gamemode creative;cmd=/execute at @e[tag=p,limit=1] align xz run tp @s ~0.5 -52 ~0.5 90 2;wait=4",
+          "cmd=/fill ~-7 ~-1 ~-2 ~2 ~3 ~2 minecraft:deepslate;cmd=/fill ~-6 ~ ~-1 ~1 ~2 ~1 minecraft:air;cmd=/fill ~-7 ~ ~ ~-7 ~1 ~ minecraft:deepslate_diamond_ore",
+          "cmd=/setblock ~-7 ~1 ~1 minecraft:deepslate_diamond_ore;cmd=/setblock ~-3 ~1 ~-1 minecraft:wall_torch[facing=south];cmd=/setblock ~-5 ~1 ~1 minecraft:wall_torch[facing=north]",
+          give("diamond_pickaxe"), "cmd=/gamemode survival;wait=2;settle=30", take("diamonds", "wait=0.6;down=KeyW;wait=0.95;up=KeyW;wait=0.3;btn=left1500;wait=1.8;pan=0,30,0.7;wait=0.8;btn=left1500;wait=1.8;pan=0,-24,0.5;down=KeyW;wait=0.8;up=KeyW;wait=1")]
+    s += ["cmd=/time set 12300;cmd=/gamemode survival", back("p"), "settle=40;key=F5;wait=0.5", take("third", "down=KeyW;down=ControlLeft;pan=6,0,8;wait=2;tap=Space;wait=2;tap=Space;wait=2;tap=Space;wait=2;up=ControlLeft;up=KeyW;wait=0.5"), "key=F5;wait=0.3;key=F5"]
+    return s
+
+
+def window():
+    s = [SETUP, "here;cmd=/gamemode spectator", "cmd=/time set 4500;at=25,575@back=34,dy=18,yaw=30,fy=5;settle=120", QUIET, "os=window-village;key=F1;wait=1;os=window-village-nohud;key=F1"]
+    s += ["cmd=/gamemode creative;wait=1;char=e;wait=2;os=window-inventory;key=Escape;wait=1;key=Escape;wait=2;os=window-pause;key=Escape;wait=1"]
+    # A real screen recording of the whole window, if the runner allows it.
+    return s
+
+
+def shots(job):
+    if job == "loader":
+        done = "js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=6;pan=12,0,4;wait=4.5;recstop"
+        net = "js=('[NET] ' + JSON.stringify([w.top, w].map(x => x.performance.getEntriesByType('resource').map(e => [e.name.replace(/.*\\//, '').slice(0, 60), e.transferSize, e.encodedBodySize, Math.round(e.duration)]).filter(e => e[2] > 200000))))"
+        return done + ";" + net
+    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window}[job]())
+
+
+def actions(job):
+    brain = "document.getElementById('mc-brain').contentWindow"
+    if job != "loader":
+        return "wait=window.__mc && document.body.classList.contains('java-ui')"
+    ready = ("wait=window.__mc && document.body.classList.contains('java-ui');wait=(function(w){ if (!w) return false; var b = String((w.__mc || {})['boot-state'] || '');"
+             " return b.indexOf('screen=net.minecraft.client.gui.screens.TitleScreen') >= 0 && b.indexOf('loadFinished=true') >= 0 && ((w.__mcWebGPU || {}).frame || 0) > 10; })(%s)" % brain)
+    rec = ("wait=(function(w){ if (!w || !w.__mcWebGPU || !w.__mcWebGPU.startRecording) return false; if (!w.__mwRec) { w.__mwRec = w.__mcWebGPU.startRecording({ fps: 60 });"
+           " console.log('[RECWALL] ' + (Date.now() / 1000) + ' ' + JSON.stringify(w.__mwRec)); } return true; })(%s)" % brain)
+    create = "wait=(function(w){ return String((w.__mc || {})['screen-buttons'] || '').indexOf('CreateWorldScreen') >= 0; })(%s)" % brain
+    return ";".join([ready, rec, "pause=2;castoff;pause=3;click=Singleplayer@TitleScreen", create,
+                     "pause=2;cycle=Allow Cheats|Allow Cheats: ON;pause=1;click=Create New World@CreateWorldScreen"])
+
+
+if __name__ == "__main__":
+    print({"url": url, "shots": shots, "actions": actions}[sys.argv[1]](sys.argv[2]))
