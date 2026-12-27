@@ -458,4 +458,24 @@ public final class JdkExt {
         double used = jsHeapUsed();
         return total > 0 ? (long) Math.max(0, total - used) : runtimeMaxMemory(runtime) / 4;
     }
+
+    /** String.lines(): the F3 screen reads the first line of the graphics driver's name with it. */
+    public static java.util.stream.Stream<String> stringLines(String s) {
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        int start = 0;
+        while (start < s.length()) {
+            int end = start;
+            while (end < s.length() && s.charAt(end) != '\n' && s.charAt(end) != '\r') {
+                end++;
+            }
+            lines.add(s.substring(start, end));
+            start = end + (s.startsWith("\r\n", end) ? 2 : 1);
+        }
+        return lines.stream();
+    }
+
+    /** The page's file system reports no changes; the resource pack screen handles this and goes on without a watcher. */
+    public static java.nio.file.WatchService newWatchService(java.nio.file.FileSystem fileSystem) throws java.io.IOException {
+        throw new java.io.IOException("Watching a folder is not available in the browser");
+    }
 }

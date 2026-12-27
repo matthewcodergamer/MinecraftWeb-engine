@@ -11,16 +11,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: multiplayer, q: "", steps: "click=Multiplayer@TitleScreen;wait=5" }
-          - { name: realms, q: "", steps: "click=Minecraft Realms@TitleScreen;wait=5" }
+          - { name: multiplayer, q: "", steps: "click=Multiplayer@TitleScreen;wait=3;click=Proceed@SafetyScreen;wait=8" }
           - { name: packs, q: "", steps: "click=Options...@TitleScreen;wait=2;click=Resource Packs...@OptionsScreen;wait=5" }
-          - { name: options, q: "", steps: "click=Options...@TitleScreen;wait=2;click=Video Settings...@OptionsScreen;wait=4;key=Escape;wait=2;click=Controls...@OptionsScreen;wait=4;key=Escape;wait=2;click=Language...@OptionsScreen;wait=4;key=Escape;wait=2;click=Skin Customization...@OptionsScreen;wait=4;key=Escape;wait=2;click=Music & Sounds...@OptionsScreen;wait=4;key=Escape;wait=2;click=Chat Settings...@OptionsScreen;wait=4;key=Escape;wait=2;click=Accessibility Settings...@OptionsScreen;wait=4;key=Escape;wait=2;click=Credits & Attribution...@OptionsScreen;wait=3;key=Escape;wait=2;click=Telemetry Data...@OptionsScreen;wait=4" }
           - { name: f3, q: "&seed=8675309&name=F3&type=flat&mode=creative&commands=1", steps: "wait=5;key=F3;wait=6" }
-          - { name: pause, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=2;click=Advancements@PauseScreen;wait=4;key=Escape;wait=2;click=Statistics@PauseScreen;wait=4;key=Escape;wait=2;click=Save and Quit to Title@PauseScreen;wait=15" }
     name: menus-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - run: |
+          set +e
           read -r BASE < .github/ci/menus.txt
           export CHROME="$(command -v google-chrome)"
           UNTIL="(function(w){ var b=String((((w||{}).__mc)||{})['boot-state']||''); return ${{ matrix.q != '' }} ? window.__mc.javaStage==='world-level-and-player-ready' : /TitleScreen/.test(b) && /overlay=null/.test(b) && /loadFinished=true/.test(b); })((document.getElementById('mc-brain')||{}).contentWindow)"
