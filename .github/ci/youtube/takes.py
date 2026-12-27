@@ -21,6 +21,7 @@ JOBS = {
     "chaos2": ("2026120600", "creative", 0.8), "dragon2": ("4833034338", "creative", 0.8),
     "proof2": (VILLAGE, "creative", 0.8), "world2": (VILLAGE, "creative", 0.8),
     "village3": (VILLAGE, "creative", 0.8), "nether3": ("4833034338", "creative", 0.8), "basics3": ("2026120600", "creative", 0.8),
+    "elytra4": (VILLAGE, "creative", 0.8),
 }
 
 
@@ -265,6 +266,20 @@ def basics3():
     return s
 
 
+def elytra4():
+    """Off a platform high above a village: run, jump, open the wings, rockets."""
+    s = [SETUP, RECIPES, SAFE, "fx=1", "cmd=/give @s minecraft:firework_rocket 1"]
+    for k, (yaw, view) in enumerate(((45, ""), (135, ""), (225, "key=F5;wait=0.3;"), (315, ""))):
+        s += [LOUD, "here;cmd=/gamemode spectator;cmd=/time set %d" % (4000 if k != 2 else 10800),
+              "goto=structure:#minecraft:village@back=70,dy=44,yaw=%d,fy=0,timeout=200;settle=120" % yaw,
+              "cmd=/fill ~-1 ~-1 ~-1 ~1 ~-1 ~1 minecraft:spruce_planks", CENTER % (yaw, 8), "cmd=/gamemode survival",
+              give("elytra", "armor.chest"), give("firework_rocket", n=64), QUIET, "smooth=90,30", view + "wait=0.5",
+              take("flight-%d" % k, "wait=0.6;down=KeyW;wait=0.22;tap=Space;wait=0.45;tap=Space;wait=0.2;tap=Space;wait=0.2;tap=Space;up=KeyW;wait=0.3;btn=right90;pan=8,6,3;wait=3.2;btn=right90;pan=-10,-12,4;wait=5;btn=right90;wait=5")]
+        if view:
+            s += ["key=F5;wait=0.3;key=F5;wait=0.3"]
+    return s
+
+
 MARK = "js=(console.log('[MARK] %s ' + (Date.now() / 1000)), 1)"
 
 
@@ -284,7 +299,7 @@ def shots(job):
         done = "js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=6;pan=12,0,4;wait=4.5;recstop"
         net = "js=('[NET] ' + JSON.stringify([w.top, w].map(x => x.performance.getEntriesByType('resource').map(e => [e.name.replace(/.*\\//, '').slice(0, 60), e.transferSize, e.encodedBodySize, Math.round(e.duration)]).filter(e => e[2] > 200000))))"
         return done + ";" + net
-    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window, "chaos2": chaos2, "dragon2": dragon2, "proof2": proof2, "world2": world2, "village3": village3, "nether3": nether3, "basics3": basics3}[job]())
+    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window, "chaos2": chaos2, "dragon2": dragon2, "proof2": proof2, "world2": world2, "village3": village3, "nether3": nether3, "basics3": basics3, "elytra4": elytra4}[job]())
 
 
 def actions(job):
