@@ -19,6 +19,7 @@ JOBS = {
     "loader": (None, None, 1), "chaos": ("2026120600", "creative", 0.8), "worlds": (VILLAGE, "creative", 0.8),
     "dims": ("4833034338", "creative", 0.8), "proof": (VILLAGE, "creative", 1), "window": (VILLAGE, "creative", 1),
     "chaos2": ("2026120600", "creative", 0.8), "dragon2": ("4833034338", "creative", 0.8),
+    "proof2": (VILLAGE, "creative", 0.8), "world2": (VILLAGE, "creative", 0.8),
 }
 
 
@@ -184,6 +185,31 @@ def dragon2():
     return s
 
 
+def proof2():
+    s = [SETUP, RECIPES, stand("biome:minecraft:meadow|biome:minecraft:plains", 90), CENTER % (90, 0), "cmd=/fill ~-14 ~ ~-7 ~4 ~9 ~7 minecraft:air;cmd=/fill ~-14 ~-1 ~-7 ~4 ~-1 ~7 minecraft:grass_block", mark("p"), "fx=1"]
+    s += ["cmd=/place feature minecraft:oak ~-3 ~ ~;cmd=/fill ~-3 ~ ~ ~-3 ~3 ~ minecraft:oak_log", give("iron_axe"), "cmd=/tp @s ~ ~ ~ 90 24;wait=11",
+          take("chop", "wait=0.4;btn=left750;wait=1;pan=0,-42.6,0.5;wait=0.6;btn=left750;wait=1;pan=0,-44,0.5;wait=0.6;btn=left750;wait=1;pan=0,-35,0.5;wait=0.6;btn=left750;wait=1.1;pan=0,40,1;down=KeyW;wait=1.2;up=KeyW;wait=0.5")]
+    s += [back("p"), "cmd=/fill ~-14 ~ ~-7 ~4 ~9 ~7 minecraft:air", give("oak_planks", n=64), "cmd=/tp @s ~ ~ ~ 90 88;wait=1", take("pillar", ";".join(["tap=Space;wait=0.27;btn=right90;wait=0.6"] * 8) + ";pan=25,-62,1.4;wait=3")]
+    s += ["cmd=/gamemode creative", back("p"), take("inventory", "wait=0.6;char=e;wait=2.2;" + ";".join(["js=(w.__mcSDL.injectWheel(0,-1),1);wait=0.3"] * 10) + ";wait=1"), "key=Escape;wait=1"]
+    s += [take("commands", "wait=0.4;cmd=/time set midnight;wait=1.2;cmd=/time set day;wait=1.2;cmd=/summon minecraft:lightning_bolt ~-12 ~ ~;wait=2.5"), "wait=8"]
+    s += ["cmd=/execute at @e[tag=p,limit=1] align xz run tp @s ~0.5 -52 ~0.5 90 2;wait=4",
+          "cmd=/fill ~-8 ~-1 ~-2 ~2 ~3 ~2 minecraft:deepslate;cmd=/fill ~-6 ~ ~-1 ~1 ~2 ~1 minecraft:air;cmd=/fill ~-7 ~ ~ ~-7 ~1 ~ minecraft:deepslate_diamond_ore",
+          "cmd=/setblock ~-7 ~1 ~1 minecraft:deepslate_diamond_ore;cmd=/setblock ~-3 ~1 ~-1 minecraft:wall_torch[facing=south];cmd=/setblock ~-5 ~1 ~1 minecraft:wall_torch[facing=north]",
+          "cmd=/gamerule block_drops true", give("diamond_pickaxe"), "cmd=/gamemode survival;wait=8;settle=30",
+          take("diamonds", "wait=0.6;down=KeyW;wait=0.95;up=KeyW;wait=0.3;btn=left1500;wait=1.8;pan=0,30,0.7;wait=0.8;btn=left1500;wait=1.8;pan=0,-24,0.5;down=KeyW;wait=0.8;up=KeyW;wait=1")]
+    return s
+
+
+def world2():
+    """The village on foot, a trade, and the shader switch, from a cleared spot."""
+    s = [SETUP, RECIPES, "here;cmd=/gamemode spectator", "cmd=/time set 5000;at=25,575@back=0,dy=2,yaw=30,fy=0;cmd=%s 30 -2;wait=2;settle=60;cmd=/gamemode survival" % G, CENTER % (30, 0), mark("v"),
+         "cmd=/summon minecraft:villager ^ ^ ^2.2 {NoAI:1b,Rotation:[210f,0f],VillagerData:{profession:'minecraft:farmer',level:2,type:'minecraft:plains'}}",
+         "cmd=/give @s minecraft:wheat 64;cmd=/give @s minecraft:emerald 32", QUIET, "fx=1", take("trade", "wait=1.5;btn=right90;wait=6"), "key=Escape;wait=1;cmd=/kill @e[type=minecraft:villager,distance=..4]"]
+    for i, yaw in enumerate((30, 120, 210, 300)):
+        s += ["cmd=/tp @s ~ ~ ~ %d 0;wait=1" % yaw, take("village-%d" % i, "down=KeyW;pan=6,0,5;wait=2;tap=Space;wait=2;tap=Space;wait=1.5;up=KeyW;pan=-12,0,2;wait=2"), back("v")]
+    return s
+
+
 MARK = "js=(console.log('[MARK] %s ' + (Date.now() / 1000)), 1)"
 
 
@@ -203,7 +229,7 @@ def shots(job):
         done = "js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=6;pan=12,0,4;wait=4.5;recstop"
         net = "js=('[NET] ' + JSON.stringify([w.top, w].map(x => x.performance.getEntriesByType('resource').map(e => [e.name.replace(/.*\\//, '').slice(0, 60), e.transferSize, e.encodedBodySize, Math.round(e.duration)]).filter(e => e[2] > 200000))))"
         return done + ";" + net
-    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window, "chaos2": chaos2, "dragon2": dragon2}[job]())
+    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window, "chaos2": chaos2, "dragon2": dragon2, "proof2": proof2, "world2": world2}[job]())
 
 
 def actions(job):
