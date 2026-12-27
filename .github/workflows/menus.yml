@@ -11,9 +11,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: multiplayer, q: "", steps: "click=Multiplayer@TitleScreen;wait=3;click=Proceed@SafetyScreen;wait=8" }
-          - { name: packs, q: "", steps: "click=Options...@TitleScreen;wait=2;click=Resource Packs...@OptionsScreen;wait=5" }
-          - { name: f3, q: "&seed=8675309&name=F3&type=flat&mode=creative&commands=1", steps: "wait=5;key=F3;wait=6" }
+          - { name: opt-video, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Video Settings...@OptionsScreen;wait=5;key=Escape;wait=3" }
+          - { name: opt-controls, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Controls...@OptionsScreen;wait=5;key=Escape;wait=3" }
+          - { name: opt-language, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Language...@OptionsScreen;wait=5;key=Escape;wait=3" }
+          - { name: opt-skin, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Skin Customization...@OptionsScreen;wait=5;key=Escape;wait=3" }
+          - { name: opt-music, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Music & Sounds...@OptionsScreen;wait=5;key=Escape;wait=3" }
+          - { name: opt-chat, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Chat Settings...@OptionsScreen;wait=5;key=Escape;wait=3" }
+          - { name: opt-access, q: "", steps: "click=Options...@TitleScreen;wait=3;click=Accessibility Settings...@OptionsScreen;wait=5;key=Escape;wait=3" }
+          - { name: pause-adv, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=3;click=Advancements@PauseScreen;wait=5;key=Escape;wait=3" }
+          - { name: pause-stats, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=3;click=Statistics@PauseScreen;wait=5;key=Escape;wait=3" }
+          - { name: pause-quit, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;key=Escape;wait=3;click=Save and Quit to Title@PauseScreen;wait=20" }
     name: menus-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -25,4 +32,4 @@ jobs:
           python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.4${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --until-js "$UNTIL" \
             --shots "wait=3;${{ matrix.steps }};js=(w.__f0=w.__mcWebGPU.frame,1);wait=6;expectjs=w.__mcWebGPU.frame>w.__f0+2@@20;js=String(w.__mc['boot-state']).slice(0,140)" > cdp.log 2>&1
-          echo "exit $?"; grep -aE "CHECK|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-260 | tail -40; true
+          echo "exit $?"; grep -aE "CHECK|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-260 | tail -40; echo ==== tail; tail -12 cdp.log | cut -c1-400; true
