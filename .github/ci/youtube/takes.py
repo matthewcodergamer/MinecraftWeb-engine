@@ -20,6 +20,7 @@ JOBS = {
     "dims": ("4833034338", "creative", 0.8), "proof": (VILLAGE, "creative", 1), "window": (VILLAGE, "creative", 1),
     "chaos2": ("2026120600", "creative", 0.8), "dragon2": ("4833034338", "creative", 0.8),
     "proof2": (VILLAGE, "creative", 0.8), "world2": (VILLAGE, "creative", 0.8),
+    "village3": (VILLAGE, "creative", 0.8), "nether3": ("4833034338", "creative", 0.8), "basics3": ("2026120600", "creative", 0.8),
 }
 
 
@@ -210,6 +211,60 @@ def world2():
     return s
 
 
+SAFE = "cmd=/gamerule immediate_respawn true;%s;cmd=/effect give @s minecraft:fire_resistance infinite 0 true" % RES
+ROOM = "cmd=/fill ~-3 ~ ~-3 ~3 ~3 ~3 minecraft:air;cmd=/fill ~-3 ~-1 ~-3 ~3 ~-1 ~3 minecraft:%s"
+AROUND = "pan=26,0,14;wait=14"
+
+
+def village3():
+    """A real village: from the air, on foot, a trade, shaders off and on, and a flight over it."""
+    s = [SETUP, RECIPES, SAFE, "here;cmd=/gamemode spectator;cmd=/time set 4000",
+         "goto=structure:#minecraft:village@back=46,dy=22,yaw=45,fy=0,timeout=200;settle=120", QUIET, "smooth=90,30;fx=1;key=F1;wait=1",
+         take("village-air", "down=KeyW;pan=4,0,12;wait=5;up=KeyW;wait=7"), "wait=1",
+         take("village-switch", "pan=3,0,16;wait=3.5;fx=0;wait=3;fx=1;wait=3;fx=0;wait=2;fx=1;wait=4"), "key=F1", LOUD]
+    s += ["goto=structure:#minecraft:village@back=0,dy=2,yaw=0,fy=0,timeout=200;settle=60;cmd=%s 0 0;wait=2" % G, CENTER % (0, 0), ROOM % "grass_block", "cmd=/gamemode survival",
+          "cmd=/tp @s ~ ~ ~ 0 0", mark("v"), "cmd=/kill @e[type=minecraft:item]", QUIET, "smooth=90,30", take("village-around", AROUND), back("v")]
+    for i in range(4):
+        s += ["cmd=/tp @s ~ ~ ~ %d 0;wait=1" % (i * 90), take("village-walk-%d" % i, "wait=0.3;down=KeyW;" + "wait=0.8;tap=Space;" * 6 + "up=KeyW;wait=1"), back("v")]
+    s += [back("v"), give("elytra", "armor.chest"), give("firework_rocket", n=64), QUIET]
+    for k, view, high, yaw in ((1, "", 34, 0), (2, "key=F5;wait=0.3;", 40, 180), (3, "", 30, 90)):
+        s += ["cmd=/effect give @s minecraft:slow_falling 5 0 true;cmd=/execute at @e[tag=v,limit=1] run tp @s ~ ~%d ~ %d 6;wait=0.6" % (high, yaw),
+              view + "statsreset;rec=elytra-%d;wait=0.3;tap=Space;wait=0.5;btn=right90;pan=9,0,16;wait=6;btn=right90;wait=8;recstop;stats=elytra-%d" % (k, k)]
+        s += ["cmd=/execute at @e[tag=v,limit=1] run tp @s ~ ~ ~;wait=2"]
+    s += [back("v"), "cmd=/tp @s ~ ~ ~ 0 6;cmd=/item replace entity @s armor.chest with minecraft:air;wait=1", "cmd=/summon minecraft:villager ~ ~ ~2.4 {NoAI:1b,Rotation:[180f,0f],VillagerData:{profession:'minecraft:farmer',level:2,type:'minecraft:plains'}}",
+          "cmd=/give @s minecraft:wheat 64;cmd=/give @s minecraft:emerald 32", take("trade", "wait=1.6;btn=right90;wait=6")]
+    return s
+
+
+def nether3():
+    s = [SETUP, RECIPES, SAFE, "here;cmd=/gamemode spectator"]
+    for i, biome in enumerate(("crimson_forest", "warped_forest", "nether_wastes")):
+        s += [LOUD, "cmd=/execute in minecraft:the_nether run tp @s %d 100 %d;wait=8" % (i * 60, i * 60),
+              "goto=biome:minecraft:%s@abs=1,dy=1,yaw=0,pitch=0,timeout=120;settle=60;cmd=/spreadplayers ~ ~ 0 30 under 90 false @s;wait=3;settle=60" % biome,
+              "cmd=/tp @s ~ ~1 ~ 0 0;wait=1", mark("n%d" % i), QUIET, "fx=1;key=F1;smooth=90,30", take("nether-%d" % i, AROUND), "key=F1"]
+        s += [CENTER % (0, 0), ROOM % ("crimson_nylium" if i == 0 else "warped_nylium" if i == 1 else "netherrack"), SAFE, give("netherite_sword"), give("shield", "weapon.offhand"),
+              "cmd=/gamemode survival;wait=2;smooth=90,30", mark("m%d" % i)]
+        for d in (0, 90, 180):
+            s += [back("m%d" % i), "cmd=/tp @s ~ ~ ~ %d 2;wait=1" % d, take("nether-%d-walk-%d" % (i, d), "wait=0.3;down=KeyW;" + "wait=0.8;tap=Space;" * 6 + "up=KeyW;pan=20,0,1.5;wait=2")]
+        s += ["cmd=/gamemode spectator;wait=1"]
+    return s
+
+
+def basics3():
+    s = [SETUP, take("commands", "wait=0.6;cmd=/time set midnight;wait=2;cmd=/time set day;wait=2"), RECIPES, SAFE,
+         stand("biome:minecraft:sunflower_plains|biome:minecraft:plains|biome:minecraft:meadow", 90, 0, 2500), CENTER % (90, 0), ARENA, "cmd=/tp @s ~ ~ ~ 90 0", mark("b"), "fx=1"]
+    s += ["cmd=/fill ~-5 ~3 ~-2 ~-1 ~4 ~2 minecraft:oak_leaves;cmd=/fill ~-4 ~5 ~-1 ~-2 ~6 ~1 minecraft:oak_leaves;cmd=/fill ~-3 ~ ~ ~-3 ~4 ~ minecraft:oak_log", give("iron_axe"), "cmd=/tp @s ~ ~ ~ 90 24;wait=11",
+          take("chop", "wait=0.4;btn=left750;wait=1;pan=0,-42.6,0.5;wait=0.6;btn=left750;wait=1;pan=0,-44,0.5;wait=0.6;btn=left750;wait=1;pan=0,-35,0.5;wait=0.6;btn=left750;wait=1.1;pan=0,30,1;wait=1.2")]
+    s += [back("b"), ARENA, give("diamond_sword"), give("shield", "weapon.offhand"), "cmd=/effect give @s minecraft:strength infinite 2 true;cmd=/difficulty normal;cmd=/time set 11200;wait=2"]
+    husks = "".join("cmd=/summon minecraft:husk ~%d ~ ~%d;" % xz for xz in ((-9, 0), (-10, 2), (-11, -2), (-13, 1), (-14, -1), (-16, 0)))
+    s += [take("fight", "wait=1.5;" + swings(26, 0.52), husks), CLEAR, back("b")]
+    s += ["key=F5;wait=0.5", take("fight-third", "wait=1.5;" + swings(22, 0.52), husks), CLEAR, back("b"),
+          take("run-third", "down=KeyW;down=ControlLeft;" + "wait=1;tap=Space;" * 7 + "up=ControlLeft;up=KeyW;wait=1"), "key=F5;wait=0.3;key=F5"]
+    s += [LOUD, "here;cmd=/gamemode spectator;cmd=/time set 11900", "goto=biome:minecraft:beach|biome:minecraft:river|biome:minecraft:ocean@back=6,dy=3,yaw=90,fy=0,timeout=120;settle=90", QUIET,
+          "cmd=/tp @s ~ ~ ~ 90 4;key=F1;wait=1;smooth=90,30", take("water", AROUND), take("water-switch", "pan=3,0,14;wait=3;fx=0;wait=2.5;fx=1;wait=3;fx=0;wait=2;fx=1;wait=3"), "key=F1"]
+    return s
+
+
 MARK = "js=(console.log('[MARK] %s ' + (Date.now() / 1000)), 1)"
 
 
@@ -229,7 +284,7 @@ def shots(job):
         done = "js=(console.log('[READYWALL] ' + (Date.now() / 1000)), 1);wait=6;pan=12,0,4;wait=4.5;recstop"
         net = "js=('[NET] ' + JSON.stringify([w.top, w].map(x => x.performance.getEntriesByType('resource').map(e => [e.name.replace(/.*\\//, '').slice(0, 60), e.transferSize, e.encodedBodySize, Math.round(e.duration)]).filter(e => e[2] > 200000))))"
         return done + ";" + net
-    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window, "chaos2": chaos2, "dragon2": dragon2, "proof2": proof2, "world2": world2}[job]())
+    return ";".join({"chaos": chaos, "worlds": worlds, "dims": dims, "proof": proof, "window": window, "chaos2": chaos2, "dragon2": dragon2, "proof2": proof2, "world2": world2, "village3": village3, "nether3": nether3, "basics3": basics3}[job]())
 
 
 def actions(job):
