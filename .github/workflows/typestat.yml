@@ -5,12 +5,16 @@ on:
 permissions: { contents: read, actions: read }
 jobs:
   types:
-    runs-on: ubuntu-latest
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - id: in
-        run: echo "run=$(head -1 .github/ci/typestat.txt)" >> "$GITHUB_OUTPUT"
+        run: echo "run=$(head -1 .github/ci/typestat.txt | cut -d" " -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
-      - run: timeout 600 python3 .github/ci/wasmtypes.py artifact/minecraft-java-edition-v26.3.wasm | cut -c1-900
+      - name: Cost of the types in Safari's engine
+        run: |
+          mkdir -p v; python3 .github/ci/typevariants.py artifact/minecraft-java-edition-v26.3.wasm v | cut -c1-900
+          JSC=$(ls /System/Library/Frameworks/JavaScriptCore.framework/Versions/*/Helpers/jsc /System/Cryptexes/OS/System/Library/Frameworks/JavaScriptCore.framework/Versions/*/Helpers/jsc 2>/dev/null | head -1); echo "jsc $JSC"; sw_vers | tr '\n' ' '
+          for f in v/*.wasm; do "$JSC" .github/ci/typecost.js -- $f 2>&1 | head -5; done
