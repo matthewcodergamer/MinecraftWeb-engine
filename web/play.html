@@ -419,9 +419,9 @@ const bar = (f) => {
   if (el) el.style.width = Math.round(barValue * 100) + '%';
   if (window.mcBridge) mcBridge.setProgress(barValue, progressLabel);
 };
-// Safari can take the graphics away from a page that is still starting: the game then stops with
-// whatever drawing call came next. Before its first screen nothing is lost by starting over, so that
-// happens once by itself; after that the message says what it was.
+// Safari can take the graphics away from a page: the game then stops with whatever drawing call came
+// next. While no world is open nothing is lost by starting over, so that happens once by itself; after
+// that the message says what it was.
 const graphicsGone = () => {
   const gpu = window.__mcGPU;
   return !!(gpu && (gpu.lost || (gpu.gl && gpu.gl.isContextLost())));
@@ -429,13 +429,13 @@ const graphicsGone = () => {
 const startOver = () => {
   if (window.__mcStartingOver) return true;
   const boot = ' ' + ((window.__mc && window.__mc['boot-state']) || '');
-  if (/ level=true/.test(boot) || (/ overlay=null /.test(boot) && /screens\./.test(boot))) return false;
+  if (/ level=true/.test(boot)) return false;
   try {
     if (Date.now() - (Number(sessionStorage.getItem('mw_graphics_retry')) || 0) < 600e3) return false;
     sessionStorage.setItem('mw_graphics_retry', String(Date.now()));
   } catch (e) { return false; /* nowhere to note it: it could go on forever */ }
   window.__mcStartingOver = true;
-  console.warn('The browser stopped the graphics while the game was loading; starting over once');
+  console.warn('The browser stopped the graphics; starting over once');
   msg('Starting over…');
   let page = window;
   try { if (window.parent.location.origin === location.origin) page = window.parent; } catch (e) { /* another site's frame */ }
