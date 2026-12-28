@@ -11,8 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: oldworld, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "@oldworld" }
-          - { name: menuworld, q: "", steps: "wait=2;click=Singleplayer@TitleScreen;expectscreen=CreateWorldScreen@30;wait=2;click=Create New World@CreateWorldScreen;expectscreen=null@240;wait=8;shot=made;js=String(w.__mc['world-preset'])" }
+          - { name: native, q: "", steps: "wait=2;js=(function(h){var f=0,b=0;h.large.forEach(function(x){f+=x.size;b=Math.max(b,x.size)});var c={};for(var a=64,n=0;a<h.top&&n<3e6;n++){var z=h.dv.getUint32(a,true);if(!z)break;a+=z}return 'NATIVE size '+h.size+' top '+h.top+' in use '+h.inUse+' peak '+h.peak+' free large '+f+' biggest '+b})(w.__mcHeap);click=Singleplayer@TitleScreen;expectscreen=CreateWorldScreen@30;wait=2;click=Create New World@CreateWorldScreen;expectscreen=null@240;wait=8;js=(function(h){var f=0,b=0;h.large.forEach(function(x){f+=x.size;b=Math.max(b,x.size)});var c={};for(var a=64,n=0;a<h.top&&n<3e6;n++){var z=h.dv.getUint32(a,true);if(!z)break;a+=z}return 'NATIVE size '+h.size+' top '+h.top+' in use '+h.inUse+' peak '+h.peak+' free large '+f+' biggest '+b})(w.__mcHeap);wait=30;js=(function(h){var f=0,b=0;h.large.forEach(function(x){f+=x.size;b=Math.max(b,x.size)});var c={};for(var a=64,n=0;a<h.top&&n<3e6;n++){var z=h.dv.getUint32(a,true);if(!z)break;a+=z}return 'NATIVE size '+h.size+' top '+h.top+' in use '+h.inUse+' peak '+h.peak+' free large '+f+' biggest '+b})(w.__mcHeap)" }
     name: menus-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
