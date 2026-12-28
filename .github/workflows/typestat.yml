@@ -1,0 +1,16 @@
+name: Types of the game module (temporary)
+on:
+  push:
+    paths: [".github/ci/typestat.txt"]
+permissions: { contents: read, actions: read }
+jobs:
+  types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: in
+        run: echo "run=$(head -1 .github/ci/typestat.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+      - run: timeout 600 python3 .github/ci/wasmtypes.py artifact/minecraft-java-edition-v26.3.wasm | cut -c1-900
