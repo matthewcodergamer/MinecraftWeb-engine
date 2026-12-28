@@ -29,6 +29,7 @@ def comp():
         v = val(); f.append((v, src[p])); p += 1
     return ("array" if b == 0x5e else "struct", tuple(f), ())
 types, names, code = [], {}, (0, 0)
+ftypes, sizes, referenced, fnames, imported = [], [], set(), {}, 0
 def sub():
     global p
     open_, sup = 0x4f, ()
@@ -44,11 +45,35 @@ while p < len(src):
                 p += 1
                 for _ in range(leb()): sub()
             else: sub()
-    elif sid == 10: code = (p, end)
+    elif sid == 3: ftypes = [leb() for _ in range(leb())]
+    elif sid == 2:
+        for _ in range(leb()):
+            n = leb(); p += n; n = leb(); p += n; k = src[p]; p += 1
+            if k == 0: leb(); imported += 1
+            elif k == 3: val(); p += 1
+            elif k == 2:
+                fl = src[p]; p += 1; leb()
+                if fl & 1: leb()
+            else: raise ValueError(k)
+    elif sid == 9:
+        for _ in range(leb()):
+            fl = leb()
+            if fl == 0:
+                while src[p] != 0x0b: p += 1
+                p += 1
+            else: p += 1
+            for _ in range(leb()): referenced.add(leb())
+    elif sid == 10:
+        code = (p, end)
+        for _ in range(leb()):
+            n = leb(); sizes.append(n); p += n
     elif sid == 0:
         n = leb(); name = src[p:p + n]; p += n
         while name == b"name" and p < end:
             k = src[p]; p += 1; m = leb(); e = p + m
+            if k == 1:
+                for _ in range(leb()):
+                    i = leb(); n = leb(); fnames[i] = src[p:p + n]; p += n
             if k == 4:
                 for _ in range(leb()):
                     i = leb(); n = leb(); names[i] = src[p:p + n].decode("utf8", "replace"); p += n
@@ -71,9 +96,9 @@ lam = [i for i in structs if "lambda" in names.get(i, "").lower()]
 print("lambda classes", len(lam), [names[i] for i in lam[:3]])
 parents = {t[1][0] for t in types if t[1]}
 def merge(ts, keep):
-    cls = [0] * N; count = 1
+    cls = [0] * len(ts); count = 1
     while True:
-        seen = {}; new = [0] * N
+        seen = {}; new = [0] * len(ts)
         ref = lambda v: (v[0], cls[v[1]] + 1000) if len(v) > 1 and v[1] >= 0 else v
         for i, (o, sup, kind, a, b) in enumerate(ts):
             if kind == "func": key = (kind, o, tuple(cls[s] for s in sup), tuple(map(ref, a)), tuple(map(ref, b)))
@@ -171,7 +196,26 @@ def swap(ts, target):
 def plain(ts):
     f = lambda v: (v[0], obj) if len(v) > 1 and v[1] >= 0 and types[v[1]][2] == "struct" and is_class(v[1]) else v
     return [t if t[2] != "func" else t[:3] + (tuple(map(f, t[3])), tuple(map(f, t[4]))) for t in ts]
-a = erase(lambda i: i in lams); leaves = erase(lambda i: is_class(i) and i not in tested and i not in parents)
-for name, ts in (("lambdas", a), ("lambdas-vt", swap(a, vt)), ("lambdas-info", swap(a, info)), ("lambdas-vt-info", swap(swap(a, vt), info)), ("lambdas-plain-functions", plain(a)), ("leaves-vt-info", swap(swap(leaves, vt), info))):
+a = swap(erase(lambda i: i in lams), vt)
+print("functions", len(ftypes), len(sizes), "imported", imported, "referenced", len(referenced), "names", len(fnames))
+used = {r for t in types if t[2] != "func" for v, m in t[3] if len(v) > 1 and v[1] >= 0 and types[v[1]][2] == "func" for r in [v[1]]}
+for i, t in enumerate(types):
+    used.update(t[1])
+def signatures(ts, big):
+    """Parameters of classes become plain objects in functions nothing refers to, if they are big or constructors; unused types go."""
+    f = lambda v: (v[0], obj) if len(v) > 1 and v[1] >= 0 and types[v[1]][2] == "struct" and is_class(v[1]) else v
+    keep, changed, n = set(), {}, 0
+    for i, (t, size) in enumerate(zip(ftypes, sizes)):
+        if i + imported not in referenced and (size >= big or b"<init>" in fnames.get(i + imported, b"")):
+            changed[t] = 1; n += 1
+        else: keep.add(t)
+    out = list(ts); extra = 0
+    for t in changed:
+        new = ts[t][:3] + (tuple(map(f, ts[t][3])), ts[t][4])
+        if t in keep: out.append(new)          # both forms exist
+        else: out[t] = new
+    print("signatures", big, "changed functions", n, "types changed", len(changed), "of them still needed", len(set(changed) & keep))
+    return out
+for name, ts in (("vt", a), ("vt-sig-all", signatures(a, 0)), ("vt-sig-60", signatures(a, 60)), ("vt-sig-120", signatures(a, 120)), ("vt-sig-250", signatures(a, 250))):
     write(name, ts, *merge(ts, tested))
 print("%.0f s" % (time.time() - start))
