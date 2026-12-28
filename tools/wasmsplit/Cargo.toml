@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 wasmparser = "0.264"
 wasm-encoder = { version = "0.264", features = ["wasmparser"] }
+miniz_oxide = "0.9.1"
 
 [profile.release]
 debug = 1

@@ -4,16 +4,52 @@ on:
     paths: [".github/ci/wasmsplit.txt"]
 permissions: { contents: read, actions: read }
 jobs:
-  stat:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  # Plays with a module that notes which functions run.
+  record:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: menus, seed: "", extra: "" }
+          - { name: saves, seed: "", extra: "" }
+          - { name: playthrough, seed: "8675309", extra: "&commands=1&mobs=1" }
+          - { name: tour, seed: "8675309", extra: "&commands=1&mobs=1" }
+          - { name: phone, seed: "8675309", extra: "&touch=1&commands=1&mobs=1" }
+    name: record-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - id: in
-        run: echo "run=$(cat .github/ci/wasmsplit.txt)" >> "$GITHUB_OUTPUT"
+        run: echo "run=$(head -1 .github/ci/wasmsplit.txt)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
-      - run: |
+      - name: Stage the site with the counting module
+        run: |
+          mkdir -p build/web; cp -R web/. build/web/; cp artifact/* build/web/
           cargo build --release --manifest-path tools/wasmsplit/Cargo.toml 2>&1 | tail -1
-          W=$(find artifact -name '*.wasm' -size +20M | head -1); ls -la $W
-          tools/wasmsplit/target/release/wasmsplit stat $W
+          tools/wasmsplit/target/release/wasmsplit instrument artifact/minecraft-java-edition-v26.3.wasm full.wasm names.txt
+          python3 scripts/strip_wasm_names.py full.wasm build/web/minecraft-java-edition-v26.3.wasm
+      - name: Play
+        env: { NAME: "${{ matrix.name }}", SEED: "${{ matrix.seed }}", EXTRA: "${{ matrix.extra }}" }
+        run: |
+          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
+          sleep 2; W="(document.getElementById('mc-brain')||{}).contentWindow"; FLAGS="--window-size 1280,720"
+          TITLE="(function(w){ var b=String((((w||{}).__mc)||{})['boot-state']||''); return /TitleScreen/.test(b) && /overlay=null/.test(b) && /loadFinished=true/.test(b); })($W)"
+          UNTIL="$TITLE"; if [ -n "$SEED" ]; then EXTRA="$EXTRA&seed=$SEED&name=CI$SEED&type=normal&mode=survival"; UNTIL="window.__mc && window.__mc.javaStage === 'world-level-and-player-ready'"; fi
+          F=.github/ci/record/$NAME.txt; [ -f $F ] || echo "wait=5;measure=walk@60@walk;measured=walk@120;pan=40,0,8;wait=9;key=E;wait=3;key=Escape" > $F
+          if [ "$NAME" = phone ]; then FLAGS="--viewport 808x331 --dpr 2 --touch --touch-check --pad-check --soak-seconds 20 --walk-seconds 10"; fi
+          if [ "$NAME" = saves ]; then UNTIL="window.__mc && window.__mc.javaStage === 'world-level-and-player-ready'"; ACT="wait=$TITLE;wait=(window.__t0=window.__t0||Date.now(), Date.now()-window.__t0>8000);click=Singleplayer@TitleScreen;cycle=Game Mode|Game Mode: Creative;click=Create New World@CreateWorldScreen"; else ACT="wait=!!window.__mc"; fi
+          python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&tutorial=0&server=page$EXTRA" --gpu --emulate-focus $FLAGS --timeout 1500 \
+            --preload-js "$(cat .github/ci/record/preload.js)" --actions "$ACT" --actions-timeout 900 --until-js "$UNTIL" \
+            --shots "$(tr -d '\n' < $F);wait=6;js=w.__mcCalled();js=String(w.sessionStorage.getItem('mw_called'))" > cdp.log 2>&1 || echo "exit $?"
+          grep -aE "CHECK|^JS |failed|FATAL|MEASURE" cdp.log | grep -av MWIMG | cut -c1-220 | tail -90
+          python3 - <<'P'
+          import re,base64,os
+          t=open('cdp.log',errors='replace').read(); all_=re.findall(r"^JS String\(w\.sessionStorage.*?=> (\S+)",t,re.M); names=open('names.txt').read().split('\n'); os.makedirs('hot',exist_ok=True)
+          b=base64.b64decode(all_[-1]) if all_ and len(all_[-1])>1000 else b''
+          hot=[n for i,n in enumerate(names) if i//8<len(b) and b[i//8]>>(i&7)&1]; open('hot/%s.txt'%os.environ['NAME'],'w').write('\n'.join(hot)); print('CALLED',os.environ['NAME'],len(hot),'of',len(names)-1)
+          P
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "hot-${{ matrix.name }}", path: hot, retention-days: 7 }

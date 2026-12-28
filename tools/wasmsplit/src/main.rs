@@ -18,7 +18,8 @@
 //!   wasmsplit split      <module> <hot names> <out module> <out packages> [package KB] [--names]
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
-use wasm_encoder::reencode::{Error as ReError, Reencode};
+use wasm_encoder::reencode::Reencode;
+type ReError = wasm_encoder::reencode::Error;
 use wasm_encoder as we;
 use wasmparser as wp;
 
@@ -185,32 +186,11 @@ fn canonical(m: &Module) -> Canon {
 
 // ----------------------------------------------------------------------------------- writing a module
 
-/// Index maps from the original module to one that is being written.
-#[derive(Default)]
-struct Map { types: HashMap<u32, u32>, all_types: Vec<u32>, funcs: Vec<u32>, globals: Vec<u32>, func_base: Option<()>, missing: Option<String> }
 const NONE: u32 = u32::MAX;
-impl Reencode for Map {
-    type Error = std::convert::Infallible;
-    fn type_index(&mut self, ty: u32) -> Result<u32, ReError> {
-        let r = if self.all_types.is_empty() { self.types.get(&ty).copied().unwrap_or(NONE) } else { self.all_types[ty as usize] };
-        if r == NONE { self.missing.get_or_insert(format!("type {ty}")); }
-        Ok(r)
-    }
-    fn function_index(&mut self, f: u32) -> Result<u32, ReError> {
-        let r = self.funcs[f as usize];
-        if r == NONE { self.missing.get_or_insert(format!("function {f}")); }
-        Ok(r)
-    }
-    fn global_index(&mut self, g: u32) -> Result<u32, ReError> {
-        let r = self.globals[g as usize];
-        if r == NONE { self.missing.get_or_insert(format!("global {g}")); }
-        Ok(r)
-    }
-}
 
 /// What a function body mentions.
 #[derive(Default, Clone)]
-struct Uses { funcs: BTreeSet<u32>, refs: BTreeSet<u32>, reads: BTreeSet<u32>, writes: BTreeSet<u32>, types: BTreeSet<u32>, tags: bool }
+struct Uses { funcs: BTreeSet<u32>, refs: BTreeSet<u32>, reads: BTreeSet<u32>, writes: BTreeSet<u32>, types: BTreeSet<u32>, tags: bool, memory: bool, pinned: bool }
 fn op_types(op: &wp::Operator, out: &mut dyn FnMut(u32)) {
     use wp::Operator::*;
     let bt = |b: &wp::BlockType, out: &mut dyn FnMut(u32)| match b { wp::BlockType::Empty => {}, wp::BlockType::Type(v) => val_refs(v, out), wp::BlockType::FuncType(i) => out(*i) };
@@ -227,9 +207,15 @@ fn op_types(op: &wp::Operator, out: &mut dyn FnMut(u32)) {
         | ArrayNewFixed { array_type_index: i, .. } | ArrayGet { array_type_index: i } | ArrayGetS { array_type_index: i } | ArrayGetU { array_type_index: i }
         | ArraySet { array_type_index: i } | ArrayFill { array_type_index: i } => out(*i),
         ArrayCopy { array_type_index_dst, array_type_index_src } => { out(*array_type_index_dst); out(*array_type_index_src); }
-        ArrayNewData { .. } | ArrayNewElem { .. } | ArrayInitData { .. } | ArrayInitElem { .. } | MemoryInit { .. } | DataDrop { .. } | TableInit { .. } | ElemDrop { .. } => panic!("a function uses a data or element segment: {op:?}"),
+        ArrayNewData { array_type_index: i, .. } | ArrayNewElem { array_type_index: i, .. } | ArrayInitData { array_type_index: i, .. } | ArrayInitElem { array_type_index: i, .. } => out(*i),
         _ => {}
     }
+}
+fn touches_memory(op: &wp::Operator) -> bool {
+    use wp::Operator::*;
+    matches!(op, I32Load { .. } | I64Load { .. } | F32Load { .. } | F64Load { .. } | I32Load8S { .. } | I32Load8U { .. } | I32Load16S { .. } | I32Load16U { .. }
+        | I64Load8S { .. } | I64Load8U { .. } | I64Load16S { .. } | I64Load16U { .. } | I64Load32S { .. } | I64Load32U { .. } | I32Store { .. } | I64Store { .. } | F32Store { .. }
+        | F64Store { .. } | I32Store8 { .. } | I32Store16 { .. } | I64Store8 { .. } | I64Store16 { .. } | I64Store32 { .. })
 }
 fn uses(body: &wp::FunctionBody) -> Res<Uses> {
     use wp::Operator::*;
@@ -243,9 +229,12 @@ fn uses(body: &wp::FunctionBody) -> Res<Uses> {
             GlobalGet { global_index } => { u.reads.insert(global_index); }
             GlobalSet { global_index } => { u.writes.insert(global_index); }
             Throw { .. } | TryTable { .. } | Catch { .. } => u.tags = true,
+            // Segments cannot be shared between modules: such a function stays in the main module.
+            ArrayNewData { .. } | ArrayNewElem { .. } | ArrayInitData { .. } | ArrayInitElem { .. } | MemoryInit { .. } | DataDrop { .. } | TableInit { .. } | ElemDrop { .. } => u.pinned = true,
+            MemorySize { .. } | MemoryGrow { .. } | MemoryCopy { .. } | MemoryFill { .. } => u.memory = true,
             _ => {}
         }
-        op_types(&op, &mut |t| { u.types.insert(t); });
+        u.memory |= touches_memory(&op); op_types(&op, &mut |t| { u.types.insert(t); });
     }
     Ok(u)
 }
