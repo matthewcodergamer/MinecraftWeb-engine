@@ -15,7 +15,10 @@ def sh(c, t=45):
 sh("xcrun simctl terminate %s com.apple.mobilesafari" % udid)
 time.sleep(3)
 skip = len(open(LOG, errors="replace").read())
+sh("xcrun simctl terminate %s com.apple.mobilesafari; true" % udid)
 before = set(re.findall(r"^\s*(\d+)", sh("ps -axo pid,command | grep 'WebKit.*WebContent' | grep -v grep"), re.M))
+sh("xcrun simctl launch %s com.apple.mobilesafari" % udid)
+time.sleep(4)
 sh("xcrun simctl openurl %s '%s'" % (udid, url))
 start = time.time()
 peak, shots, seen, gone = {}, 0, {}, []
@@ -50,7 +53,7 @@ def state():
 
 told, ready = 0, 0
 # A slow machine gets up to five more minutes until the game is up, or there is nothing to measure.
-while time.time() - start < seconds or not ready and time.time() - start < seconds + 300:
+while time.time() - start < seconds or not ready and time.time() - start < seconds + 300 and not told_errors:
     if LOW and time.time() - start > max(LOW, told + 20):
         told = time.time() - start
         sh('xcrun simctl spawn %s notifyutil -p org.WebKit.lowMemory' % udid)
@@ -96,11 +99,19 @@ def who(pid, more, least):
             lines += 1
             depth = len(re.match(r"[\s+!:|]*", l)[0]) // 2
             print("WHO %3d %s" % (depth, re.sub(r"\s+", " ", re.sub(r" \+ [\d,]+ +\[0x.*", "", l.strip(" +!:|")))[:230]))
-if os.environ.get("WHO"):
+if os.environ.get("MODE") in ("heap", "stacks"):
     for pid, key in list(seen.items()):
         if key.startswith("page") and memory(pid)[0] > 200:
-            who(pid, "-collapseRecursion", 6)
-            who(pid, "-invert -collapseRecursion", 12)
+            print("HEAP environment:", re.findall(r"Malloc\w*=\S+", sh("ps eww -p %s" % pid)))
+            # Every size of block, how many there are, and the class where the tool knows one.
+            out = sh("heap -s -H %s 2>&1" % pid, 400)
+            for l in out.splitlines()[:400]:
+                m = re.match(r"\s*(\d+)\s+(\d+)\s", l)
+                if not m or int(m[2]) > 1500000:
+                    print("HEAP", l.rstrip()[:170])
+            if os.environ["MODE"] == "stacks":
+                who(pid, "-collapseRecursion", 6)
+                who(pid, "-invert -collapseRecursion", 12)
 pages = {k: v for k, v in peak.items() if k.startswith("page")}
 print("MEMPEAK {}: page {:.0f} MB, gpu {:.0f} MB, title or world after {:.0f} s, processes gone {}".format(label, max(pages.values(), default=0), max((v for k, v in peak.items() if k.startswith("gpu")), default=0), ready, gone))
 if not ready or max(pages.values(), default=0) < 200:
