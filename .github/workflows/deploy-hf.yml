@@ -18,7 +18,7 @@ on:
         required: true
         default: "matthewcodergamer/minecraft-browser"
       hf_path:
-        description: Destination folder inside the Space (empty = repo root)
+        description: "Folder inside the Space for a test version beside the live site, e.g. test (empty = the live site)"
         required: false
         default: ""
       wasm_repo:
@@ -50,6 +50,16 @@ jobs:
 
       - name: Install the Hugging Face client
         run: python3 -m pip install --upgrade huggingface_hub
+
+      # A test version must not touch the live site: its downloads get a build name of their own, and
+      # its raw module goes to the same folder of the model repository (SITE_FOLDER in play.html).
+      - name: Name the build of a test version
+        if: ${{ env.HF_PATH != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$HF_PATH" =~ ^[a-z0-9-]+$ ]] || { echo "::error::hf_path must be one folder name"; exit 1; }
+          sed -i -E "s/^(const MC_BUILD = '[^']+)'/\1-$HF_PATH-$RUN_ID'/" web/play.html
+          grep -n "^const MC_BUILD = '.*-$HF_PATH-$RUN_ID'" web/play.html
 
       - name: Download the verified WebAssembly build
         env:
@@ -114,7 +124,7 @@ jobs:
           api = HfApi(token=os.environ["HF_TOKEN"])
           api.upload_file(
               path_or_fileobj="deploy/wasm/minecraft-java-edition-v26.3.wasm",
-              path_in_repo="minecraft-java-edition-v26.3.wasm",
+              path_in_repo="/".join(filter(None, (os.environ["HF_PATH"], "minecraft-java-edition-v26.3.wasm"))),
               repo_id=os.environ["HF_WASM_REPO"],
               repo_type="model",
               commit_message="wasm: publish verified browser client",
@@ -153,6 +163,12 @@ jobs:
               assert key in index, f"missing {key}"
           print(f"asset archive: {path.stat().st_size:,} bytes, {len(index):,} entries")
           PY
+
+      - name: Leave out what the game never reads, add what the build has and the site lacks
+        run: |
+          python3 scripts/trim_archive.py \
+            deploy/resources/minecraft-java-edition-v26.3-assets.bin \
+            --also build/ci/minecraft-java-edition-v26.3-assets.bin
 
       - name: Restore the real title-screen panoramas
         run: |

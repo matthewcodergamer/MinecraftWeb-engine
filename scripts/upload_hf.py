@@ -65,11 +65,14 @@ def choose_resource_archive(resource_dir: str) -> str:
     if not valid:
         raise SystemExit("no valid minecraft-java-edition-v26.3-assets.bin archive was found")
     size, path, index = max(valid, key=lambda item: item[0])
-    has_icons = any(key.endswith("textures/gui/sprites/icon/language.png") for key in index)
-    has_zoneinfo = any(key.endswith("zoneinfo64.res") for key in index)
+    # What a full installation has and a jar-only pack does not, not how large it is: tables nobody
+    # reads are left out (pack_resources.icu_unused), so a complete archive can be small.
+    missing = [name for name in ("textures/gui/sprites/icon/language.png", "textures/gui/sprites/toast/tutorial.png",
+                                 "zoneinfo64.res", "assets/minecraft/sounds.json")
+               if not any(key.endswith(name) for key in index)]
     print(f"selected resource archive {path}: {size:,} bytes, {len(index):,} entries, "
-          f"icons={has_icons}, icu-zoneinfo={has_zoneinfo}")
-    if (size < 50_000_000 or not has_icons or not has_zoneinfo) and os.environ.get("HF_ALLOW_SMALL_RESOURCES") != "1":
+          f"missing: {', '.join(missing) or 'nothing'}")
+    if missing and os.environ.get("HF_ALLOW_SMALL_RESOURCES") != "1":
         raise SystemExit(
             "refusing to deploy a stale/incomplete resource archive; "
             "set HF_RESOURCES_ARCHIVE to the full archive or HF_ALLOW_SMALL_RESOURCES=1"
@@ -314,6 +317,16 @@ def main() -> int:
         for name in sorted(os.listdir(touch_dir)):
             if name.endswith(".png"):
                 shell.append((f"ui/touch/{name}", f"ui/touch/{name}"))
+    # A copy of the site in a folder (a test version) also needs what the root has had since its first
+    # deployment: the shader translators, the Rust body and the pictures of the menus.
+    if path_in_repo:
+        listed = {source for source, _ in shell}
+        for folder in ("vendor", "ui", "pkg"):
+            for root, _, names in os.walk(os.path.join(web, folder)):
+                for name in sorted(names):
+                    source = os.path.relpath(os.path.join(root, name), web).replace(os.sep, "/")
+                    if source not in listed and not source.startswith("ui/vanilla/"):
+                        shell.append((source, source))
     shell.append(("game.html", "index.html"))
     # One commit for the whole shell: with a commit per file, a visitor loading
     # mid-deploy could get the new play.html with the old gpu/webgpu.js, and the

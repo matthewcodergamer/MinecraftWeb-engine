@@ -225,11 +225,39 @@ same Java objects. So nothing stays in memory that is only needed for a moment:
   (`tools/src/org/teavm/backend/wasm/optimization/SameTypes.java`). Safari keeps 4 to 5 KB for each type,
   and lambdas alone made up more than half of 43,000.
 - Method tables, block model lists and structure templates are made or unpacked when they are used.
+- The archive has no ICU tables for languages other than English, which nothing reads
+  (`icu_unused` in `scripts/pack_resources.py`). A build packs 21,604 files, 25.5 MB. A deployment
+  keeps the archive the site serves, which has more, and `scripts/trim_archive.py` takes the tables out.
+
+Safari on a simulated iPhone 11 (iOS 26.5), highest memory of the page process:
+
+| | Build of `c0bf3d7` | Build run 52315487356 |
+|---|---|---|
+| Title screen | 1,306 MB | 1,106 MB |
+| A world, 5 minutes after opening the page | 1,511 MB | 1,207 and 1,255 MB (two runs) |
+
+The simulator has no memory limit, so this does not prove that a real phone keeps the page.
+`iphone-memory.yml` repeats the measurement when `.github/ci/iphone-memory.txt` changes.
 
 The `playthrough` scenario of `perf-mac.yml` goes from a new world through the stronghold search, a
 Nether portal, the End, the dragon and the credits back home, and fails if a step does not happen.
 
 ## Current performance state
+
+Build run **52315487356** against the live site (module of run 51250240280), by turns on one Apple M1
+runner, `compare` scenarios of `perf-mac.yml` run 52320337491. The world is made in the game's own
+menu. Two rounds each; lowest / average FPS and the longest freeze:
+
+| | Live site | Build run 52315487356 |
+|---|---|---|
+| iPhone 11 scenario, first 60 s | 0 / 12.7 (2,522 ms), 0 / 8.7 (2,790 ms) | 0 / 13.1 (1,928 ms), 0 / 12.3 (2,991 ms) |
+| iPhone 11 scenario, walking | 0 / 5.9 (2,815 ms), 0 / 6.3 (2,416 ms) | 2 / 14.8 (756 ms), 0 / 15.2 (1,184 ms) |
+| MacBook 2018 scenario, first 60 s | 0 / 4.3 (6,808 ms), 0 / 6.6 (5,587 ms) | 11 / 41.3 (248 ms), 11 / 36.1 (196 ms) |
+| MacBook 2018 scenario, walking | 0 / 4.7 (8,347 ms), 0 / 7.4 (2,310 ms) | 13 / 33.7 (202 ms), 11 / 38.5 (235 ms) |
+
+The target (walking never below 30, no freeze over 100 ms in the first minute) is **not met**. The
+runner cannot show it either: an empty page on the same machines averages 16 to 21 FPS, with freezes
+of 150 to 355 ms. Older numbers follow.
 
 The best verified performance profile is **46090386545** (commit `6f6e281`, build `20261127c`) on
 GitHub's x86_64 runner with **SwiftShader** at 1280×577. It includes the ambient cache, adaptive
@@ -413,7 +441,10 @@ Useful test URLs:
 ### Deploy runbook
 
 `deploy-hf.yml` (manual dispatch with the id of a passing verify run) strips the module, publishes the
-raw files, the gzip copies and the shader pack, and uploads the shell last. By hand:
+raw files, the gzip copies and the shader pack, and uploads the shell last. With `hf_path` set to a
+folder name, for example `test`, it publishes a test version at `<Space>/test/game.html` and leaves the
+live site alone: the folder has its own pages, module and build name. Worlds are shared, because the
+browser stores them by address. By hand:
 
 ```sh
 # One command: rebuild staging from the verified build, strip names, upload the wasm to the

@@ -1,10 +1,16 @@
-name: Safari's memory on an iPhone (temporary)
+name: Safari's memory on a simulated iPhone 11
+
+# Opens the game in Safari on an iPhone 11 simulator and prints the memory of the page, the network and
+# the graphics process every few seconds; MEMPEAK lines hold the highest. The simulator has no memory
+# limit of its own, so a page that is too large for a real phone keeps running here: compare the numbers.
+# Runs when .github/ci/iphone-memory.txt changes.
 on:
   push:
-    paths: [".github/ci/iosworld.txt"]
+    paths: [".github/ci/iphone-memory.txt"]
 permissions: { contents: read, actions: read }
 jobs:
-  # First line of iosworld.txt: the run with the build. Further lines: "name mode url", one job each.
+  # First line of iphone-memory.txt: the run with the build. Further lines: "name mode url", one job each;
+  # a url of another site (https://...) opens that instead of the build.
   plan:
     runs-on: ubuntu-latest
     outputs: { run: "${{ steps.in.outputs.run }}", jobs: "${{ steps.in.outputs.jobs }}" }
@@ -12,8 +18,8 @@ jobs:
       - uses: actions/checkout@v4
       - id: in
         run: |
-          echo "run=$(head -1 .github/ci/iosworld.txt)" >> "$GITHUB_OUTPUT"
-          echo "jobs=$(tail -n +2 .github/ci/iosworld.txt | jq -Rnc '[inputs|select(length>0)|split(" ")|{name:.[0],mode:.[1],url:.[2]}]')" >> "$GITHUB_OUTPUT"
+          echo "run=$(head -1 .github/ci/iphone-memory.txt)" >> "$GITHUB_OUTPUT"
+          echo "jobs=$(tail -n +2 .github/ci/iphone-memory.txt | jq -Rnc '[inputs|select(length>0)|split(" ")|{name:.[0],mode:.[1],url:.[2]}]')" >> "$GITHUB_OUTPUT"
 
   memory:
     needs: plan
@@ -40,7 +46,7 @@ jobs:
           UDID=$(xcrun simctl create phone com.apple.CoreSimulator.SimDeviceType.iPhone-11 "$RT"); echo "udid=$UDID" >> "$GITHUB_OUTPUT"; echo "$RT"
           xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null; wait
       - name: Memory
-        env: { UDID: "${{ steps.sim.outputs.udid }}", MODE: "${{ matrix.mode }}" }
+        env: { UDID: "${{ steps.sim.outputs.udid }}", MODE: "${{ matrix.mode }}", PAGE: "${{ matrix.url }}" }
         run: |
           python3 -u -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
           # WebKit hands variables that start with __XPC_ on to its page process.
@@ -48,7 +54,8 @@ jobs:
           [ "$MODE" = stacks ] && export SIMCTL_CHILD___XPC_MallocStackLogging=lite
           # Safari cleans its heap by how much memory the machine has; phone: as on a phone that allows 1.5 GB.
           [ "$MODE" = phone ] && export SIMCTL_CHILD___XPC_JSC_forceRAMSize=1610612736
-          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" 320 ${{ matrix.name }}
+          case "$PAGE" in https://*) ;; *) PAGE="http://127.0.0.1:8767/$PAGE" ;; esac
+          sleep 2; python3 -u .github/ci/iphone-memory.py $UDID "$PAGE" 320 ${{ matrix.name }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "ios-${{ matrix.name }}", path: build/ios, retention-days: 3 }
