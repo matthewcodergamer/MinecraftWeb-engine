@@ -163,9 +163,15 @@ def erase(pick, inherited=False):
     return o
 is_class = lambda i: not names.get(i, "").startswith("VT<") and names.get(i, "") != "org.teavm.runtime.reflect.ClassInfo" and i not in (obj, where["VT<java.lang.Object>"])
 start = time.time()
-write("same", types, *merge(types, tested))
 lams = set(lam)
-ts = erase(lambda i: i in lams); write("same-lambda-fields", ts, *merge(ts, tested))
-ts = erase(lambda i: is_class(i) and i not in tested and i not in parents); write("same-untested-leaves", ts, *merge(ts, tested))
-ts = erase(is_class, True); write("same-all-fields", ts, *merge(ts, tested))
+vt, info = where["VT<java.lang.Object>"], where["org.teavm.runtime.reflect.ClassInfo"]
+STRUCTREF = -0x15
+def swap(ts, target):
+    return [t if t[2] != "struct" else t[:3] + (tuple(((v[0], STRUCTREF), m) if len(v) > 1 and v[1] == target else (v, m) for v, m in t[3]),) + t[4:] for t in ts]
+def plain(ts):
+    f = lambda v: (v[0], obj) if len(v) > 1 and v[1] >= 0 and types[v[1]][2] == "struct" and is_class(v[1]) else v
+    return [t if t[2] != "func" else t[:3] + (tuple(map(f, t[3])), tuple(map(f, t[4]))) for t in ts]
+a = erase(lambda i: i in lams); leaves = erase(lambda i: is_class(i) and i not in tested and i not in parents)
+for name, ts in (("lambdas", a), ("lambdas-vt", swap(a, vt)), ("lambdas-info", swap(a, info)), ("lambdas-vt-info", swap(swap(a, vt), info)), ("lambdas-plain-functions", plain(a)), ("leaves-vt-info", swap(swap(leaves, vt), info))):
+    write(name, ts, *merge(ts, tested))
 print("%.0f s" % (time.time() - start))
