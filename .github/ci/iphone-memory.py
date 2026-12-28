@@ -23,6 +23,7 @@ sh("xcrun simctl openurl %s '%s'" % (udid, url))
 start = time.time()
 peak, shots, seen, gone = {}, 0, {}, []
 told_errors = []
+REMOTE = url.startswith("https://")
 
 LIBPROC = ctypes.CDLL("/usr/lib/libproc.dylib") if sys.platform == "darwin" else None
 
@@ -84,7 +85,11 @@ while time.time() - start < seconds or not ready and time.time() - start < secon
         png = "build/ios/%s-%02d.png" % (label, shots)
         sh("xcrun simctl io %s screenshot %s" % (udid, png))
         if os.path.exists("build/ocr"):
-            print("SCREEN {} {:.0f} s: {}".format(label, now, sh("build/ocr " + png).strip()[:400]), flush=True)
+            text = sh("build/ocr " + png).strip()
+            print("SCREEN {} {:.0f} s: {}".format(label, now, text[:400]), flush=True)
+            # A page of another site reports nothing: its state is what the screen says.
+            if REMOTE and not ready and re.search(r"Singleplayer|Loading terrain|Generating", text):
+                ready = now
     time.sleep(2.5)
 for pid, key in list(seen.items()):
     if key.startswith("page") and memory(pid)[0] > 200:

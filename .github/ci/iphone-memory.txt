@@ -1,4 +1,3 @@
 52315487356
-title-phone phone game.html?wasm=1&touch=1
-world-phone phone game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
-world-phone2 phone game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
+live-title phone https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?v=26.3-20261228b
+live-world phone https://matthewcodergamer-minecraft-browser.static.hf.space/game.html?v=26.3-20261228b&seed=8675309&name=CI8675309&type=normal&mode=survival
