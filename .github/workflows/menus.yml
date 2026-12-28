@@ -11,8 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: f3, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;page=before;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380);key=F3;wait=6;page=f3on;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380);js=String(w.__mc['boot-state']).slice(0,140);key=F3;wait=5;page=f3off;js=String(w.__mc['boot-state']).slice(0,140);down=F3;wait=1;up=F3;wait=3;page=f3held;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380)" }
-          - { name: walk, q: "&seed=8675309&name=P&mode=survival&commands=1", steps: "wait=5;measure=walk@40@walk;wait=15;page=walking;measured=walk@120;page=walked;js=JSON.stringify((w.__mcGPU||{}).errors||[]).slice(0,380);js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=4;page=paused" }
+          - { name: f3, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;shot=before;key=F3;wait=6;shot=f3on;key=F3;wait=5;shot=f3off;js=String(w.__mc['boot-state']).slice(0,140)" }
+          - { name: walk, q: "&seed=8675309&name=P&mode=survival&commands=1", steps: "wait=5;measure=walk@40@walk;wait=15;shot=walking;measured=walk@120;shot=walked;js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=4;shot=paused" }
     name: menus-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4

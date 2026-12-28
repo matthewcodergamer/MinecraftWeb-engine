@@ -1383,9 +1383,12 @@
     const depthFormat = passDepthFormat || (Number.isInteger(d.depthFormat) && d.depthFormat >= 0
       ? texFormat(d.depthFormat) : null);
     if (d.depth && depthFormat) {
+      // WebGPU has a depth bias for triangles only. A line pipeline that asks for one (the F3 screen
+      // draws with it) would be invalid, and with it every picture it is used in: a black screen.
+      const bias = topology.startsWith('triangle');
       desc.depthStencil = {
         format: depthFormat, depthWriteEnabled: !!d.depth.write, depthCompare: COMPARE[d.depth.compare],
-        depthBias: Math.round(d.depth.biasConst), depthBiasSlopeScale: d.depth.biasScale,
+        depthBias: bias ? Math.round(d.depth.biasConst) : 0, depthBiasSlopeScale: bias ? d.depth.biasScale : 0,
       };
     } else if (depthFormat) {
       desc.depthStencil = { format: depthFormat, depthWriteEnabled: false, depthCompare: 'always' };

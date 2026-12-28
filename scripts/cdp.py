@@ -1225,7 +1225,11 @@ def main():
                         if (mode === 'walk') S.injectKey('KeyW', true);
                     }
                     this.t.push(t);
-                    if (!S.relative) this.outside++;
+                    if (!S.relative) {
+                        this.outside++;
+                        const at = /screen=(\\S+)/.exec(String((w.__mc || {})['boot-state'] || ''));
+                        if (at && at[1] !== 'null') this.outsideScreen = at[1].split('.').pop();
+                    }
                     if (t - this.start >= seconds * 1000) return this.finish();
                     const dt = Math.min(t - this.last, 100) / 1000, at = (t - this.start) / 1000;
                     this.last = t;
@@ -1260,7 +1264,7 @@ def main():
                     }
                     const slow = s.slice(Math.floor(s.length * 0.99));
                     const c = S.canvas;
-                    this.result = { outside: this.outside / t.length, average: gaps.length / ((t[t.length - 1] - t[0]) / 1000), worst, worstAt: worstAt / 1000,
+                    this.result = { outside: this.outside / t.length, outsideScreen: this.outsideScreen || '', average: gaps.length / ((t[t.length - 1] - t[0]) / 1000), worst, worstAt: worstAt / 1000,
                         low1: 1000 * slow.length / slow.reduce((a, b) => a + b, 0), p50: pick(0.5), p95: pick(0.95), p99: pick(0.99),
                         longest: s[s.length - 1], over34: s.filter((x) => x > 34).length, over50: s.filter((x) => x > 50).length,
                         over100: s.filter((x) => x > 100).length, frames: gaps.length, per,
@@ -1332,7 +1336,7 @@ def main():
                 return False
             d = json.loads(raw)
             if d["outside"] > 0.02:
-                print("MEASURE {} INVALID: no world in front for {:.0%} of the frames".format(label, d["outside"]), flush=True)
+                print("MEASURE {} INVALID: no world in front for {:.0%} of the frames, screen {}".format(label, d["outside"], d.get("outsideScreen") or "none"), flush=True)
                 return False
             print("MEASURE {} lowest={} average={:.1f} longestMs={:.0f} over100={} | worstAt={:.1f}s low1%={:.1f} p50Ms={:.1f} "
                   "p95Ms={:.1f} p99Ms={:.1f} over34={} over50={} frames={} canvas={} server={}".format(
@@ -2834,6 +2838,13 @@ def main():
                         print("SHOTS unknown step: " + raw, flush=True)
                 except Exception as exc:
                     print("SHOTS step {} failed: {}: {}".format(raw, type(exc).__name__, exc), flush=True)
+            # One rejected call makes the browser drop the whole picture: the game runs on behind a black screen.
+            errors = js_value("""(() => {
+                const w = (document.getElementById('mc-brain') || {}).contentWindow || window;
+                return JSON.stringify((w.__mcGPU || {}).errors || []);
+            })()""")
+            errors = json.loads(errors) if isinstance(errors, str) and errors.startswith("[") else []
+            check(not errors, "no graphics errors" + (": {} times, first: {}".format(len(errors), errors[0][:300].replace("\n", " ")) if errors else ""))
             print("{:7.2f}s SHOTS complete: {} screenshots".format(time.time() - t0, taken), flush=True)
         assert_ok = not shot_failures
         if shot_failures:
