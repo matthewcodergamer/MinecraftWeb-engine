@@ -1,5 +1,5 @@
 """Opens a page in Safari on the booted simulator and prints the memory of its processes and the page's own state."""
-import json, os, re, subprocess, sys, time, urllib.parse
+import ctypes, json, os, re, struct, subprocess, sys, time, urllib.parse
 
 udid, url, seconds, label = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
 LOG = "build/ios/server.log"
@@ -21,6 +21,16 @@ start = time.time()
 peak, shots, seen, gone = {}, 0, {}, []
 told_errors = []
 
+LIBPROC = ctypes.CDLL("/usr/lib/libproc.dylib") if sys.platform == "darwin" else None
+
+def memory(pid):
+    """Memory now and at most, in MB, as iOS counts it (rusage_info_v4). The footprint tool shows the same but can take a minute."""
+    data = ctypes.create_string_buffer(512)
+    if LIBPROC and LIBPROC.proc_pid_rusage(int(pid), 4, data) == 0:
+        values = struct.unpack_from("<29Q", data.raw, 16)
+        return values[7] / 1048576, values[28] / 1048576
+    return 0, 0
+
 def state():
     text = open(LOG, errors="replace").read()[skip:]
     found = re.findall(r"/__probe\?d=(\S+)", text)
@@ -38,12 +48,9 @@ def state():
     return "{} | {} | {} | frame {} heap {} | {}".format(d.get("t"), host.get("javaStage") or d.get("stage"), re.sub(r"net\.minecraft\.client\.gui\.screens\.", "", str(brain.get("boot"))[:110]),
         (d.get("gl2") or {}).get("frame"), brain.get("heapMB"), re.sub(r"\s+", " ", str(host.get("text") or d.get("text") or ""))[-90:]), len(re.findall(r'"GET /(?:game|only).html', text))
 
-def number(text):
-    m = re.search(r"([\d.]+)\s*([KMG]?)B?", text)
-    return float(m[1]) * {"": 1 / 1048576, "K": 1 / 1024, "M": 1, "G": 1024}[m[2]] if m else 0
-
-last_detail, told = 0, 0
-while time.time() - start < seconds:
+told, ready = 0, 0
+# A slow machine gets up to five more minutes until the game is up, or there is nothing to measure.
+while time.time() - start < seconds or not ready and time.time() - start < seconds + 300:
     if LOW and time.time() - start > max(LOW, told + 20):
         told = time.time() - start
         sh('xcrun simctl spawn %s notifyutil -p org.WebKit.lowMemory' % udid)
@@ -57,25 +64,18 @@ while time.time() - start < seconds:
         if not kind or pid in before and kind == "page":
             continue
         alive.add(pid)
-        out = sh("footprint -p %s 2>/dev/null" % pid)
-        m = re.search(r"phys_footprint:\s*(.*)", out) or re.search(r"Footprint:\s*([\d.]+ [KMG]?B)", out)
-        p = re.search(r"phys_footprint_peak:\s*(.*)", out)
-        mb, top = number(m[1]) if m else 0, number(p[1]) if p else 0
+        mb, top = memory(pid)
         key = kind + " " + pid
         seen[pid] = key
         peak[key] = max(peak.get(key, 0), mb, top)
         if mb > 60 or kind == "gpu":
             row.append("{} {:.0f} (peak {:.0f})".format(key, mb, peak[key]))
-        if kind == "page" and mb > last_detail + 250:
-            last_detail = mb
-            print("MEMDETAIL {} at {:.0f} s, {:.0f} MB:".format(label, now, mb))
-            for line in [l for l in out.splitlines() if re.search(r"\d+ [KMG]?B", l)][:16]:
-                print("MEMDETAIL    ", re.sub(r"\s+", " ", line)[:120])
     for pid in [p for p in seen if p not in alive and procs]:
         gone.append(seen.pop(pid))
         print("MEM {} {:.0f} s: PROCESS GONE {}".format(label, now, gone[-1]))
     s, loads = state()
     print("MEM {} {:5.0f} s: {} | page loads {} | {}".format(label, now, ", ".join(row) or "-", loads, s), flush=True)
+    ready = ready or (now if "screen=TitleScreen" in s or "world-level-and-player-ready" in s else 0)
     if int(now / EVERY) > shots:
         shots = int(now / EVERY)
         png = "build/ios/%s-%02d.png" % (label, shots)
@@ -83,5 +83,25 @@ while time.time() - start < seconds:
         if os.path.exists("build/ocr"):
             print("SCREEN {} {:.0f} s: {}".format(label, now, sh("build/ocr " + png).strip()[:400]), flush=True)
     time.sleep(2.5)
+for pid, key in list(seen.items()):
+    if key.startswith("page") and memory(pid)[0] > 200:
+        print("\n".join("MEMDETAIL " + re.sub(r"\s+", " ", l)[:120] for l in sh("footprint -p %s 2>/dev/null" % pid, 90).splitlines() if re.search(r"\d+ [KMG]?B", l))[:2500])
+def who(pid, more, least):
+    """The call tree of malloc_history, only its branches of at least so many MB; the number in front is the depth."""
+    out, lines = sh("malloc_history %s -callTree %s 2>&1" % (pid, more), 400), 0
+    print("WHO", more, "|", len(out), "characters |", re.sub(r"\s+", " ", out[:300]))
+    for l in out.splitlines():
+        m = re.search(r"\(([\d.]+)([KMG])\)", l)
+        if m and float(m[1]) * {"K": 1 / 1024, "M": 1, "G": 1024}[m[2]] >= least and lines < 900:
+            lines += 1
+            depth = len(re.match(r"[\s+!:|]*", l)[0]) // 2
+            print("WHO %3d %s" % (depth, re.sub(r"\s+", " ", re.sub(r" \+ [\d,]+ +\[0x.*", "", l.strip(" +!:|")))[:230]))
+if os.environ.get("WHO"):
+    for pid, key in list(seen.items()):
+        if key.startswith("page") and memory(pid)[0] > 200:
+            who(pid, "-collapseRecursion", 6)
+            who(pid, "-invert -collapseRecursion", 12)
 pages = {k: v for k, v in peak.items() if k.startswith("page")}
-print("MEMPEAK {}: page {:.0f} MB, gpu {:.0f} MB, processes gone {}".format(label, max(pages.values(), default=0), max((v for k, v in peak.items() if k.startswith("gpu")), default=0), gone))
+print("MEMPEAK {}: page {:.0f} MB, gpu {:.0f} MB, title or world after {:.0f} s, processes gone {}".format(label, max(pages.values(), default=0), max((v for k, v in peak.items() if k.startswith("gpu")), default=0), ready, gone))
+if not ready or max(pages.values(), default=0) < 200:
+    sys.exit("The game did not come up, or its memory could not be read.")

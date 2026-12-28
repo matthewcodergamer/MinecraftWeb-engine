@@ -39,7 +39,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: world-split, split: "1", seconds: 420, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
+          - { name: world-whole, split: "0", seconds: 360, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
+          - { name: world-split, split: "1", seconds: 360, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
           - { name: title-split, split: "1", seconds: 150, url: "game.html?wasm=1&touch=1" }
     name: ios-${{ matrix.name }}
     steps:
@@ -66,11 +67,51 @@ jobs:
         env: { UDID: "${{ steps.sim.outputs.udid }}" }
         run: |
           python3 -u -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
-          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" ${{ matrix.seconds }} ${{ matrix.name }}
+          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" ${{ matrix.seconds }} ${{ matrix.name }} || code=$?
           grep -o 'GET /[^ ?]*packed/[^ ]*' build/ios/server.log | sort | uniq -c; echo "PACKAGES (number=ms): $(grep -o '/__split?[0-9]*=[0-9]*' build/ios/server.log | cut -d'?' -f2 | tr '\n' ' ')"
+          exit ${code:-0}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "ios-${{ matrix.name }}", path: build/ios, retention-days: 3 }
+
+  # Who asked for the memory: the simulator's WebKit with the system allocator, which can log every block.
+  who:
+    needs: split
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: who-whole, split: "0", url: "game.html?wasm=1&touch=1" }
+          - { name: who-split, split: "1", url: "game.html?wasm=1&touch=1" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "${{ needs.split.outputs.run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: split, path: split }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: shader-pack, path: web/native, run-id: "${{ needs.split.outputs.run }}", github-token: "${{ github.token }}" }
+      - name: Boot an iPhone 11 and stage the page
+        id: sim
+        run: |
+          (mkdir -p build/ios; bash scripts/stage_probe.sh --beacon > stage.log 2>&1; W=build/web/minecraft-java-edition-v26.3.wasm
+           python3 scripts/strip_wasm_names.py $W s.wasm; mv s.wasm $W; rm -rf build/web/packed build/web/clientmain*
+           S=""; [ "${{ matrix.split }}" = 1 ] && S="--split split/main.wasm split/packages.bin"
+           python3 scripts/pack_downloads.py build/web/play.html $W build/web/minecraft-java-edition-v26.3-assets.bin build/web 1 $S
+           sed -i '' "s#      stats.loaded.push(#      new Image().src = '/__split?' + index + '=' + Math.round(ms); stats.loaded.push(#" build/web/native/split.js; grep -c __split build/web/native/split.js) &
+          RT=$(xcrun simctl list runtimes -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x['isAvailable'] and 'iOS' in x['name']]; print(sorted(r,key=lambda x:[int(v) for v in x['version'].split('.')])[-1]['identifier'])")
+          UDID=$(xcrun simctl create phone com.apple.CoreSimulator.SimDeviceType.iPhone-11 "$RT"); echo "udid=$UDID" >> "$GITHUB_OUTPUT"; echo "$RT"
+          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null; wait
+      - name: Who holds the memory
+        env: { UDID: "${{ steps.sim.outputs.udid }}" }
+        run: |
+          python3 -u -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
+          for v in "Malloc 1" "MallocStackLogging 1" "MallocStackLoggingNoCompact 1"; do xcrun simctl spawn $UDID launchctl setenv $v; done
+          sleep 2; WHO=1 python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" 240 ${{ matrix.name }}
 
   # The same tests as for the whole module, with the split one.
   chrome:
@@ -104,4 +145,4 @@ jobs:
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --actions "$ACT" --actions-timeout 700 \
             --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" --shots "$(tr -d '\n' < .github/ci/record/$FILE.txt);wait=2;js=JSON.stringify(w.__mcSplitStats).slice(0,1500)" \
             --assert-js "window.__mc && window.__mc.stage !== 'failed'" > cdp.log 2>&1; code=$?
-          grep -aE "CHECK|^JS |failed|FATAL|assert |Error" cdp.log | grep -av MWIMG | cut -c1-400 | tail -70; grep -o 'GET /[^ ?]*packed/[^ ]*' server.log | sort | uniq -c; grep -q "packed/.*code.gz" server.log || { echo "THE SPLIT MODULE WAS NOT LOADED"; code=1; }; echo "exit $code"; exit $code
+          grep -aE "CHECK|^JS |failed|FATAL|assert |Error" cdp.log | grep -av MWIMG | cut -c1-400 | tail -200; grep -o 'GET /[^ ?]*packed/[^ ]*' server.log | sort | uniq -c; grep -q "packed/.*code.gz" server.log || { echo "THE SPLIT MODULE WAS NOT LOADED"; code=1; }; echo "exit $code"; exit $code
