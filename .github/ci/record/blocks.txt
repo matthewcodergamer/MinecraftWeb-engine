@@ -1,0 +1,21 @@
+wait=8;cmd=/gamerule doMobGriefing false;cmd=/gamemode creative;cmd=/time set day;cmd=/setblock ~ ~1 ~2 minecraft:crafting_table;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:furnace;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:blast_furnace;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:smoker;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:chest;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:barrel;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:anvil;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:enchanting_table;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:brewing_stand;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:hopper;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:dispenser;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:loom;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:cartography_table;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:smithing_table;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:stonecutter;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:grindstone;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:beacon;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:shulker_box;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:lectern;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:crafter;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1;
+cmd=/setblock ~ ~1 ~2 minecraft:ender_chest;wait=1;cmd=/tp @s ~ ~ ~ 0 5;wait=1;btn=right;wait=3;key=Escape;wait=1

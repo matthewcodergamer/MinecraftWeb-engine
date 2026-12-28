@@ -69,6 +69,7 @@ async function init(m) {
     if (source && source.__mcModule) return Promise.resolve(source.__mcModule);
     return compile.apply(this, arguments);
   };
+  if (m.split) self.__mcSplit.install(m.split);
   const teavm = await TeaVM.wasmGC.load({ __mcModule: m.module }, {
     installImports(imports) {
       imports.mcHeap = {

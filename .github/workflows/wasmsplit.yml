@@ -7,16 +7,15 @@ jobs:
   # Plays with a module that notes which functions run.
   record:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: menus, seed: "", extra: "" }
-          - { name: saves, seed: "", extra: "" }
-          - { name: playthrough, seed: "8675309", extra: "&commands=1&mobs=1" }
-          - { name: tour, seed: "8675309", extra: "&commands=1&mobs=1" }
-          - { name: phone, seed: "8675309", extra: "&touch=1&commands=1&mobs=1" }
+          - { name: mobs, seed: "8675309", extra: "&commands=1&mobs=1" }
+          - { name: blocks, seed: "8675309", extra: "&commands=1&mobs=1" }
+          - { name: items, seed: "8675309", extra: "&commands=1&mobs=1" }
+          - { name: places, seed: "8675309", extra: "&commands=1&mobs=1" }
     name: record-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4

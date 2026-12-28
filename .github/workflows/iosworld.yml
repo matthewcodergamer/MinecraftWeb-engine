@@ -1,41 +1,65 @@
-name: iPhone memory with a world (temporary)
+name: Split module on an iPhone (temporary)
 on:
   push:
     paths: [".github/ci/iosworld.txt"]
 permissions: { contents: read, actions: read }
 jobs:
+  # First line of iosworld.txt: the run with the build, then the runs with the recorded function lists.
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs: { run: "${{ steps.in.outputs.run }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - id: in
+        run: read -r run hot < .github/ci/iosworld.txt; echo "run=$run" >> "$GITHUB_OUTPUT"; echo "hot=$hot" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+      - name: Split
+        env: { GH_TOKEN: "${{ github.token }}", HOT: "${{ steps.in.outputs.hot }}" }
+        run: |
+          for r in $HOT; do gh run download $r -p 'hot-*' -D hot/$r; done; wc -l $(find hot -name '*.txt')
+          sort -u $(find hot -name '*.txt') > all-hot.txt; wc -l all-hot.txt
+          cargo build --release --manifest-path tools/wasmsplit/Cargo.toml 2>&1 | tail -1
+          W=artifact/minecraft-java-edition-v26.3.wasm; mkdir out
+          tools/wasmsplit/target/release/wasmsplit split $W all-hot.txt full.wasm out/packages.bin 768; python3 scripts/strip_wasm_names.py full.wasm out/main.wasm; ls -la out
+          node -e "WebAssembly.compile(require('fs').readFileSync('out/main.wasm'),{builtins:['js-string']}).then(()=>console.log('VALID main module'),e=>{console.log('INVALID main module '+String(e).slice(0,400));process.exit(1)})"
+          node -e "
+            const fs=require('fs'); globalThis.self=globalThis; require('./web/native/split.js'); const f=fs.readFileSync('out/packages.bin'), b=new Uint8Array(f), h=new DataView(f.buffer,f.byteOffset), n=h.getUint32(0,true); let raw=0, types=0;
+            for(let i=0;i<=n;i++){const u=k=>h.getUint32(8+i*20+4*k,true), o=new Uint8Array(u(2)); const e=__mcSplit.inflate(b.subarray(u(0),u(0)+u(1)),o,0); if(e!==u(2)||Buffer.compare(Buffer.from(o),require('zlib').inflateRawSync(b.subarray(u(0),u(0)+u(1))))){console.log('BAD unpack',i);process.exit(1)} raw+=u(2); if(!i)types=u(2);}
+            console.log('unpacked',n,'packages,',raw,'bytes; shared types',types)"
+      - uses: actions/upload-artifact@v4
+        with: { name: split, path: out, retention-days: 7 }
+
   memory:
+    needs: split
     runs-on: macos-26
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: page, seconds: 480, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
-          - { name: worker, seconds: 330, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=worker" }
-          - { name: worker2, seconds: 330, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=worker" }
-          - { name: play, seconds: 260, url: "play.html" }
-    name: iosworld-${{ matrix.name }}
+          - { name: world-split, split: "1", seconds: 420, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
+          - { name: world-whole, split: "0", seconds: 420, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
+          - { name: play-split, split: "1", seconds: 200, url: "play.html" }
+    name: ios-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
-      - id: in
-        run: |
-          read -r run module from < .github/ci/iosworld.txt; echo "run=$run" >> "$GITHUB_OUTPUT"; echo "module=$module" >> "$GITHUB_OUTPUT"; echo "from=$from" >> "$GITHUB_OUTPUT"; cat .github/ci/iosworld.txt
       - uses: actions/download-artifact@v4
-        with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+        with: { name: minecraft-web-client, path: artifact, run-id: "${{ needs.split.outputs.run }}", github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@v4
-        if: steps.in.outputs.from != ''
-        with: { name: variants, path: var, run-id: "${{ steps.in.outputs.from }}", github-token: "${{ github.token }}" }
+        with: { name: split, path: split }
       - uses: actions/download-artifact@v4
         continue-on-error: true
-        with: { name: shader-pack, path: web/native, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+        with: { name: shader-pack, path: web/native, run-id: "${{ needs.split.outputs.run }}", github-token: "${{ github.token }}" }
       - name: Boot an iPhone 11 and stage the page
         id: sim
         run: |
           (mkdir -p build/ios; bash scripts/stage_probe.sh --beacon > stage.log 2>&1; W=build/web/minecraft-java-edition-v26.3.wasm
-           if [ -d var ]; then cp var/${{ steps.in.outputs.module }}.wasm $W; else python3 scripts/strip_wasm_names.py $W s.wasm; mv s.wasm $W; fi
-           node -e "WebAssembly.compile(require('fs').readFileSync('$W'),{builtins:['js-string'],importedStringConstants:\"'\"}).then(()=>console.log('VALID module'),e=>{console.log('INVALID module '+String(e).slice(0,300))})"
-           rm -rf build/web/packed build/web/clientmain*; python3 scripts/pack_downloads.py build/web/play.html $W build/web/minecraft-java-edition-v26.3-assets.bin build/web 1 > /dev/null; ls -la build/web | head -40) &
+           python3 scripts/strip_wasm_names.py $W s.wasm; mv s.wasm $W; rm -rf build/web/packed build/web/clientmain*
+           S=""; [ "${{ matrix.split }}" = 1 ] && S="--split split/main.wasm split/packages.bin"
+           python3 scripts/pack_downloads.py build/web/play.html $W build/web/minecraft-java-edition-v26.3-assets.bin build/web 1 $S
+           sed -i '' "s#      stats.loaded.push(#      new Image().src = '/__split?' + index + '=' + Math.round(ms); stats.loaded.push(#" build/web/native/split.js; grep -c __split build/web/native/split.js) &
           RT=$(xcrun simctl list runtimes -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x['isAvailable'] and 'iOS' in x['name']]; print(sorted(r,key=lambda x:[int(v) for v in x['version'].split('.')])[-1]['identifier'])")
           UDID=$(xcrun simctl create phone com.apple.CoreSimulator.SimDeviceType.iPhone-11 "$RT"); echo "udid=$UDID" >> "$GITHUB_OUTPUT"; echo "$RT"
           xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null; wait
@@ -44,6 +68,41 @@ jobs:
         run: |
           python3 -u -m http.server 8767 --directory build/web > build/ios/server.log 2>&1 &
           sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" ${{ matrix.seconds }} ${{ matrix.name }}
+          grep -o 'GET /[^ ?]*packed/[^ ]*' build/ios/server.log | sort | uniq -c; echo "PACKAGES (number=ms): $(grep -o '/__split?[0-9]*=[0-9]*' build/ios/server.log | cut -d'?' -f2 | tr '\n' ' ')"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "iosworld-${{ matrix.name }}", path: build/ios, retention-days: 3 }
+        with: { name: "ios-${{ matrix.name }}", path: build/ios, retention-days: 3 }
+
+  # The same tests as for the whole module, with the split one.
+  chrome:
+    needs: split
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: saves, q: "&server=page" }
+          - { name: saves-worker, file: saves, q: "&server=worker" }
+          - { name: playthrough, q: "&server=page&commands=1&mobs=1&seed=8675309&name=CI8675309&type=normal&mode=survival" }
+    name: split-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "${{ needs.split.outputs.run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: split, path: split }
+      - name: Play
+        env: { FILE: "${{ matrix.file || matrix.name }}", Q: "${{ matrix.q }}" }
+        run: |
+          mkdir -p build/web; cp -R web/. build/web/; cp artifact/* build/web/; W=build/web/minecraft-java-edition-v26.3.wasm
+          python3 scripts/pack_downloads.py build/web/play.html $W build/web/minecraft-java-edition-v26.3-assets.bin build/web 1 --split split/main.wasm split/packages.bin; rm $W
+          python3 -m http.server 8766 --directory build/web > server.log 2>&1 &
+          sleep 2; B="(document.getElementById('mc-brain')||{}).contentWindow"
+          TITLE="(function(w){ var b=String((((w||{}).__mc)||{})['boot-state']||''); return /TitleScreen/.test(b) && /overlay=null/.test(b) && /loadFinished=true/.test(b); })($B)"
+          ACT="wait=!!window.__mc"; if [ "$FILE" = saves ]; then ACT="wait=$TITLE;wait=(window.__t0=window.__t0||Date.now(), Date.now()-window.__t0>8000);click=Singleplayer@TitleScreen;cycle=Game Mode|Game Mode: Creative;click=Create New World@CreateWorldScreen"; fi
+          set +e; python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&diag=1&adaptive=0&split=1$Q" --gpu --emulate-focus --window-size 1280,720 --timeout 1200 \
+            --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --actions "$ACT" --actions-timeout 700 \
+            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" --shots "$(tr -d '\n' < .github/ci/record/$FILE.txt);wait=2;js=JSON.stringify(w.__mcSplitStats).slice(0,1500)" \
+            --assert-js "window.__mc && window.__mc.stage !== 'failed'" > cdp.log 2>&1; code=$?
+          grep -aE "CHECK|^JS |failed|FATAL|assert |Error" cdp.log | grep -av MWIMG | cut -c1-400 | tail -70; grep -o 'GET /[^ ?]*packed/[^ ]*' server.log | sort | uniq -c; echo "exit $code"; exit $code

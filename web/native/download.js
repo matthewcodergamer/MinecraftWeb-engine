@@ -3,6 +3,8 @@
 // scripts/pack_downloads.py writes packed/<build>.json next to gzip copies of both files:
 //   { "wasm":   { "path": "packed/<hash>.wasm.gz",   "size": <gzip bytes>, "raw": <bytes> },
 //     "assets": { "path": "packed/<hash>.assets.gz", "size": <gzip bytes>, "raw": <bytes> } }
+// An iPhone loads "split": { "wasm": ..., "code": ... } in place of "wasm" when it is there: the same
+// module in two parts (native/split.js), of which Safari only keeps the used one ready.
 // The names are content hashes, so a page only ever gets the files it was built with, and a new
 // build downloads again only what changed. The bytes are unpacked while they arrive: the module
 // goes straight into the browser's streaming compiler and the archive into its final buffer, so
@@ -191,12 +193,19 @@
             8000, () => controller.abort());
           if (!response.ok) break;               // not published there
           const found = await response.json();
-          for (const kind of ['wasm', 'assets']) {
+          const ios = !!(globalThis.__mcDevice && globalThis.__mcDevice.ios);
+          const choice = new URLSearchParams(location.search).get('split');
+          if (found.split && globalThis.__mcSplit && (choice === '1' || (ios && choice !== '0'))) {
+            found.wasm = found.split.wasm;
+            found.code = found.split.code;
+          }
+          const kinds = found.code ? ['wasm', 'assets', 'code'] : ['wasm', 'assets'];
+          for (const kind of kinds) {
             const entry = found[kind];
             if (!entry || !entry.path || !(entry.size > 0) || !(entry.raw > 0)) throw new Error('bad manifest');
             entry.base = root;
           }
-          prune([found.wasm.path, found.assets.path]);
+          prune(kinds.map((kind) => found[kind].path));
           return found;
         } catch (error) {
           console.warn('[DOWNLOAD] manifest from ' + root + ': ' + (error && error.message || error));
