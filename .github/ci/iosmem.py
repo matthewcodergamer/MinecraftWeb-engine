@@ -63,7 +63,7 @@ while time.time() - start < seconds or not ready and time.time() - start < secon
     row, now = [], time.time() - start
     alive = set()
     for pid, command in procs:
-        kind = "page" if "WebContent" in command else "gpu" if ".GPU" in command else None
+        kind = "page" if "WebContent" in command else "gpu" if ".GPU" in command else "net" if ".Networking" in command else None
         if not kind or pid in before and kind == "page":
             continue
         alive.add(pid)
@@ -71,7 +71,7 @@ while time.time() - start < seconds or not ready and time.time() - start < secon
         key = kind + " " + pid
         seen[pid] = key
         peak[key] = max(peak.get(key, 0), mb, top)
-        if mb > 60 or kind == "gpu":
+        if mb > 60 or kind in ("gpu", "net"):
             row.append("{} {:.0f} (peak {:.0f})".format(key, mb, peak[key]))
     for pid in [p for p in seen if p not in alive and procs]:
         gone.append(seen.pop(pid))
