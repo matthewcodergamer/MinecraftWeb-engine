@@ -1,4 +1,4 @@
-52182404759
-title-stacks stacks game.html?wasm=1&touch=1
-title-heap heap game.html?wasm=1&touch=1
-world-heap heap game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
+52263334914
+title-1 plain game.html?wasm=1&touch=1
+world-1 plain game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
+world-2 plain game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
