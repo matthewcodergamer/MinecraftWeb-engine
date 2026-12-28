@@ -7,6 +7,7 @@ prints no method bodies, constants or shader code, only member references.
 
 Usage: python3 scripts/inspect_vanilla.py <client.jar>
 """
+import gzip
 import re
 import subprocess
 import sys
@@ -16,29 +17,25 @@ JAR = sys.argv[1]
 
 # Classes whose member lists (signatures only) are printed.
 SIGNATURE_CLASSES = [
-    "net.minecraft.network.Connection",
-    "net.minecraft.client.gui.screens.ConnectScreen",
-    "net.minecraft.client.multiplayer.resolver.ServerNameResolver",
-    "net.minecraft.client.multiplayer.resolver.ServerAddress",
-    "net.minecraft.client.multiplayer.resolver.ResolvedServerAddress",
-    "net.minecraft.client.multiplayer.ServerStatusPinger",
+    "net.minecraft.util.filefix.FileFixerUpper",
 ]
-SIGNATURE_PATTERNS = [
-    r"^net/minecraft/.*EventLoopGroupHolder.*\.class$",
-    r"^net/minecraft/client/gui/screens/ConnectScreen\$[A-Za-z0-9]+\.class$",
-    r"^net/minecraft/network/Connection\$[A-Za-z0-9]+\.class$",
-]
+SIGNATURE_PATTERNS = []
 CALL_GRAPHS = [
-    ("net.minecraft.network.Connection", r"(?i)connect|configureSerialization|configurePacketHandler|configureInMemoryPipeline|setupCompression|setEncryptionKey|channelActive|initChannel|lambda"),
-    ("net.minecraft.client.gui.screens.ConnectScreen", r".*"),
-    ("net.minecraft.client.multiplayer.resolver.ServerNameResolver", r".*"),
-    ("net.minecraft.client.multiplayer.ServerStatusPinger", r"(?i)pingServer|lambda"),
+    ("net.minecraft.util.datafix.DataFixers", r"getDataFixer|getFileFixer|optimize"),
+    ("net.minecraft.util.filefix.FileFixerUpper", r".*"),
+    ("net.minecraft.util.Util", r"etchChoiceType"),
+    ("net.minecraft.util.datafix.DataFixTypes", r"update|wrapCodec|lambda"),
+    ("net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager", r"readStructure"),
 ]
 CALLERS_OF = [
-    "connectToServer",
-    "connect",
+    "getDataFixer",
+    "getFileFixer",
+    "getSchema",
+    "fetchChoiceType",
 ]
-CALLER_SCAN = ("net/minecraft/network/", "net/minecraft/client/gui/screens/", "net/minecraft/client/multiplayer/")
+CALLER_SCAN = ("net/minecraft/",)
+# How many bundled structures were saved by which data version (an old one goes through the data fixers).
+STRUCTURES = "data/minecraft/structure/"
 
 MEMBER_REF = re.compile(r"//\s*(Method|InterfaceMethod|Field)\s+(\S+)")
 OPS = ("invokevirtual", "invokeinterface", "invokestatic", "invokespecial", "invokedynamic",
@@ -110,6 +107,15 @@ def main():
     for cls, rx in CALL_GRAPHS:
         print_call_graph(cls, rx)
     print_callers(names)
+    versions = {}
+    with zipfile.ZipFile(JAR) as z:
+        for n in names:
+            if n.startswith(STRUCTURES) and n.endswith(".nbt"):
+                nbt = gzip.decompress(z.read(n))
+                at = nbt.rfind(b"\x03\x00\x0bDataVersion")
+                version = int.from_bytes(nbt[at + 14:at + 18], "big") if at >= 0 else None
+                versions[version] = versions.get(version, 0) + 1
+        print("## data versions of structures", versions, "| version.json:", re.findall(r'"world_version": *(\d+)', z.read("version.json").decode()))
 
 
 def print_callers(names):

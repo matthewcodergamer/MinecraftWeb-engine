@@ -105,6 +105,10 @@ if os.environ.get("MODE") in ("heap", "stacks"):
             print("HEAP environment:", re.findall(r"Malloc\w*=\S+", sh("ps eww -p %s" % pid)))
             # Every size of block, how many there are, and the class where the tool knows one.
             out = sh("heap -s -H %s 2>&1" % pid, 400)
+            sizes = [(int(n) * (1024 if k else 1), int(c)) for n, k, c in re.findall(r"(\d+)(KB|)\[(\d+)\]", (re.findall(r"All zones:.*Sizes: (.*)", out) or [""])[0])]
+            print("HEAP sizes: {:.0f} MB in all".format(sum(n * c for n, c in sizes) / 1048576))
+            for n, c in sorted(sizes, key=lambda x: -x[0] * x[1])[:60]:
+                print("HEAP size {:9d} x {:7d} = {:6.1f} MB".format(n, c, n * c / 1048576))
             for l in out.splitlines()[:400]:
                 m = re.match(r"\s*(\d+)\s+(\d+)\s", l)
                 if not m or int(m[2]) > 1500000:
