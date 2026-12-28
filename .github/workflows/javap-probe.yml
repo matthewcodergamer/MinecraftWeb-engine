@@ -37,7 +37,8 @@ jobs:
           JAR=$(find mc -name "*.jar" -not -path "*/libraries/*" | head -1)
           [ -n "$JAR" ] || JAR=$(find mc -name "*.jar" | head -1)
           echo "jar $JAR"
+          CP="$JAR:$(find mc -name "*.jar" -path "*/libraries/*" | paste -sd: -)"
           for c in $CLASSES; do
             echo "=== $c"
-            if [ -n "$PAT" ]; then javap -p -s -cp "$JAR" "$c" | grep -B1 -A1 -E "$PAT" | grep -E "$PAT|descriptor"; else javap -p -s -cp "$JAR" "$c"; fi
+            if [ -n "$PAT" ]; then javap -p -s -cp "$CP" "$c" | grep -B1 -A1 -E "$PAT" | grep -E "$PAT|descriptor"; else javap -p -s -cp "$CP" "$c"; fi
           done
