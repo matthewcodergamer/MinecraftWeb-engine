@@ -46,7 +46,7 @@ jobs:
           # WebKit hands variables that start with __XPC_ on to its page process.
           [ "$MODE" = heap ] || [ "$MODE" = stacks ] && export SIMCTL_CHILD___XPC_Malloc=1
           [ "$MODE" = stacks ] && export SIMCTL_CHILD___XPC_MallocStackLogging=lite
-          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" 200 ${{ matrix.name }}
+          sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" 320 ${{ matrix.name }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "ios-${{ matrix.name }}", path: build/ios, retention-days: 3 }

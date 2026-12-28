@@ -5,6 +5,12 @@ expectscreen=TitleScreen@120;wait=4;
 js=w.fetch('/oldworld.js').then(r => r.text()).then(t => w.eval(t));
 expectjs=/^done/.test(w.__oldWorld)@@30;
 js=w.__oldWorld;
+js=(w.parent.location.href=w.parent.location.href.replace(/&seed=.*/,''),1);
+wait=6;expectscreen=TitleScreen@240;wait=5;
 click=Singleplayer@TitleScreen;expectscreen=SelectWorldScreen@30;wait=3;shot=old_list;
-click=P@SelectWorldScreen;wait=1;click=Play Selected World@SelectWorldScreen;
-wait=12;shot=old_question;js=String(w.__mc['boot-state']).slice(0,160)
+click=World 0@SelectWorldScreen;wait=1;click=Play Selected World@SelectWorldScreen;
+wait=8;shot=old_question;js=String(w.__mc['screen-buttons']).slice(0,300);
+expectscreen=null@180;wait=5;shot=old_open;
+cmd=/execute if block 0 100 0 minecraft:diamond_block;expect=Test passed;
+cmd=/clear @s minecraft:golden_apple 0;expect=Found 7;
+key=Escape;expectscreen=PauseScreen@20;click=Save and Quit to Title@PauseScreen;expectscreen=TitleScreen@120
