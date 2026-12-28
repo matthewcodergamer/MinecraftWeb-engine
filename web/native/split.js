@@ -100,7 +100,9 @@
 
     const original = WebAssembly.instantiate;
     WebAssembly.instantiate = async function (module, given) {
-      if (!(module instanceof WebAssembly.Module) || !WebAssembly.Module.imports(module).some((i) => i.module === 'split')) return original.apply(this, arguments);
+      // TeaVM first tries a tiny module of its own. (Asking the module for its imports would tell them
+      // apart too, but Safari cannot list imports with the game's own types.)
+      if (!(module instanceof WebAssembly.Module) || !given || !given.teavmJso) return original.apply(this, arguments);
       WebAssembly.instantiate = original;
       imports = given;
       const instance = await original.call(WebAssembly, module, Object.assign({}, given, { split: { load } }));

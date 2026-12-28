@@ -150,10 +150,10 @@ pub fn run(bytes: &[u8], hot_list: &str, out: &str, out_packages: &str, package_
     let mut s = Split { canon, uses, package: vec![NONE; n as usize], slot: vec![NONE; n as usize], slots: 0, m };
 
     // ---- which functions stay
-    let wanted: HashSet<String> = std::fs::read_to_string(hot_list)?.lines().map(str::to_string).collect();
+    let wanted = read_used(hot_list)?;
     let mut hot = vec![false; n as usize];
     for f in 0..first { hot[f as usize] = true; }
-    for f in first..n { if wanted.contains(&s.m.names[f as usize]) || s.uses(f).pinned { hot[f as usize] = true; } }
+    for f in first..n { if wanted.contains(&hash(&s.m.names[f as usize])) || s.uses(f).pinned { hot[f as usize] = true; } }
     if let Some(f) = s.m.start { hot[f as usize] = true; }
     for e in &s.m.exports { if e.kind == wp::ExternalKind::Func { hot[e.index as usize] = true; } }
     let recorded = hot.iter().filter(|&&h| h).count();

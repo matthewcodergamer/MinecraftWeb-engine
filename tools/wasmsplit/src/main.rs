@@ -15,7 +15,11 @@
 //!
 //!   wasmsplit stat       <module>
 //!   wasmsplit instrument <module> <out> <names>          counts calls per function; names, one a line
-//!   wasmsplit split      <module> <hot names> <out module> <out packages> [package KB] [--names]
+//!   wasmsplit used       <out list> <names>...           a list for `split` from one or more recordings
+//!   wasmsplit split      <module> <list> <out module> <out packages> [package KB] [--names]
+//!
+//! The list holds a 24-bit hash of each used function's name, sorted, as LEB128 differences. A function
+//! that is wrongly on it only costs a little memory, and one that is missing only loads later.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use wasm_encoder::reencode::Reencode;
@@ -241,13 +245,29 @@ fn uses(body: &wp::FunctionBody) -> Res<Uses> {
 
 fn main() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|a| a.as_str()) == Some("used") { return used(&args[1], &args[2..]); }
     let bytes = std::fs::read(&args[1])?;
     match args[0].as_str() {
         "stat" => stat(&Module::parse(&bytes)?),
         "instrument" => instrument(&bytes, &args[2], &args[3]),
         "split" => split::run(&bytes, &args[2], &args[3], &args[4], args.get(5).and_then(|a| a.parse().ok()).unwrap_or(512), args.iter().any(|a| a == "--names")),
-        _ => Err("stat, instrument or split".into()),
+        _ => Err("stat, instrument, used or split".into()),
     }
+}
+
+fn hash(name: &str) -> u32 { let h = name.bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193)); (h >> 24 ^ h) & 0xff_ffff }
+fn used(out: &str, recordings: &[String]) -> Res<()> {
+    let mut all = BTreeSet::new(); let mut names = HashSet::new();
+    for r in recordings { for n in std::fs::read_to_string(r)?.lines().filter(|n| !n.is_empty()) { all.insert(hash(n)); names.insert(n.to_string()); } }
+    let (mut file, mut last) = (Vec::new(), 0);
+    for h in &all { let mut d = h - last; last = *h; while d > 127 { file.push(d as u8 | 128); d >>= 7; } file.push(d as u8); }
+    std::fs::write(out, &file)?; println!("{} functions from {} recordings: {} bytes", names.len(), recordings.len(), file.len());
+    Ok(())
+}
+fn read_used(file: &str) -> Res<HashSet<u32>> {
+    let (mut set, mut h, mut d, mut shift) = (HashSet::new(), 0u32, 0u32, 0);
+    for b in std::fs::read(file)? { d |= ((b & 127) as u32) << shift; if b & 128 != 0 { shift += 7; } else { h += d; set.insert(h); d = 0; shift = 0; } }
+    Ok(set)
 }
 
 fn stat(m: &Module) -> Res<()> {

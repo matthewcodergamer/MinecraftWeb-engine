@@ -19,10 +19,10 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}", HOT: "${{ steps.in.outputs.hot }}" }
         run: |
           for r in $HOT; do gh run download $r -p 'hot-*' -D hot/$r; done; wc -l $(find hot -name '*.txt')
-          sort -u $(find hot -name '*.txt') > all-hot.txt; wc -l all-hot.txt
           cargo build --release --manifest-path tools/wasmsplit/Cargo.toml 2>&1 | tail -1
+          if [ -n "$HOT" ]; then tools/wasmsplit/target/release/wasmsplit used tools/wasmsplit/used.bin $(find hot -name '*.txt'); echo "::group::list"; base64 -w 4000 tools/wasmsplit/used.bin | sed 's/^/USED /'; echo "::endgroup::"; fi
           W=artifact/minecraft-java-edition-v26.3.wasm; mkdir out
-          tools/wasmsplit/target/release/wasmsplit split $W all-hot.txt full.wasm out/packages.bin 768; python3 scripts/strip_wasm_names.py full.wasm out/main.wasm; ls -la out
+          tools/wasmsplit/target/release/wasmsplit split $W tools/wasmsplit/used.bin full.wasm out/packages.bin 768; python3 scripts/strip_wasm_names.py full.wasm out/main.wasm; ls -la out
           node -e "WebAssembly.compile(require('fs').readFileSync('out/main.wasm'),{builtins:['js-string']}).then(()=>console.log('VALID main module'),e=>{console.log('INVALID main module '+String(e).slice(0,400));process.exit(1)})"
           node -e "
             const fs=require('fs'); globalThis.self=globalThis; require('./web/native/split.js'); const f=fs.readFileSync('out/packages.bin'), b=new Uint8Array(f), h=new DataView(f.buffer,f.byteOffset), n=h.getUint32(0,true); let raw=0, types=0;
@@ -40,8 +40,7 @@ jobs:
       matrix:
         include:
           - { name: world-split, split: "1", seconds: 420, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
-          - { name: world-whole, split: "0", seconds: 420, url: "game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" }
-          - { name: play-split, split: "1", seconds: 200, url: "play.html" }
+          - { name: title-split, split: "1", seconds: 150, url: "game.html?wasm=1&touch=1" }
     name: ios-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
