@@ -11,8 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: f3, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "wait=5;shot=before;key=F3;wait=6;shot=f3on;key=F3;wait=5;shot=f3off;js=String(w.__mc['boot-state']).slice(0,140)" }
-          - { name: walk, q: "&seed=8675309&name=P&mode=survival&commands=1", steps: "wait=5;measure=walk@40@walk;wait=15;shot=walking;measured=walk@120;shot=walked;js=String(w.__mc['boot-state']).slice(0,140);key=Escape;wait=4;shot=paused" }
+          - { name: oldworld, q: "&seed=8675309&name=P&type=flat&mode=creative&commands=1", steps: "@oldworld" }
+          - { name: menuworld, q: "", steps: "wait=2;click=Singleplayer@TitleScreen;expectscreen=CreateWorldScreen@30;wait=2;click=Create New World@CreateWorldScreen;expectscreen=null@240;wait=8;shot=made;js=String(w.__mc['world-preset'])" }
     name: menus-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -26,11 +26,12 @@ jobs:
           python3 -m http.server 8766 --directory site > /dev/null 2>&1 &
           sleep 2
           export CHROME="$(command -v google-chrome)"
+          cp .github/ci/oldworld.js site/; STEPS="${{ matrix.steps }}"; [ "$STEPS" = "@oldworld" ] && STEPS=$(grep -v '^#' .github/ci/oldworld.txt | tr -d '\n')
           UNTIL="(function(w){ var b=String((((w||{}).__mc)||{})['boot-state']||''); return ${{ matrix.q != '' }} ? window.__mc.javaStage==='world-level-and-player-ready' : /TitleScreen/.test(b) && /overlay=null/.test(b) && /loadFinished=true/.test(b); })((document.getElementById('mc-brain')||{}).contentWindow)"
           python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.5${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --until-js "$UNTIL" \
-            --shots "wait=3;${{ matrix.steps }};js=(w.__f0=w.__mcWebGPU.frame,1);wait=6;expectjs=w.__mcWebGPU.frame>w.__f0+2@@20;js=String(w.__mc['boot-state']).slice(0,140)" > cdp.log 2>&1
-          echo "exit $?"; grep -aE "MWIMG" cdp.log; grep -aiE "WebGPU: |gpu.{0,30}error|invalid|validation|uncaptured|destroyed" cdp.log | grep -av MWIMG | cut -c1-700 | sort | uniq -c | sort -rn | head -12; grep -aE "CHECK|MEASURE|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-400 | grep -av MWIMG | tail -40; echo ==== tail; tail -12 cdp.log | cut -c1-400; true
+            --shots "wait=3;$STEPS;js=(w.__f0=w.__mcWebGPU.frame,1);wait=6;expectjs=w.__mcWebGPU.frame>w.__f0+2@@20;js=String(w.__mc['boot-state']).slice(0,140)" > cdp.log 2>&1
+          echo "exit $?"; grep -aE "MWIMG" cdp.log; grep -aiE "WebGPU: |gpu.{0,30}error|invalid|validation|uncaptured|destroyed" cdp.log | grep -av MWIMG | cut -c1-700 | sort | uniq -c | sort -rn | head -12; grep -aE "DATAFIX|OLDWORLD|CHECK|MEASURE|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-400 | grep -av MWIMG | tail -40; echo ==== tail; tail -12 cdp.log | cut -c1-400; true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "menus-${{ matrix.name }}", path: build/shots, retention-days: 3 }

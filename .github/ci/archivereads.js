@@ -11,10 +11,10 @@
       console.log('[READS] archive: ' + sum(Object.keys(index)));
       let ready = 0;
       const timer = setInterval(() => {
-        const stage = window.__mc && __mc.javaStage;
+        const stage = (parent.__mc || {}).javaStage || (window.__mc || {}).javaStage;
         if (!phase && /TitleScreen/.test(String((window.__mc || {})['boot-state']))) phase = 1;
         if (phase < 2 && stage === 'world-level-and-player-ready') { phase = 2; ready = performance.now(); }
-        if (ready && performance.now() - ready > 45000) {
+        if (ready && performance.now() - ready > 30000) {
           clearInterval(timer);
           ['while loading', 'title to world', 'in the world'].forEach((n, i) => console.log('[READS] ' + n + ' (' + reads[i].length + ' reads): ' + sum(new Set(reads[i]))));
           const early = new Set(reads[0]), late = new Set([...reads[1], ...reads[2]]);
