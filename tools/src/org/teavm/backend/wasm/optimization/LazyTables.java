@@ -11,6 +11,7 @@ import org.teavm.backend.wasm.model.WasmModule;
 import org.teavm.backend.wasm.model.WasmStructure;
 import org.teavm.backend.wasm.model.WasmType;
 import org.teavm.backend.wasm.model.instruction.WasmCall;
+import org.teavm.backend.wasm.model.instruction.WasmCast;
 import org.teavm.backend.wasm.model.instruction.WasmDefaultInstructionVisitor;
 import org.teavm.backend.wasm.model.instruction.WasmFunctionReference;
 import org.teavm.backend.wasm.model.instruction.WasmGetGlobal;
@@ -35,10 +36,15 @@ import org.teavm.backend.wasm.model.instruction.WasmTeeLocal;
  * <p>A place that makes objects first looks if the table exists. Classes with many such places are
  * used in any case and keep the table TeaVM gave them, and so do classes whose table is used in
  * any other way. Tables of classes that never get an object are dropped.</p>
+ *
+ * <p>A lambda's class has one or two entries of its own and one place that makes the object, and Safari needs
+ * about 1 KB for a function. A small table is therefore built at the place itself; the others have a function.</p>
  */
 public final class LazyTables {
     private final WasmModule module;
     private static final int MOST_PLACES = 12;
+    /** An entry takes about eight bytes of code, so this many cost less than a function of their own. */
+    private static final int MOST_COPIED_ENTRIES = 24;
     private final Map<WasmGlobal, Table> tables = new LinkedHashMap<>();
 
     private static final class Table {
@@ -86,6 +92,7 @@ public final class LazyTables {
         int places = 0;
         int entries = 0;
         int all = 0;
+        int functions = module.functions.size();
         for (Table table : tables.values()) {
             all += table.fill.size();
             if (table.known != table.uses || table.make.size() > MOST_PLACES) {
@@ -104,7 +111,8 @@ public final class LazyTables {
         module.globals.removeIf(g -> tables.containsKey(g) && tables.get(g).known == tables.get(g).uses
                 && tables.get(g).make.isEmpty());
         System.out.println("LAZY_TABLES " + tables.size() + " classes: " + lazy + " tables built on first use, "
-                + dead + " never needed, " + entries + " of " + all + " entries, " + places + " places make objects");
+                + dead + " never needed, " + entries + " of " + all + " entries, " + places + " places make objects, " + (module.functions.size() - functions)
+                + " tables have a function");
     }
 
     private final class Uses extends WasmDefaultInstructionVisitor {
@@ -157,6 +165,44 @@ public final class LazyTables {
     }
 
     private void build(Table table) {
+        boolean copied = table.make.size() * (table.fill.size() + 1) <= MOST_COPIED_ENTRIES;
+        WasmFunction fill = copied ? null : fillFunction(table);
+        if (copied) {
+            table.fill.forEach(part -> List.of(part).forEach(WasmInstruction::delete));
+        }
+
+        table.global.setImmutable(false);
+        table.global.setType(table.structure.getReference());
+        table.global.getInitialValue().clear();
+        table.global.getInitialValue().add(new WasmNullConstant(table.structure.getReference()));
+
+        for (WasmInstruction place : table.make) {
+            var check = new WasmInstructionList();
+            var missing = check.builder().getGlobal(table.global).isNull().conditional().getThenBlock();
+            if (copied) {
+                missing.builder().structNewDefault(table.structure).setGlobal(table.global);
+                for (WasmInstruction[] part : table.fill) {
+                    for (WasmInstruction instruction : part) {
+                        missing.add(copy(instruction));
+                        if (part[2] instanceof WasmCall && instruction instanceof WasmGetGlobal
+                                && ((WasmGetGlobal) instruction).getGlobal() == table.global) {
+                            // The helper wants to know that there is a table.
+                            missing.add(new WasmCast(table.structure.getNonNullReference()));
+                        }
+                    }
+                }
+            } else {
+                missing.builder().call(fill);
+            }
+            while (!check.isEmpty()) {
+                WasmInstruction instruction = check.getFirst();
+                instruction.delete();
+                place.insertPrevious(instruction);
+            }
+        }
+    }
+
+    private WasmFunction fillFunction(Table table) {
         String name = table.global.getName();
         name = name.substring(0, name.length() - "@vt".length());
 
@@ -177,20 +223,19 @@ public final class LazyTables {
             }
         }
         module.functions.add(fill);
+        return fill;
+    }
 
-        table.global.setImmutable(false);
-        table.global.setType(table.structure.getReference());
-        table.global.getInitialValue().clear();
-        table.global.getInitialValue().add(new WasmNullConstant(table.structure.getReference()));
-
-        for (WasmInstruction place : table.make) {
-            var check = new WasmInstructionList();
-            check.builder().getGlobal(table.global).isNull().conditional().getThenBlock().builder().call(fill);
-            while (!check.isEmpty()) {
-                WasmInstruction instruction = check.getFirst();
-                instruction.delete();
-                place.insertPrevious(instruction);
-            }
+    private static WasmInstruction copy(WasmInstruction instruction) {
+        if (instruction instanceof WasmGetGlobal get) {
+            return new WasmGetGlobal(get.getGlobal());
+        } else if (instruction instanceof WasmFunctionReference reference) {
+            return new WasmFunctionReference(reference.getFunction());
+        } else if (instruction instanceof WasmStructSet set) {
+            return new WasmStructSet(set.getType(), set.getFieldIndex());
+        } else if (instruction instanceof WasmCall call) {
+            return new WasmCall(call.getFunction());
         }
+        throw new IllegalStateException("Not part of a method table: " + instruction.getClass());
     }
 }
