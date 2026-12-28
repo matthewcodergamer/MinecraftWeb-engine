@@ -2,3 +2,4 @@
 title-phone phone game.html?wasm=1&touch=1&archive=keep
 world-phone phone game.html?wasm=1&touch=1&archive=keep&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
 world-plain plain game.html?wasm=1&touch=1&archive=keep&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
+
