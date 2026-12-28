@@ -57,6 +57,7 @@ public class WasmUsageCounter extends WasmDefaultInstructionVisitor implements W
 
     public void applyToModule(WasmModule module) {
         // The last steps before the module is written (MinecraftWeb-engine; the rest is TeaVM 0.16).
+        ShortTables.apply(module);
         LazyTables.apply(module);
         ClassHelpers.share(module);
         SameFunctions.merge(module);

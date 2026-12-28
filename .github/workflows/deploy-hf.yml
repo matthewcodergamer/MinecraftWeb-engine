@@ -82,18 +82,6 @@ jobs:
           cp build/ci/minecraft-java-edition-v26.3.wasm-runtime.js deploy/wasm/
           cp build/ci/minecraft-java-edition-v26.3-assets.bin deploy/resources/
 
-      # iPhones and iPads load the module in two parts (web/native/split.js): Safari needs several
-      # times a module's size, and iOS closes the page over that. Needs the names, so before the strip.
-      - name: Split the module for iPhones and iPads
-        run: |
-          set -euo pipefail
-          mkdir -p deploy/split
-          cargo build --release --manifest-path tools/wasmsplit/Cargo.toml
-          tools/wasmsplit/target/release/wasmsplit split deploy/wasm/minecraft-java-edition-v26.3.wasm \
-            tools/wasmsplit/used.bin deploy/split/named.wasm deploy/split/packages.bin 768
-          python3 scripts/strip_wasm_names.py deploy/split/named.wasm deploy/split/main.wasm
-          node -e "WebAssembly.compile(require('fs').readFileSync('deploy/split/main.wasm'), { builtins: ['js-string'] }).then(() => console.log('main module is valid'), (e) => { console.error(e); process.exit(1); })"
-
       - name: Strip debug names from the streaming module
         run: |
           set -euo pipefail
@@ -188,7 +176,7 @@ jobs:
           python3 scripts/pack_downloads.py web/play.html \
             deploy/module/minecraft-java-edition-v26.3.wasm \
             deploy/resources/minecraft-java-edition-v26.3-assets.bin \
-            deploy/downloads --split deploy/split/main.wasm deploy/split/packages.bin
+            deploy/downloads
           python3 - <<'PY'
           import os
           from huggingface_hub import HfApi

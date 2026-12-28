@@ -300,12 +300,11 @@
 <script src="native/natives.js?v=20261129a"></script>
 <script src="native/saves.js?v=20261223c"></script>
 <script>window.__mcSavesBoot = __mcSaves.boot();</script>
-<script src="native/server-link.js?v=20261228a"></script>
+<script src="native/server-link.js?v=20261223f"></script>
 <script src="native/sdl.js?v=20261223e"></script>
 <script src="native/shaders.js?v=20261223b"></script>
 <script src="native/stb.js?v=20261223b"></script>
-<script src="native/split.js?v=20261228b"></script>
-<script src="native/download.js?v=20261228a"></script>
+<script src="native/download.js?v=20261223b"></script>
 <script src="gpu/webgpu.js?v=20261223e"></script>
 <script src="gpu/webgl2.js?v=20261223e"></script>
 <script src="bridge.js"></script>
@@ -419,7 +418,34 @@ const bar = (f) => {
   if (el) el.style.width = Math.round(barValue * 100) + '%';
   if (window.mcBridge) mcBridge.setProgress(barValue, progressLabel);
 };
+// Safari can take the graphics away from a page that is still starting: the game then stops with
+// whatever drawing call came next. Before its first screen nothing is lost by starting over, so that
+// happens once by itself; after that the message says what it was.
+const graphicsGone = () => {
+  const gpu = window.__mcGPU;
+  return !!(gpu && (gpu.lost || (gpu.gl && gpu.gl.isContextLost())));
+};
+const startOver = () => {
+  if (window.__mcStartingOver) return true;
+  const boot = ' ' + ((window.__mc && window.__mc['boot-state']) || '');
+  if (/ level=true/.test(boot) || (/ overlay=null /.test(boot) && /screens\./.test(boot))) return false;
+  try {
+    if (Date.now() - (Number(sessionStorage.getItem('mw_graphics_retry')) || 0) < 600e3) return false;
+    sessionStorage.setItem('mw_graphics_retry', String(Date.now()));
+  } catch (e) { return false; /* nowhere to note it: it could go on forever */ }
+  window.__mcStartingOver = true;
+  console.warn('The browser stopped the graphics while the game was loading; starting over once');
+  msg('Starting over…');
+  let page = window;
+  try { if (window.parent.location.origin === location.origin) page = window.parent; } catch (e) { /* another site's frame */ }
+  page.location.reload();
+  return true;
+};
 const fail = (t) => {
+  if (graphicsGone()) {
+    if (startOver()) return;
+    if (!/graphics/.test(t)) t = 'The browser stopped the game\'s graphics. Close your other tabs and apps, then reload the page.';
+  }
   // The Java client can report a fatal error more than once (crash report +
   // shutdown path); keep the first message instead of stacking duplicates.
   if (window.__mc && window.__mc.failedShown) return;
@@ -440,6 +466,7 @@ Error.stackTraceLimit = 100;
 window.__mcVerbose = /[?&]verbose=1/.test(location.search);
 window.__mcLog = (lvl, text) => console.log('[' + lvl + '] ' + text);
 window.__mcExit = (status) => {
+  if (status && graphicsGone()) { fail('Minecraft exited (' + status + ')'); return; }
   msg('Minecraft exited (' + status + ')');
   const boot = document.getElementById('boot');
   if (boot) boot.style.display = 'flex';
@@ -474,7 +501,7 @@ let DL_WEIGHT_WASM = 111.9;
 packedDownloads.then((packed) => {
   if (!packed) return;
   DL_WEIGHT_ASSETS = packed.assets.size;
-  DL_WEIGHT_WASM = packed.wasm.size + (packed.code ? packed.code.size : 0);
+  DL_WEIGHT_WASM = packed.wasm.size;
 });
 /** Progress of one packed download; both run at once, so the text shows their sum. */
 const packedBytes = {};
@@ -821,11 +848,7 @@ async function loadWasmBrain() {
   const packed = await packedDownloads;
   if (packed) {
     try {
-      // The module alone, or its used part and the packages with the rest (native/split.js).
-      const got = [0, 0], size = [packed.wasm.size, packed.code ? packed.code.size : 0], progress = packedProgress('wasm');
-      const part = (i) => (bytes, all, cached) => { got[i] = bytes; progress(got[0] + got[1], size[0] + size[1], cached); };
-      const [module, code] = await Promise.all([__mcDownload.compile(packed.wasm, part(0)), packed.code ? __mcDownload.buffer(packed.code, part(1)) : null]);
-      if (code) { window.__mcSplitCode = code; __mcSplit.install(code); }
+      const module = await __mcDownload.compile(packed.wasm, packedProgress('wasm'));
       // TeaVM's loader compiles what it is given; hand it the module that is already compiled.
       const compile = WebAssembly.compile;
       WebAssembly.compile = function (given) {

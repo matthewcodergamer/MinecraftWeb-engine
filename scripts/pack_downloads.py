@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Write the gzip downloads the page prefers (see web/native/download.js).
 
-    python3 scripts/pack_downloads.py <play.html> <module.wasm> <assets.bin> <out-dir> [level] [--split <main.wasm> <packages>]
+    python3 scripts/pack_downloads.py <play.html> <module.wasm> <assets.bin> <out-dir> [level]
 
 Creates <out-dir>/packed/<hash>.wasm.gz, <hash>.assets.gz and <build>.json, where <build> is
 MC_BUILD from play.html and <hash> comes from the unpacked bytes: an archive that did not change
-keeps its name, and players keep their copy of it. --split adds the same module as split by
-tools/wasmsplit, which iPhones and iPads load instead (web/native/split.js).
+keeps its name, and players keep their copy of it.
 """
 import gzip
 import hashlib
@@ -33,15 +32,11 @@ def pack(source: Path, out: Path, suffix: str, level: int) -> dict:
 
 
 def main() -> int:
-    args, split = sys.argv[1:], None
-    if "--split" in args:
-        at = args.index("--split")
-        split, args = args[at + 1:at + 3], args[:at] + args[at + 3:]
-    if len(args) not in (4, 5) or split is not None and len(split) != 2:
+    if len(sys.argv) not in (5, 6):
         print(__doc__, file=sys.stderr)
         return 2
-    page, wasm, assets, root = (Path(arg) for arg in args[:4])
-    level = int(args[4]) if len(args) == 5 else 9
+    page, wasm, assets, root = (Path(arg) for arg in sys.argv[1:5])
+    level = int(sys.argv[5]) if len(sys.argv) == 6 else 9
     build = re.search(r"const MC_BUILD = '([A-Za-z0-9._-]+)'", page.read_text(encoding="utf-8"))
     if not build:
         raise SystemExit(f"no MC_BUILD in {page}")
@@ -52,8 +47,6 @@ def main() -> int:
         "wasm": pack(wasm, out, "wasm", level),
         "assets": pack(assets, out, "assets", level),
     }
-    if split:
-        manifest["split"] = {"wasm": pack(Path(split[0]), out, "wasm", level), "code": pack(Path(split[1]), out, "code", level)}
     (out / f"{build.group(1)}.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {out / (build.group(1) + '.json')}")
     return 0

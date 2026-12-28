@@ -231,7 +231,7 @@
       ? new URL(globalThis.__mcRuntimeUrl, location.href).href
       : new URL('minecraft-java-edition-v26.3.wasm-runtime.js', location.href).href;
     // The same copies (and cache-busting versions) of the helpers the page loaded.
-    const scripts = ['sched.js', 'heap.js', 'natives.js', 'saves.js', 'split.js'].map((name) => {
+    const scripts = ['sched.js', 'heap.js', 'natives.js', 'saves.js'].map((name) => {
       const tag = document.querySelector('script[src*="native/' + name + '"]');
       return tag ? tag.src : new URL(name, base).href;
     });
@@ -239,7 +239,6 @@
     worker.postMessage({
       t: 'init',
       module,
-      split: globalThis.__mcSplitCode || null,
       runtime,
       scripts,
       resources,

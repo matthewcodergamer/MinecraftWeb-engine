@@ -536,7 +536,6 @@ screen/Create World/Superflat flow plus audio pass in CI.
 | `HANDOFF.md` | Standalone copy-paste AI handoff prompt |
 | `tools/src/PortBuilder.java` | TeaVM driver |
 | `tools/src/PortTransformer.java`, `patches/rules.txt` | Compile-time bytecode adaptations |
-| `tools/wasmsplit`, `web/native/split.js` | Splits the module for iPhones and iPads: the functions that recorded play sessions used (`used.bin`, name hashes) load at once, the rest in small packages when first called |
 | `src/compat/java` | JDK gaps, TeaVM fixes, browser runtime (`mcport.rt`), library shims |
 | `src/compat/java/mcport/gpu/webgpu` | Java WebGPU backend (renderpearl) |
 | `web/gpu/webgpu.js` | WebGPU binding hot path, caches, transient uploads |

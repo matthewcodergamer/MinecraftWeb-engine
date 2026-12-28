@@ -48,6 +48,8 @@ public class PortTransformer implements ClassHolderTransformer {
     private static final Map<String, Integer> APPLIED = new HashMap<>();
     private static final java.util.Set<String> STUB_CLASSES = new java.util.HashSet<>();
     private static final Map<String, java.util.Set<MethodDescriptor>> STUBS = new HashMap<>();
+    /** Owner class -> method whose result goes through a static target(result) before it is returned. */
+    private static final Map<String, Map<MethodDescriptor, MethodReference>> RETURNS = new HashMap<>();
     /** Helper class -> static method (T owner) that reads a private field of T. */
     private static final Map<String, Map<MethodDescriptor, FieldReference>> GETTERS = new HashMap<>();
     /** Class -> int constant -> static method that supplies the number instead. */
@@ -95,6 +97,11 @@ public class PortTransformer implements ClassHolderTransformer {
                     MethodDescriptor desc = MethodDescriptor.parse(p[2]);
                     if (p[0].equals("GETTER")) {
                         GETTERS.computeIfAbsent(p[1], k -> new HashMap<>()).put(desc, new FieldReference(p[4], p[5]));
+                        continue;
+                    }
+                    if (p[0].equals("RETURN")) {
+                        RETURNS.computeIfAbsent(p[1], k -> new HashMap<>()).put(desc,
+                                new MethodReference(p[4], p[5], desc.getResultType(), desc.getResultType()));
                         continue;
                     }
                     boolean isStatic = p[0].endsWith("_STATIC");
@@ -167,6 +174,17 @@ public class PortTransformer implements ClassHolderTransformer {
                 }
                 getterBody(getter, rule.getValue());
                 count("GETTER " + cls.getName() + "." + rule.getKey());
+            }
+        }
+        Map<MethodDescriptor, MethodReference> returns = RETURNS.get(cls.getName());
+        if (returns != null) {
+            for (Map.Entry<MethodDescriptor, MethodReference> rule : returns.entrySet()) {
+                MethodHolder method = cls.getMethod(rule.getKey());
+                if (method == null || !wrapReturns(method, rule.getValue())) {
+                    throw new IllegalStateException("Required RETURN rule did not match: "
+                            + cls.getName() + "." + rule.getKey());
+                }
+                count("RETURN " + cls.getName() + "." + rule.getKey());
             }
         }
         Map<Integer, MethodReference> constants = CONSTANTS.get(cls.getName());
@@ -290,6 +308,32 @@ public class PortTransformer implements ClassHolderTransformer {
         for (String missing : pendingTraces) {
             System.out.println("TRACE_MISS " + cls.getName() + "." + missing);
         }
+    }
+
+    /** Every "return x" of the method becomes "return target(x)"; false when it never returns a value. */
+    private static boolean wrapReturns(MethodHolder method, MethodReference target) {
+        Program program = method.getProgram();
+        boolean found = false;
+        if (program == null) {
+            return false;
+        }
+        for (BasicBlock block : program.getBasicBlocks()) {
+            if (!(block.getLastInstruction() instanceof ExitInstruction)) {
+                continue;
+            }
+            ExitInstruction exit =
+                    (ExitInstruction) block.getLastInstruction();
+            InvokeInstruction invoke = new InvokeInstruction();
+            invoke.setType(InvocationType.SPECIAL);
+            invoke.setMethod(target);
+            invoke.setArguments(new Variable[] {exit.getValueToReturn()});
+            invoke.setReceiver(program.createVariable());
+            invoke.setLocation(exit.getLocation());
+            exit.insertPrevious(invoke);
+            exit.setValueToReturn(invoke.getReceiver());
+            found = true;
+        }
+        return found;
     }
 
     /** Every CONSTANT rule is required: a number that is not in the class any more stops the build. */

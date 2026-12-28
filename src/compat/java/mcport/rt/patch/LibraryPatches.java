@@ -16,6 +16,11 @@ public final class LibraryPatches {
         // Intentionally empty: debug memory tracking is not available in the browser runtime.
     }
 
+    /** ThreadingDetector's constructor: a check that never runs needs no semaphore and no lock. */
+    public static void noThreadDetector(net.minecraft.util.ThreadingDetector detector, String name) {
+        // Intentionally empty, see patches/rules.txt.
+    }
+
     /** ThreadingDetector.checkAndLock/checkAndUnlock: threads here never change over inside a block access. */
     public static void noThreadCheck(net.minecraft.util.ThreadingDetector detector) {
         // Intentionally empty, see patches/rules.txt.
