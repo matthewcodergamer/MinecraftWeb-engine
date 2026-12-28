@@ -28,7 +28,7 @@ jobs:
           export CHROME="$(command -v google-chrome)"
           cp .github/ci/oldworld.js site/; STEPS="${{ matrix.steps }}"; [ "$STEPS" = "@oldworld" ] && STEPS=$(grep -v '^#' .github/ci/oldworld.txt | tr -d '\n')
           UNTIL="(function(w){ var b=String((((w||{}).__mc)||{})['boot-state']||''); return ${{ matrix.q != '' }} ? window.__mc.javaStage==='world-level-and-player-ready' : /TitleScreen/.test(b) && /overlay=null/.test(b) && /loadFinished=true/.test(b); })((document.getElementById('mc-brain')||{}).contentWindow)"
-          python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.5${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
+          python3 scripts/cdp.py "${BASE}game.html?shaders=0&tutorial=0&rd=3&adaptive=0&scale=0.5&archive=keep${{ matrix.q }}" --window-size 960,540 --viewport 960x540 --dpr 1 --timeout 700 --soak-seconds 0 --walk-seconds 0 \
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --until-js "$UNTIL" \
             --shots "wait=3;$STEPS;js=(w.__f0=w.__mcWebGPU.frame,1);wait=6;expectjs=w.__mcWebGPU.frame>w.__f0+2@@20;js=String(w.__mc['boot-state']).slice(0,140)" > cdp.log 2>&1
           echo "exit $?"; grep -aE "MWIMG" cdp.log; grep -aiE "WebGPU: |gpu.{0,30}error|invalid|validation|uncaptured|destroyed" cdp.log | grep -av MWIMG | cut -c1-700 | sort | uniq -c | sort -rn | head -12; grep -aE "DATAFIX|OLDWORLD|CHECK|MEASURE|^JS |failed|Method not found|Class not found|NoSuchMethod|NoClassDef|FATAL|Unreported" cdp.log | cut -c1-400 | grep -av MWIMG | tail -40; echo ==== tail; tail -12 cdp.log | cut -c1-400; true
