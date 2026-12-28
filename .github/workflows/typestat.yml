@@ -15,7 +15,7 @@ jobs:
         with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
       - name: Cost of the types in Safari's engine
         run: |
-          mkdir -p v; python3 .github/ci/typevariants.py artifact/minecraft-java-edition-v26.3.wasm v | cut -c1-900
+          mkdir -p v; python3 .github/ci/typemerge.py artifact/minecraft-java-edition-v26.3.wasm v | cut -c1-900
           JSC=$(ls /System/Library/Frameworks/JavaScriptCore.framework/Versions/*/Helpers/jsc /System/Cryptexes/OS/System/Library/Frameworks/JavaScriptCore.framework/Versions/*/Helpers/jsc 2>/dev/null | head -1); echo "jsc $JSC"; sw_vers | tr '\n' ' '
           printf '\0asm\1\0\0\0' > v/0-empty.wasm
           for n in 1 2; do for f in v/*.wasm; do for m in compile run; do
