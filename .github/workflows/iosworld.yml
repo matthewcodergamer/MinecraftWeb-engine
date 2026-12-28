@@ -46,6 +46,8 @@ jobs:
           # WebKit hands variables that start with __XPC_ on to its page process.
           [ "$MODE" = heap ] || [ "$MODE" = stacks ] && export SIMCTL_CHILD___XPC_Malloc=1
           [ "$MODE" = stacks ] && export SIMCTL_CHILD___XPC_MallocStackLogging=lite
+          # Safari cleans its heap by how much memory the machine has; phone: as on a phone that allows 1.5 GB.
+          [ "$MODE" = phone ] && export SIMCTL_CHILD___XPC_JSC_forceRAMSize=1610612736
           sleep 2; python3 -u .github/ci/iosmem.py $UDID "http://127.0.0.1:8767/${{ matrix.url }}" 320 ${{ matrix.name }}
       - uses: actions/upload-artifact@v4
         if: always()
