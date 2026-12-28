@@ -19,6 +19,7 @@ import com.carrotsearch.hppc.ObjectIntHashMap;
 import com.carrotsearch.hppc.ObjectIntMap;
 import org.teavm.backend.wasm.model.WasmArray;
 import org.teavm.backend.wasm.model.WasmBlockType;
+import org.teavm.backend.wasm.model.WasmCollection;
 import org.teavm.backend.wasm.model.WasmCompositeType;
 import org.teavm.backend.wasm.model.WasmCompositeTypeVisitor;
 import org.teavm.backend.wasm.model.WasmFunction;
@@ -54,12 +55,15 @@ public class WasmUsageCounter extends WasmDefaultInstructionVisitor implements W
     private ObjectIntMap<WasmFunction> usagesByFunction = new ObjectIntHashMap<>();
     private ObjectIntMap<WasmGlobal> usagesByGlobals = new ObjectIntHashMap<>();
     private ObjectIntMap<WasmCompositeType> usagesByTypes = new ObjectIntHashMap<>();
+    private WasmCollection<WasmCompositeType> types;
 
     public void applyToModule(WasmModule module) {
         // The last steps before the module is written (MinecraftWeb-engine; the rest is TeaVM 0.16).
+        types = module.types;
         ShortTables.apply(module);
         LazyTables.apply(module);
         ClassHelpers.share(module);
+        SameTypes.share(module);
         SameFunctions.merge(module);
         ClassHelpers.joinCallers(module);
         for (var type : module.types) {
@@ -251,7 +255,8 @@ public class WasmUsageCounter extends WasmDefaultInstructionVisitor implements W
         }
     }
 
-    private void addUsage(WasmCompositeType type) {
+    private void addUsage(WasmCompositeType given) {
+        var type = types.canonical(given);
         var index = usagesByTypes.indexOf(type);
         if (index < 0) {
             usagesByTypes.put(type, 1);

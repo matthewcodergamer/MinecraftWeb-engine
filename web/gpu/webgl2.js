@@ -61,10 +61,13 @@
   // ------------------------------------------------------------------ heap staging
   // WebGL rejects views of a resizable ArrayBuffer (the native heap grows on demand), so heap bytes go
   // through one reused fixed buffer. With a fixed heap the bytes are passed directly.
+  const STAGE_KEEP = 4 << 20;
   let stage = new Uint8Array(1 << 20);
   function heapBytes(addr, n) {
     const h = H();
     if (!h.resizable) return new Uint8Array(h.buffer, addr, n);
+    // An atlas or a full terrain block is copied for its one upload; a buffer of that size stayed for good (32 MB).
+    if (n > STAGE_KEEP) return h.u8.slice(addr, addr + n);
     if (stage.length < n) {
       let cap = stage.length;
       while (cap < n) cap *= 2;

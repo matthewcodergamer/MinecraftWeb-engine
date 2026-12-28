@@ -271,7 +271,7 @@ public final class ClassHelpers {
                 continue;
             }
             all++;
-            WasmFunction method = calledMethod(caller);
+            WasmFunction method = calledMethod(module, caller);
             if (method == null || calls.getOrDefault(method, 0) != 1 || named.contains(method)
                     || calls.containsKey(caller) || method.getImportName() != null || method.getExportName() != null
                     || caller.getExportName() != null || method == module.getStartFunction()) {
@@ -293,7 +293,7 @@ public final class ClassHelpers {
         System.out.println("CLASS_HELPERS " + joined.size() + " of " + all + " callers joined with their method");
     }
 
-    private static WasmFunction calledMethod(WasmFunction caller) {
+    private static WasmFunction calledMethod(WasmModule module, WasmFunction caller) {
         List<WasmInstruction> code = new ArrayList<>();
         caller.getBody().forEach(code::add);
         var parameters = caller.getType().getParameterTypes();
@@ -308,12 +308,27 @@ public final class ClassHelpers {
         }
         WasmFunction method = call.getFunction();
         var own = method.getType().getParameterTypes();
-        if (own.size() != parameters.size() || !own.subList(1, own.size()).equals(parameters.subList(1, own.size()))
-                || !method.getType().getReturnTypes().equals(caller.getType().getReturnTypes())
+        if (own.size() != parameters.size() || !equal(module, own.subList(1, own.size()), parameters.subList(1, own.size()))
+                || !equal(module, method.getType().getReturnTypes(), caller.getType().getReturnTypes())
                 || method.getLocalVariables().size() < own.size()) {
             return null;
         }
         return method;
+    }
+
+    /** Whether the lists are the same types to the browser (see SameTypes). */
+    private static boolean equal(WasmModule module, List<? extends WasmType> a, List<? extends WasmType> b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (a.get(i) != b.get(i) && !(a.get(i) instanceof WasmType.CompositeReference x
+                    && b.get(i) instanceof WasmType.CompositeReference y && x.isNullable() == y.isNullable()
+                    && module.types.canonical(x.composite) == module.types.canonical(y.composite))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void join(WasmFunction caller, WasmFunction method) {
@@ -385,9 +400,12 @@ public final class ClassHelpers {
         }
         module.globals.forEach(g -> g.getInitialValue().forEach(i -> i.acceptVisitor(visitor)));
         module.tags.forEach(t -> used.add(t.getType()));
+        Set<WasmCompositeType> named = new HashSet<>(used);
+        used.clear();
+        named.forEach(t -> used.add(module.types.canonical(t)));
         module.types.forEach(t -> {
             if (t instanceof WasmFunctionType type) {
-                used.addAll(type.getSupertypes());
+                type.getSupertypes().forEach(t2 -> used.add(module.types.canonical(t2)));
             }
         });
         int before = module.types.size();

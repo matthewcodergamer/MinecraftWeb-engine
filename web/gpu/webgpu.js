@@ -355,6 +355,8 @@
   G.writeFromHeap = function (gbuf, dstOffset, srcAddr, n) {
     const h = H();
     if (!h.resizable) { G.queue.writeBuffer(gbuf, dstOffset, h.buffer, srcAddr, n); return; }
+    // A big one (an atlas, a terrain block) is copied once, so that no buffer of that size stays.
+    if (n > 4 << 20) { G.queue.writeBuffer(gbuf, dstOffset, h.u8.slice(srcAddr, srcAddr + n), 0, n); return; }
     if (!heapStage || heapStage.length < n) {
       let cap = heapStage ? heapStage.length : 1 << 20;
       while (cap < n) cap *= 2;
