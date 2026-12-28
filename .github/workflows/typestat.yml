@@ -13,14 +13,5 @@ jobs:
         run: echo "run=$(head -1 .github/ci/typestat.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
-      - env: { CHROME: /usr/bin/google-chrome }
-        run: |
-          bash scripts/stage_probe.sh > /dev/null 2>&1
-          python3 -m http.server 8766 --directory build/web > /dev/null 2>&1 &
-          sleep 2
-          timeout 700 python3 scripts/cdp.py "http://127.0.0.1:8766/game.html?wasm=1&adaptive=0&touch=1&scale=0.4&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page" \
-            --viewport 808x331 --dpr 2 --touch --emulate-focus --timeout 600 --soak-seconds 60 --soak-screenshot build/soak.png \
-            --preload-js "$(cat .github/ci/archivereads.js)" \
-            --actions "wait=window.__mc && document.body.classList.contains('java-ui')" --actions-timeout 500 \
-            --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" 2>&1 | grep -v "^MWIMG" > log.txt || true
-          grep "READS" log.txt | cut -c1-6000; tail -3 log.txt | cut -c1-300
+      - run: |
+          grep -aoE "com\.ibm\.icu\.[a-zA-Z.]+\.[A-Z][A-Za-z0-9]+" artifact/minecraft-java-edition-v26.3.wasm | sort | uniq -c | sort -rn | awk '{print $2"="$1}' | tr '\n' ' ' | fold -w 3000
