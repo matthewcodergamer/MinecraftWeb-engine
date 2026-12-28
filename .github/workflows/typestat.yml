@@ -14,4 +14,5 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
       - run: |
-          grep -aoE "com\.ibm\.icu\.[a-zA-Z.]+\.[A-Z][A-Za-z0-9]+" artifact/minecraft-java-edition-v26.3.wasm | sort | uniq -c | sort -rn | awk '{print $2"="$1}' | tr '\n' ' ' | fold -w 3000
+          node .github/ci/callers.js artifact/minecraft-java-edition-v26.3.wasm
+          python3 scripts/strip_wasm_names.py artifact/minecraft-java-edition-v26.3.wasm s.wasm; ls -l artifact s.wasm; gzip -9k artifact/*assets.bin; ls -l artifact
