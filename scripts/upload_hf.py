@@ -281,6 +281,7 @@ def main() -> int:
         ("gpu/webgl2.js", "gpu/webgl2.js"),
         ("native/server-link.js", "native/server-link.js"),
         ("native/saves.js", "native/saves.js"),
+        ("native/archive.js", "native/archive.js"),
         # Vorbis decoder for Safari on iPhone and iPad (native/audio.js).
         ("vendor/ogg-vorbis-decoder.min.js", "vendor/ogg-vorbis-decoder.min.js"),
         ("native/server-worker.js", "native/server-worker.js"),

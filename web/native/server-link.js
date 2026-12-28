@@ -136,12 +136,11 @@
       total += e[1];
     }
     const data = new Uint8Array(total);
-    const src = new Uint8Array(r.data);
     const index = {};
     let at = 0;
     for (const name of keep) {
       const e = r.index[name];
-      data.set(src.subarray(e[0], e[0] + e[1]), at);
+      data.set(r.read(e[0], e[1]), at);
       index[name] = [at, e[1]];
       at += e[1];
     }

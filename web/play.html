@@ -299,14 +299,15 @@
 <script src="native/heap.js?v=20261201b"></script>
 <script src="native/natives.js?v=20261129a"></script>
 <script src="native/saves.js?v=20261223c"></script>
+<script src="native/archive.js?v=20261228a"></script>
 <script>window.__mcSavesBoot = __mcSaves.boot();</script>
-<script src="native/server-link.js?v=20261223f"></script>
+<script src="native/server-link.js?v=20261228a"></script>
 <script src="native/sdl.js?v=20261223e"></script>
 <script src="native/shaders.js?v=20261223b"></script>
 <script src="native/stb.js?v=20261223b"></script>
 <script src="native/download.js?v=20261223b"></script>
-<script src="gpu/webgpu.js?v=20261223e"></script>
-<script src="gpu/webgl2.js?v=20261223e"></script>
+<script src="gpu/webgpu.js?v=20261228a"></script>
+<script src="gpu/webgl2.js?v=20261228a"></script>
 <script src="bridge.js"></script>
 <script src="touch.js?v=20261223a"></script>
 <script src="gamepad.js?v=20261223a"></script>
@@ -1011,9 +1012,11 @@ async function loadResources() {
   const sources = ['minecraft-java-edition-v26.3-assets.bin', HF_BASE + 'minecraft-java-edition-v26.3-assets.bin'];
   let buf = null;
   let lastError = null;
+  let again = null;
   const packed = await packedDownloads;
   if (packed) {
     try {
+      again = () => __mcDownload.buffer(packed.assets, () => {});
       buf = await __mcDownload.buffer(packed.assets, packedProgress('assets'));
     } catch (error) {
       console.warn('packed resource archive failed; loading the raw file', error);
@@ -1021,6 +1024,7 @@ async function loadResources() {
   }
   for (const source of buf ? [] : sources) {
     try {
+      again = () => fetch(source).then((answer) => answer.arrayBuffer());
       buf = await fetchWithProgress(source, 'Loading game resources', 0, 0.6, true);
       break;
     } catch (error) {
@@ -1041,7 +1045,8 @@ async function loadResources() {
     throw new Error('Minecraft resource archive is missing ICU4J zoneinfo64.res; rebuild with scripts/pack_resources.py');
   }
   console.log('[RESOURCE_PREFLIGHT] ICU4J timezone bundle present: ' + icuZoneInfo);
-  window.__mcResources = { index, data: buf };
+  window.__mcResources = __mcArchive.open(index, buf, again, sources);
+  if (params.get('archive') !== 'keep') __mcArchive.releaseWhenLoaded(__mcResources);
 }
 
 function showStats() {

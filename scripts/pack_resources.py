@@ -43,6 +43,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -188,6 +189,21 @@ def index_file_entries(mc_dir: Path, meta: dict, version: str) -> list[Entry]:
 
 
 
+# ICU4J's tables for one language, such as icudt78b/de_AT.res or icudt78b/curr/pt.res. The game itself
+# takes its texts from assets/minecraft/lang; ICU formats dates and numbers with the default language
+# (English here) and falls back to root.res for a language it has no table for.
+ICU_LANGUAGE = re.compile(r"[a-z]{2,3}(_[A-Za-z]{4})?(_([A-Z]{2}|[0-9]{3}))?(__?[A-Z0-9]+)?\.res")
+ICU_KEPT_LANGUAGES = ("en.res", "en_US.res", "en_001.res")
+
+
+def icu_unused(name: str) -> bool:
+    """Tables for other languages (21 of ICU's 27 MB), rules for ICU's Transliterator, stray classes."""
+    file = name.rsplit("/", 1)[-1]
+    if file.endswith(".class") or "/translit/" in name:
+        return True
+    return bool(ICU_LANGUAGE.fullmatch(file)) and file not in ICU_KEPT_LANGUAGES
+
+
 def icu_resource_entries(mc_dir: Path, meta: dict, already: set[str], temp_dir: Path) -> list[Entry]:
     """Expose ICU4J's bundled timezone/locale data through ClasspathResources.
 
@@ -210,7 +226,7 @@ def icu_resource_entries(mc_dir: Path, meta: dict, already: set[str], temp_dir: 
                     name = info.filename
                     if info.is_dir() or not name.startswith("com/ibm/icu/impl/data/"):
                         continue
-                    if name in already:
+                    if name in already or icu_unused(name):
                         continue
                     target = temp_dir / name
                     target.parent.mkdir(parents=True, exist_ok=True)

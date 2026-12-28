@@ -20,7 +20,7 @@ public final class ClasspathResources {
 
     @JSBody(params = "path", script = "var r = window.__mcResources; if (!r) return null;"
             + "var e = r.index[path]; if (!e) return null;"
-            + "return new Int8Array(r.data, e[0], e[1]);")
+            + "return r.read ? r.read(e[0], e[1]) : new Int8Array(r.data, e[0], e[1]);")
     private static native Int8Array lookup(String path);
 
     @JSBody(params = "path", script = "var r = window.__mcResources; return !!(r && r.index[path]);")
