@@ -256,6 +256,16 @@ jobs:
             throttle: "1"
             extra: "&server=page"
             shots: "@.github/ci/saves.txt"
+          # A world that says it is from an older version: the game builds its converter and opens it.
+          - name: saves-old
+            os: macos-latest
+            gpu: "1"
+            world: creative
+            seed: ""
+            tier: "1"
+            throttle: "1"
+            extra: "&server=page"
+            shots: "@.github/ci/oldworld.txt"
     name: ${{ matrix.name }}
     env:
       SKIP: ${{ github.event.inputs.only != '' && github.event.inputs.only != null && !contains(matrix.name, github.event.inputs.only) }}
@@ -296,7 +306,7 @@ jobs:
           set -euo pipefail
           mkdir -p build/web
           cp -R web/. build/web/
-          cp artifact/* build/web/
+          cp artifact/* .github/ci/oldworld.js build/web/
           if [ -f shader-pack/shader-pack.bin.gz ]; then cp shader-pack/shader-pack.bin.gz build/web/native/; fi
           ls -la build/web/minecraft-java-edition-v26.3*
 

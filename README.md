@@ -208,7 +208,23 @@ WASM→Vulkan translator** and no plan to add one: the native client needs a rea
   worlds, and Safari may do that itself after a week without a visit. `?saves=0` plays without storage.
 
 The `saves-*` scenarios of `perf-mac.yml` create a world in the menu, quit, open it again, reload the
-page, open it again and delete it, in the worker and on the page.
+page, open it again and delete it, in the worker and on the page. `saves-old` opens a world whose files
+say it is from an older version.
+
+### What keeps the memory low
+
+A phone closes a page that takes too much memory, and Safari needs about twice as much as Chrome for the
+same Java objects. So nothing stays in memory that is only needed for a moment:
+
+- The file archive leaves the page once the first screen is up (`web/native/archive.js`): the browser
+  keeps it as Blobs and the game reads 256 KB pieces when a world starts. If iOS drops them in the
+  background, the archive is taken from the download cache again. `?archive=keep` turns this off.
+- The converter for worlds of older versions is built when the first such world is opened
+  (`mcport.rt.patch.DataFixerPatches`), not at every start.
+- Classes the compiled program never tells apart share one Wasm type
+  (`tools/src/org/teavm/backend/wasm/optimization/SameTypes.java`). Safari keeps 4 to 5 KB for each type,
+  and lambdas alone made up more than half of 43,000.
+- Method tables, block model lists and structure templates are made or unpacked when they are used.
 
 The `playthrough` scenario of `perf-mac.yml` goes from a new world through the stronghold search, a
 Nether portal, the End, the dragon and the credits back home, and fails if a step does not happen.
