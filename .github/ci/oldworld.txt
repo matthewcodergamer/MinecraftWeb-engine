@@ -1,0 +1,10 @@
+cmd=/setblock 0 100 0 minecraft:diamond_block;expect=Changed the block;
+cmd=/give @s minecraft:golden_apple 7;expect=Gave 7;wait=3;
+key=Escape;expectscreen=PauseScreen@20;click=Save and Quit to Title@PauseScreen;
+expectscreen=TitleScreen@120;wait=4;
+js=w.fetch('/oldworld.js').then(r => r.text()).then(t => w.eval(t));
+expectjs=/^done/.test(w.__oldWorld)@@30;
+js=w.__oldWorld;
+click=Singleplayer@TitleScreen;expectscreen=SelectWorldScreen@30;wait=3;shot=old_list;
+click=P@SelectWorldScreen;wait=1;click=Play Selected World@SelectWorldScreen;
+wait=12;shot=old_question;js=String(w.__mc['boot-state']).slice(0,160)

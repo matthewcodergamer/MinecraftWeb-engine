@@ -12,13 +12,16 @@
       let ready = 0;
       const timer = setInterval(() => {
         const stage = window.__mc && __mc.javaStage;
-        if (!phase && document.body.classList.contains('java-ui')) phase = 1;
-        if (phase === 1 && stage === 'world-level-and-player-ready') { phase = 2; ready = performance.now(); }
+        if (!phase && /TitleScreen/.test(String((window.__mc || {})['boot-state']))) phase = 1;
+        if (phase < 2 && stage === 'world-level-and-player-ready') { phase = 2; ready = performance.now(); }
         if (ready && performance.now() - ready > 45000) {
           clearInterval(timer);
           ['while loading', 'title to world', 'in the world'].forEach((n, i) => console.log('[READS] ' + n + ' (' + reads[i].length + ' reads): ' + sum(new Set(reads[i]))));
           const early = new Set(reads[0]), late = new Set([...reads[1], ...reads[2]]);
           console.log('[READS] assets read after loading: ' + [...late].filter((n) => n.startsWith('assets/')).slice(0, 60).join(' '));
+          console.log('[READS] icu files read: ' + [...early, ...late].filter((n) => n.startsWith('com/')).map((n) => n.replace('com/ibm/icu/impl/data/', '') + ' ' + index[n][1]).join(', '));
+          console.log('[READS] realms: ' + Object.keys(index).filter((n) => n.startsWith('assets/realms') || n.startsWith('assets/indexes')).map((n) => n + ' ' + index[n][1] + (early.has(n) || late.has(n) ? ' READ' : '')).join(', '));
+          console.log('[READS] icu kinds: ' + JSON.stringify(Object.keys(index).filter((n) => n.startsWith('com/ibm')).reduce((o, n) => { const k = n.split('/').slice(5, -1).join('/') + '/*.' + n.split('.').pop(); (o[k] = o[k] || [0, 0])[0]++; o[k][1] += index[n][1]; return o; }, {})));
           console.log('[READS] never read: ' + sum(Object.keys(index).filter((n) => !early.has(n) && !late.has(n))));
         }
       }, 50);
