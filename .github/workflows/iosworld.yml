@@ -104,4 +104,4 @@ jobs:
             --preload-js "try { sessionStorage.setItem('mw_play_pass', String(Date.now())); } catch (e) {}" --actions "$ACT" --actions-timeout 700 \
             --until-js "window.__mc && (window.__mc.stage === 'failed' || window.__mc.javaStage === 'world-level-and-player-ready')" --shots "$(tr -d '\n' < .github/ci/record/$FILE.txt);wait=2;js=JSON.stringify(w.__mcSplitStats).slice(0,1500)" \
             --assert-js "window.__mc && window.__mc.stage !== 'failed'" > cdp.log 2>&1; code=$?
-          grep -aE "CHECK|^JS |failed|FATAL|assert |Error" cdp.log | grep -av MWIMG | cut -c1-400 | tail -70; grep -o 'GET /[^ ?]*packed/[^ ]*' server.log | sort | uniq -c; echo "exit $code"; exit $code
+          grep -aE "CHECK|^JS |failed|FATAL|assert |Error" cdp.log | grep -av MWIMG | cut -c1-400 | tail -70; grep -o 'GET /[^ ?]*packed/[^ ]*' server.log | sort | uniq -c; grep -q "packed/.*code.gz" server.log || { echo "THE SPLIT MODULE WAS NOT LOADED"; code=1; }; echo "exit $code"; exit $code
