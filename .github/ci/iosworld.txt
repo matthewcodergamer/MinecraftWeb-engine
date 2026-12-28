@@ -1,4 +1,4 @@
-52307636282
-title-phone phone game.html?wasm=1&touch=1&archive=keep
-world-phone phone game.html?wasm=1&touch=1&archive=keep&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
-world-plain plain game.html?wasm=1&touch=1&archive=keep&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
+52315487356
+title-phone phone game.html?wasm=1&touch=1
+world-phone phone game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
+world-phone2 phone game.html?wasm=1&touch=1&seed=8675309&name=CI8675309&type=normal&mode=survival&server=page
