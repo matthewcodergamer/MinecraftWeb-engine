@@ -6,6 +6,8 @@ usage: heap_by_class.py file.heapsnapshot [rows]
 HEAPCLASS lines: self size summed by node name. HEAPOWNER lines: every object's self size credited
 to the nearest object of a game or library class on its shortest path from the GC roots, so arrays,
 strings and hash nodes count for whoever keeps them. HEAPBUFFER lines: the large plain buffers.
+HEAPSAFARI lines: about what the Java objects take in Safari, where a reference has 8 bytes instead of 4,
+the header 16 instead of 8, and sizes go up in steps of 16; "held by" is the same credited to the owner.
 """
 import json
 import mmap
@@ -50,6 +52,15 @@ def main():
         print("HEAPCLASS {:8.1f} MB {:>10,}  {}".format(by[i] / 1048576, int(num[i]), strings[i][:110]))
     first = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(count, out=first[1:])
+    # One edge leads to the type; the others are references to something other than null.
+    java = np.array([s.endswith("(wasm)") for s in strings])[name]
+    safari = np.where(java, 16 + np.maximum(size - 8, 0) + 4 * np.maximum(count - 1, 0), 0)
+    safari = np.where(java, (safari + 15) // 16 * 16, 0)
+    safari = np.where(safari > 80, safari * 11 // 10, safari)
+    print("HEAPSAFARI {:,} Java objects: {:.1f} MB here, about {:.1f} MB in Safari".format(int(java.sum()), size[java].sum() / 1048576, safari.sum() / 1048576))
+    sb = np.bincount(name, weights=safari, minlength=len(strings))
+    for i in np.argsort(-sb)[:rows]:
+        print("HEAPSAFARI {:8.1f} MB {:>10,}  {}".format(sb[i] / 1048576, int(num[i]), strings[i][:110]))
     owner_name = np.array([bool(re.search(r"(?:^|[ $])(?:net|com|io|it|mcport|org)[.]", s[:200])) for s in strings])
     parent = np.full(n, -1, dtype=np.int64)
     parent[0] = 0
@@ -79,6 +90,9 @@ def main():
         size[(owner < 0) & (parent >= 0)].sum() / 1048576, size[parent < 0].sum() / 1048576))
     for i in np.argsort(-ob)[:rows]:
         print("HEAPOWNER {:8.1f} MB  {}".format(ob[i] / 1048576, strings[i][:120]))
+    so = np.bincount(owner[ok], weights=safari[ok], minlength=len(strings))
+    for i in np.argsort(-so)[:rows]:
+        print("HEAPSAFARI {:8.1f} MB held by {}".format(so[i] / 1048576, strings[i][:110]))
     # The large plain buffers, each with what leads to it: JavaScript objects have no game class.
     kinds = [i for i, s in enumerate(strings) if s in ("system / JSArrayBufferData", "system / ExternalStringData")]
     big = np.flatnonzero(np.isin(name, kinds) & (size > 256 * 1024))
