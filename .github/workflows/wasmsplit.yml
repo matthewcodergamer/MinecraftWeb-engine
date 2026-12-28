@@ -1,0 +1,19 @@
+name: Wasm split study (temporary)
+on:
+  push:
+    paths: [".github/ci/wasmsplit.txt"]
+permissions: { contents: read, actions: read }
+jobs:
+  stat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: in
+        run: echo "run=$(cat .github/ci/wasmsplit.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with: { name: minecraft-web-client, path: artifact, run-id: "${{ steps.in.outputs.run }}", github-token: "${{ github.token }}" }
+      - run: |
+          cargo build --release --manifest-path tools/wasmsplit/Cargo.toml 2>&1 | tail -1
+          W=$(find artifact -name '*.wasm' -size +20M | head -1); ls -la $W
+          tools/wasmsplit/target/release/wasmsplit stat $W

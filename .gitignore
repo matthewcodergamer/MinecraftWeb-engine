@@ -10,3 +10,6 @@ tools/lib/
 # Python bytecode cache
 __pycache__/
 *.pyc
+
+# Rust build output of the module splitter
+tools/wasmsplit/target/

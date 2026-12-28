@@ -1,0 +1,11 @@
+[package]
+name = "wasmsplit"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wasmparser = "0.264"
+wasm-encoder = { version = "0.264", features = ["wasmparser"] }
+
+[profile.release]
+debug = 1
