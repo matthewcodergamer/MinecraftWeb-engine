@@ -69,19 +69,22 @@
   } catch (e) { /* private mode */ }
   if (!MODES[scheme]) scheme = 'joystick';
 
-  // Geometry is measured from Bedrock screenshots of each mode and expressed in --u, 1% of the
-  // screen's short side, so every control keeps Bedrock's size and place on any phone. Bedrock
-  // draws the movement controls see-through over the world; the top bar is solid.
+  // Every control sits on one grid, so buttons and the spaces between them grow together on any
+  // screen: layout() sets the button size (--s), the distance from one button to the next (--step),
+  // the height of the line both thumbs rest on (--c), the margin from the side (--edge), the stick
+  // (--f), a D-pad cell (--d) and the top buttons (--t). --u is 1% of the screen's short side.
+  // Bedrock draws the movement controls see-through over the world; the top bar is solid.
   const css = `
   #mt { position: fixed; inset: 0; z-index: 40; touch-action: none; user-select: none; -webkit-user-select: none;
-    -webkit-touch-callout: none; display: none; --u: 3.9px; --k: 1; --sl: 0px; --sr: 0px; --sb: 0px; --st: 0px; }
+    -webkit-touch-callout: none; display: none; --u: 3.9px; --sl: 0px; --sr: 0px; --sb: 0px; --st: 0px;
+    --s: 56px; --step: 72px; --c: 130px; --edge: 16px; --f: 129px; --d: 57px; --t: 46px; }
   #mt.on { display: block; }
   #mt .scheme { display: none; }
   #mt[data-scheme="dpad"] .scheme.dpad, #mt[data-scheme="joystick"] .scheme.joystick,
   #mt[data-scheme="crosshair"] .scheme.crosshair { display: block; }
   #mt .b { position: absolute; touch-action: none; opacity: .5; }
   /* fingers land a little beside a button: the touch target is larger than the art */
-  #mt .scheme:not(.dpad) > .b::after, #mt-stick::after { content: ''; position: absolute; inset: -7%; }
+  #mt .scheme:not(.dpad) > .b::after, #mt-stick::after { content: ''; position: absolute; inset: -9%; }
   #mt-stick::after { inset: -14%; }
   #mt .b.pressed { opacity: .8; }
   #mt .b[hidden] { display: none; }
@@ -90,29 +93,25 @@
   #mt .b.faded { opacity: .28; }
   #mt .b.faded.lit { opacity: .7; }
   /* the stick: Bedrock's joystick_frame / joystick_knob, knob half the frame */
-  #mt-stick { position: absolute; display: none; touch-action: none; opacity: .4; }
-  #mt[data-scheme="joystick"] #mt-stick { display: block; left: calc(var(--sl) + var(--u) * 6.1); bottom: calc(var(--sb) + var(--u) * 13.9);
-    width: calc(var(--u) * var(--k) * 23.1); height: calc(var(--u) * var(--k) * 23.1); }
-  #mt[data-scheme="crosshair"] #mt-stick { display: block; left: calc(var(--sl) + var(--u) * 9); bottom: calc(var(--sb) + var(--u) * 10);
-    width: calc(var(--u) * 34); height: calc(var(--u) * 34); }
+  #mt-stick { position: absolute; display: none; touch-action: none; opacity: .4; left: calc(var(--sl) + var(--edge));
+    bottom: calc(var(--sb) + var(--c) - var(--f) / 2); width: var(--f); height: var(--f); }
+  #mt[data-scheme="joystick"] #mt-stick, #mt[data-scheme="crosshair"] #mt-stick { display: block; }
   #mt-stick > img { position: absolute; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
   #mt-stick > img.frame { inset: 0; width: 100%; height: 100%; }
   #mt-stick > img.knob { left: 25%; top: 25%; width: 50%; height: 50%; will-change: transform; }
-  #mt-dpad { position: absolute; left: calc(var(--sl) + var(--u) * 1.3); bottom: calc(var(--sb) + var(--u) * 7.4);
-    width: calc(var(--u) * 43.6); height: calc(var(--u) * 43.6); }
+  #mt-dpad { position: absolute; left: calc(var(--sl) + var(--edge) / 2); bottom: calc(var(--sb) + max(6px, var(--c) - var(--d) * 1.5));
+    width: calc(var(--d) * 3); height: calc(var(--d) * 3); }
   #mt-dpad .diag { display: none; }
   #mt-dpad.fwd .diag { display: block; }
-  /* the top bar: three solid Bedrock buttons at the top center */
-  #mt-top { position: absolute; top: var(--st); left: 50%; transform: translateX(-50%); display: flex; gap: calc(var(--u) * var(--k) * .7); }
-  #mt-top .t::after { content: ''; position: absolute; inset: 0 -4% -45%; }
-  #mt-top .t { position: relative; width: calc(var(--u) * var(--k) * 6.7); height: calc(var(--u) * var(--k) * 6.7); box-sizing: border-box;
-    background: #a1a5ae; border: max(1.5px, calc(var(--u) * .4)) solid #1c2333; border-radius: calc(var(--u) * .5);
-    box-shadow: inset 0 calc(var(--u) * -.7) 0 #6c717d; display: grid; place-items: center; touch-action: none; }
-  #mt-top .t.pressed { background: #8c909a; box-shadow: inset 0 calc(var(--u) * .5) 0 #6c717d; }
-  #mt-top .t > img { width: 66%; height: 66%; object-fit: contain; image-rendering: pixelated; pointer-events: none;
-    margin-top: calc(var(--u) * -.4); filter: brightness(0) saturate(100%) invert(12%) sepia(30%) saturate(900%) hue-rotate(190deg); }
-  /* comment.png is a white bubble with a dark outline: multiply keeps the outline and lets the gray through */
-  #mt-top .t > img.keep { filter: none; mix-blend-mode: multiply; }
+  /* the top bar: three solid Bedrock buttons at the top center, clear of the screen's edge */
+  #mt-top { position: absolute; top: calc(var(--st) + 6px); left: 50%; transform: translateX(-50%); display: flex;
+    gap: calc(var(--t) * .24); }
+  #mt-top .t::after { content: ''; position: absolute; inset: -6px -11% -45%; }
+  #mt-top .t { position: relative; width: var(--t); height: var(--t); box-sizing: border-box; background: #c6c6c6;
+    border: 2px solid #1b1b1b; border-radius: 3px; display: grid; place-items: center; touch-action: none;
+    box-shadow: inset 0 -4px 0 #7d7d7d, inset 0 2px 0 #f0f0f0, 0 1px 3px rgba(0,0,0,.35); }
+  #mt-top .t.pressed { background: #a2a2a2; box-shadow: inset 0 3px 0 #707070; }
+  #mt-top .t > svg { width: 26px; height: 26px; margin-top: -3px; fill: #222; pointer-events: none; }
   /* Bedrock's touch ring where the finger is in the tap-to-interact modes */
   #mt-ring { position: absolute; display: none; width: calc(var(--u) * 22); height: calc(var(--u) * 22); margin: calc(var(--u) * -11) 0 0 calc(var(--u) * -11);
     border: 2px solid rgba(255,255,255,.85); border-radius: 50%; box-sizing: border-box; pointer-events: none; }
@@ -120,7 +119,7 @@
   #mt-ring::after { content: ''; position: absolute; left: 50%; top: 50%; width: 0; height: 0; border-radius: 50%;
     background: rgba(255,255,255,.9); transform: translate(-50%, -50%); transition: width .3s linear, height .3s linear; }
   #mt-ring.hold::after { width: 42%; height: 42%; }
-  #mt-toast { position: absolute; left: 50%; top: calc(var(--st) + var(--u) * 13); transform: translateX(-50%); display: none;
+  #mt-toast { position: absolute; left: 50%; top: calc(var(--st) + var(--t) + 16px); transform: translateX(-50%); display: none;
     font: 400 calc(var(--u) * 3.6)/1 'Minecraft', monospace; color: #fff; text-shadow: 2px 2px 0 #3f3f3f;
     background: rgba(0,0,0,.6); padding: calc(var(--u) * 1.4) calc(var(--u) * 2); white-space: nowrap; pointer-events: none; }
   #mt-toast.on { display: block; }
@@ -131,7 +130,7 @@
   #mt-inv.pressed { background: rgba(255,255,255,.35); }
   #mt-inv > img { width: 62%; height: auto; image-rendering: pixelated; pointer-events: none; }
   /* Bedrock's contextual button above the hotbar */
-  #mt-act { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 calc(var(--u) * 5); height: calc(var(--u) * var(--k) * 8.2);
+  #mt-act { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 calc(var(--u) * 5); height: calc(var(--s) * .85);
     display: grid; place-items: center; font: 400 max(13px, calc(var(--u) * 3.8))/1 'Minecraft', monospace; color: #1c1c1c;
     background: #c6c6c6; border: max(1.5px, calc(var(--u) * .4)) solid #1c1c1c;
     box-shadow: inset 0 calc(var(--u) * -.8) 0 #8b8b8b, inset 0 calc(var(--u) * .4) 0 #f2f2f2; opacity: .85; }
@@ -157,16 +156,31 @@
   // Every button face is a Bedrock texture (name.png / name_pressed.png, 22x22).
   const art = (name) => '<img class="art" src="' + ART + name + '.png" data-idle="' + ART + name + '.png" data-pressed="'
     + ART + name + '_pressed.png" alt="" draggable="false">';
-  const box = (g) => 'style="width:calc(var(--u)*var(--k)*' + g.s + ');height:calc(var(--u)*var(--k)*' + g.s + ');'
-    + 'right:calc(var(--sr) + var(--u)*' + g.r + ');bottom:calc(var(--sb) + var(--u)*' + g.b + ')"';
+  // A button's place: col 0 is the column at the right edge and 1 the one beside it, row counts
+  // button steps up from the line the thumbs rest on, m makes it larger.
+  const box = (g) => {
+    const size = 'calc(var(--s) * ' + (g.m || 1) + ')', half = 'var(--s) * ' + (g.m || 1) / 2;
+    return 'style="width:' + size + ';height:' + size + ';'
+      + 'right:calc(var(--sr) + var(--edge) + var(--s) / 2 + var(--step) * ' + g.col + ' - ' + half + ');'
+      + 'bottom:calc(var(--sb) + var(--c) + var(--step) * ' + g.row + ' - ' + half + ')"';
+  };
   const btn = (attrs, g, inner, label) => {
     const extra = /class="([^"]*)"/.exec(attrs);
     return '<div class="b' + (extra ? ' ' + extra[1] : '') + '" ' + attrs.replace(/\s*class="[^"]*"/, '') + ' aria-label="'
       + label + '" ' + box(g) + '>' + inner + '</div>';
   };
-  const dp = (col, row) => 'style="left:calc(var(--u)*' + (col * 14.6) + ');top:calc(var(--u)*' + (row * 14.6)
-    + ');width:calc(var(--u)*13.8);height:calc(var(--u)*13.8)"';
-  const top = (attrs, icon, label, cls) => '<div class="t" ' + attrs + ' aria-label="' + label + '"><img' + (cls ? ' class="' + cls + '"' : '') + ' src="' + ART + icon + '" alt="" draggable="false"></div>';
+  const dp = (col, row) => 'style="left:calc(var(--d) * ' + col + ');top:calc(var(--d) * ' + row
+    + ');width:calc(var(--d) * .945);height:calc(var(--d) * .945)"';
+  // The top buttons' pictures, drawn on a 13 by 13 pixel grid so they stay sharp: an eye for the
+  // camera, a speech bubble for chat and three bars for the menu.
+  const ICONS = {
+    view: 'M4 0h5v1H4zM2 1h2v1H2zM9 1h2v1H9zM1 2h1v1H1zM11 2h1v1h-1zM0 3h1v1H0zM12 3h1v1h-1zM1 4h1v1H1zM11 4h1v1h-1z'
+      + 'M2 5h2v1H2zM9 5h2v1H9zM4 6h5v1H4zM5 2h3v1H5zM4 3h5v1H4zM5 4h3v1H5z',
+    chat: 'M1 1h9v1H1zM0 2h1v5H0zM10 2h1v5h-1zM1 7h2v1H1zM5 7h5v1H5zM2 8h1v3H2zM3 9h1v1H3zM4 8h1v1H4zM2 4h1v1H2zM5 4h1v1H5zM8 4h1v1H8z',
+    menu: 'M1 1h9v2H1zM1 5h9v2H1zM1 9h9v2H1z',
+  };
+  const top = (attrs, icon, label) => '<div class="t" ' + attrs + ' aria-label="' + label + '"><svg viewBox="' + (icon === 'view' ? '0 -3 13 13' : '-1 -1 13 13') + '" '
+    + 'shape-rendering="crispEdges"><path d="' + ICONS[icon] + '"/></svg></div>';
 
   const SHIELD = '<img class="art" src="' + ART + 'joystick_knob.png" alt="" draggable="false">'
     + '<img class="glyph" src="' + ART + 'shield_glyph.png" alt="" draggable="false">';
@@ -179,10 +193,10 @@
     '<img class="knob" src="' + ART + 'joystick_knob.png" alt="" draggable="false"></div>' +
     // ---- Joystick & tap to interact: sprint beside the jump / sneak column
     '<div class="scheme joystick">' +
-    btn('data-role="jump" data-keys="Space"', { s: 9.3, r: 5, b: 45.9 }, art('jump'), 'Jump') +
-    btn('data-role="sneak" data-toggle="ShiftLeft"', { s: 9.3, r: 5, b: 31.5 }, art('sneak'), 'Sneak') +
-    btn('data-role="sprint" data-toggle="ControlLeft"', { s: 9.3, r: 19.9, b: 38.3 }, art('sprint'), 'Sprint') +
-    btn('data-role="shield" data-mouse="2"', { s: 9.3, r: 19.9, b: 23.4 }, SHIELD, 'Block with the shield') +
+    btn('data-role="jump" data-keys="Space"', { col: 0, row: .5 }, art('jump'), 'Jump') +
+    btn('data-role="sneak" data-toggle="ShiftLeft"', { col: 0, row: -.5 }, art('sneak'), 'Sneak') +
+    btn('data-role="sprint" data-toggle="ControlLeft"', { col: 1, row: 0 }, art('sprint'), 'Sprint') +
+    btn('data-role="shield" data-mouse="2"', { col: 1, row: -1 }, SHIELD, 'Block with the shield') +
     '</div>' +
     // ---- D-Pad & tap to interact: the D-pad (sneak in the middle) and jump
     '<div id="mt-dpad" class="scheme dpad">' +
@@ -195,23 +209,23 @@
     '  <div class="b" data-keys="KeyS" ' + dp(1, 2) + '>' + art('down') + '</div>' +
     '</div>' +
     '<div class="scheme dpad">' +
-    btn('data-role="jump" data-keys="Space"', { s: 13.8, r: 6.6, b: 22 }, art('jump'), 'Jump') +
-    btn('data-role="shield" data-mouse="2"', { s: 9.3, r: 9, b: 46 }, SHIELD, 'Block with the shield') +
+    btn('data-role="jump" data-keys="Space"', { col: 0, row: 0, m: 1.35 }, art('jump'), 'Jump') +
+    btn('data-role="shield" data-mouse="2"', { col: 0, row: 1.25 }, SHIELD, 'Block with the shield') +
     '</div>' +
     // ---- Joystick & aim crosshair: attack and interact act on the crosshair
     '<div class="scheme crosshair">' +
-    btn('data-role="jump" data-keys="Space"', { s: 12, r: 5.8, b: 62.3 }, art('jump'), 'Jump') +
-    btn('data-role="sneak" data-toggle="ShiftLeft"', { s: 12, r: 5.8, b: 44.2 }, art('sneak'), 'Sneak') +
-    btn('data-mouse="2"', { s: 12, r: 5.8, b: 26 }, art('interact'), 'Interact') +
-    btn('data-mouse="0"', { s: 12, r: 24, b: 35 }, art('attack'), 'Attack') +
-    btn('data-role="sprint" data-toggle="ControlLeft" class="faded"', { s: 12, r: 24, b: 53.3 }, art('sprint'), 'Sprint') +
+    btn('data-role="jump" data-keys="Space"', { col: 0, row: 1 }, art('jump'), 'Jump') +
+    btn('data-role="sneak" data-toggle="ShiftLeft"', { col: 0, row: 0 }, art('sneak'), 'Sneak') +
+    btn('data-mouse="2"', { col: 0, row: -1 }, art('interact'), 'Interact') +
+    btn('data-mouse="0"', { col: 1, row: -.5 }, art('attack'), 'Attack') +
+    btn('data-role="sprint" data-toggle="ControlLeft" class="faded"', { col: 1, row: .5 }, art('sprint'), 'Sprint') +
     '</div>' +
     // ---- top bar (Bedrock: emote, chat, menu). Java has no emotes, so the first button
-    // switches the camera perspective (F5); holding the menu button changes the control mode.
+    // switches the camera view (F5); holding the menu button changes the control mode.
     '<div id="mt-top">' +
-    top('data-tap="F5"', 'dr_body.png', 'Perspective') +
-    top('data-tap="KeyT"', 'chat_bubble.png', 'Chat', 'keep') +
-    top('id="mt-pause"', 'menu_threebars.png', 'Menu') +
+    top('data-tap="F5"', 'view', 'Camera view') +
+    top('data-tap="KeyT"', 'chat', 'Chat') +
+    top('id="mt-pause"', 'menu', 'Menu') +
     '</div>' +
     '<div id="mt-inv" data-tap="KeyE" aria-label="Inventory"><img src="' + ART + 'more_dots.png" alt="" draggable="false"></div>' +
     '<div id="mt-act" data-mouse="2" hidden>Interact</div>' +
@@ -284,9 +298,17 @@
       el.style.setProperty('--sl', sl + 'px');
     }
     root.style.setProperty('--u', (short / 100).toFixed(2) + 'px');
-    // On a phone the measured proportions make 31-38 px buttons. Grow the column and the stick so the
-    // smallest button is about 48 px, as far as the gaps between them allow.
-    root.style.setProperty('--k', Math.max(1, Math.min(1.45, 48 / (short / 100 * 9.3))).toFixed(3));
+    // Buttons are at least 48 px (a thumb) with a gap of 30% of a button between them.
+    const btnSize = Math.round(Math.max(48, Math.min(72, short * 0.158)));
+    const step = Math.round(btnSize * 1.3);
+    const set = (name, v) => root.style.setProperty(name, Math.round(v) + 'px');
+    set('--s', btnSize);
+    set('--step', step);
+    set('--c', Math.max(step * 1.5 + 6, Math.min(190, short * 0.36)));
+    set('--edge', Math.max(14, Math.min(30, short * 0.05)));
+    set('--f', btnSize * 2.3);
+    set('--d', Math.max(btnSize, short * 0.146));
+    set('--t', Math.max(40, Math.min(52, short * 0.132)));
     const canvas = sdl() && sdl().canvas;
     const cw = canvas && canvas.clientWidth ? canvas.clientWidth : innerWidth;
     const ch = canvas && canvas.clientHeight ? canvas.clientHeight : innerHeight;
@@ -295,9 +317,9 @@
     const s = guiScale(fw, fh) * (cw / fw);       // CSS px per GUI px
     hotbar = { w: 182 * s, h: 22 * s, slot: 20 * s, x: (cw - 182 * s) / 2, y: ch - 22 * s };
     const inv = root.querySelector('#mt-inv'), act = root.querySelector('#mt-act');
-    const size = Math.max(22 * s, 26);
+    const size = Math.max(22 * s, 34);
     inv.style.width = inv.style.height = size + 'px';
-    inv.style.left = Math.min(cw - size - 2, hotbar.x + hotbar.w + 2 * s) + 'px';
+    inv.style.left = Math.min(cw - size - 2, hotbar.x + hotbar.w + 5 * s) + 'px';
     inv.style.top = (ch - size) + 'px';
     act.style.bottom = (innerHeight - ch + 62 * s) + 'px';   // above the hearts and the item name
   }

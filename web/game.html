@@ -3269,8 +3269,9 @@
     mcBridge.state.onJavaReady = () => { state.javaReady = true; state.java = 1; progress(); };
     mcBridge.state.onError = (text) => {
       // A late crash must not yank an already-playing session back to the
-      // error screen.
-      if (state.done) { console.warn('Java after boot: ' + text); return; }
+      // error screen. (With Java drawing the screen, state.done is never set:
+      // javaUiLive is what says the game is up.)
+      if (state.done || state.javaUiLive) { console.warn('Java after boot: ' + text); return; }
       fail(new Error('Java: ' + text));
     };
 
