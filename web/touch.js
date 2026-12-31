@@ -105,14 +105,12 @@
   #mt-dpad .diag { display: none; }
   #mt-dpad.fwd .diag { display: block; }
   /* the top bar: three solid Bedrock buttons at the top center, clear of the screen's edge */
-  #mt-top { position: absolute; top: calc(var(--st) + 4px); left: 50%; transform: translateX(-50%); display: flex;
+  #mt-top { position: absolute; top: calc(var(--st) + 2px); left: 50%; transform: translateX(-50%); display: flex;
     gap: calc(var(--t) * .14); }
   #mt-top .t::after { content: ''; position: absolute; inset: -4px -7% -45%; }
-  #mt-top .t { position: relative; width: var(--t); height: var(--t); box-sizing: border-box; background: rgba(146,146,146,.92);
-    border: 2px solid #141414; border-radius: 3px; display: grid; place-items: center; touch-action: none;
-    box-shadow: inset 0 -4px 0 #565656, inset 0 2px 0 #c2c2c2; }
-  #mt-top .t.pressed { background: #6e6e6e; box-shadow: inset 0 3px 0 #4a4a4a; }
-  #mt-top .t > svg { width: 26px; height: 26px; margin-top: -3px; fill: #141414; pointer-events: none; }
+  #mt-top .t { position: relative; width: var(--t); height: var(--t); touch-action: none; }
+  #mt-top .t > img { display: block; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; -webkit-user-drag: none; }
+  #mt-top .t.pressed > img { filter: brightness(.65); }
   /* Bedrock's touch ring where the finger is in the tap-to-interact modes */
   #mt-ring { position: absolute; display: none; width: calc(var(--u) * 22); height: calc(var(--u) * 22); margin: calc(var(--u) * -11) 0 0 calc(var(--u) * -11);
     border: 2px solid rgba(255,255,255,.85); border-radius: 50%; box-sizing: border-box; pointer-events: none; }
@@ -175,16 +173,9 @@
   };
   const dp = (col, row) => 'style="left:calc(var(--d) * ' + col + ');top:calc(var(--d) * ' + row
     + ');width:var(--d);height:var(--d)"';
-  // The top buttons' pictures, drawn on a 13 by 13 pixel grid so they stay sharp: an eye for the
-  // camera, a speech bubble for chat and three bars for the menu.
-  const ICONS = {
-    view: 'M4 0h5v1H4zM2 1h2v1H2zM9 1h2v1H9zM1 2h1v1H1zM11 2h1v1h-1zM0 3h1v1H0zM12 3h1v1h-1zM1 4h1v1H1zM11 4h1v1h-1z'
-      + 'M2 5h2v1H2zM9 5h2v1H9zM4 6h5v1H4zM5 2h3v1H5zM4 3h5v1H4zM5 4h3v1H5z',
-    chat: 'M1 1h9v1H1zM0 2h1v5H0zM10 2h1v5h-1zM1 7h2v1H1zM5 7h5v1H5zM2 8h1v3H2zM3 9h1v1H3zM4 8h1v1H4zM2 4h1v1H2zM5 4h1v1H5zM8 4h1v1H8z',
-    menu: 'M1 1h9v2H1zM1 5h9v2H1zM1 9h9v2H1z',
-  };
-  const top = (attrs, icon, label) => '<div class="t" ' + attrs + ' aria-label="' + label + '"><svg viewBox="' + (icon === 'view' ? '0 -3 13 13' : '-1 -1 13 13') + '" '
-    + 'shape-rendering="crispEdges"><path d="' + ICONS[icon] + '"/></svg></div>';
+  // The top buttons are Bedrock's own, each a whole 18x18 button from its gui.png: emote, chat, menu.
+  const top = (attrs, name, label) => '<div class="t" ' + attrs + ' aria-label="' + label + '"><img src="' + ART + name
+    + '.png" alt="" draggable="false"></div>';
 
   const SHIELD = '<img class="art" src="' + ART + 'joystick_knob.png" alt="" draggable="false">'
     + '<img class="glyph" src="' + ART + 'shield_glyph.png" alt="" draggable="false">';
@@ -227,9 +218,9 @@
     // ---- top bar (Bedrock: emote, chat, menu). Java has no emotes, so the first button
     // switches the camera view (F5); holding the menu button changes the control mode.
     '<div id="mt-top">' +
-    top('data-tap="F5"', 'view', 'Camera view') +
-    top('data-tap="KeyT"', 'chat', 'Chat') +
-    top('id="mt-pause"', 'menu', 'Menu') +
+    top('data-tap="F5"', 'top_emote', 'Camera view') +
+    top('data-tap="KeyT"', 'top_chat', 'Chat') +
+    top('id="mt-pause"', 'top_menu', 'Menu') +
     '</div>' +
     '<div id="mt-inv" data-tap="KeyE" aria-label="Inventory"><img src="' + ART + 'more_dots.png" alt="" draggable="false"></div>' +
     '<div id="mt-act" data-mouse="2" hidden>Interact</div>' +
@@ -319,7 +310,9 @@
     set('--edge', Math.max(14, Math.min(30, short * 0.05)));
     set('--f', btnSize * 2.3);
     set('--d', Math.max(btnSize * 1.1, short * 0.16));
-    set('--t', Math.max(40, Math.min(52, short * 0.132)));
+    // whole device pixels per texture pixel, so the 18x18 art stays crisp
+    const dpr = window.devicePixelRatio || 1;
+    root.style.setProperty('--t', (18 * Math.round(Math.max(36, Math.min(48, short * 0.118)) * dpr / 18) / dpr) + 'px');
     const canvas = sdl() && sdl().canvas;
     const cw = canvas && canvas.clientWidth ? canvas.clientWidth : innerWidth;
     const ch = canvas && canvas.clientHeight ? canvas.clientHeight : innerHeight;
