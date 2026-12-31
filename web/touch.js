@@ -101,17 +101,18 @@
   #mt-stick > img.knob { left: 25%; top: 25%; width: 50%; height: 50%; will-change: transform; }
   #mt-dpad { position: absolute; left: calc(var(--sl) + var(--edge) / 2); bottom: calc(var(--sb) + max(6px, var(--c) - var(--d) * 1.5));
     width: calc(var(--d) * 3); height: calc(var(--d) * 3); }
+  #mt-dpad .b > img.art { inset: 7%; width: 86%; height: 86%; }
   #mt-dpad .diag { display: none; }
   #mt-dpad.fwd .diag { display: block; }
   /* the top bar: three solid Bedrock buttons at the top center, clear of the screen's edge */
-  #mt-top { position: absolute; top: calc(var(--st) + 6px); left: 50%; transform: translateX(-50%); display: flex;
-    gap: calc(var(--t) * .24); }
-  #mt-top .t::after { content: ''; position: absolute; inset: -6px -11% -45%; }
-  #mt-top .t { position: relative; width: var(--t); height: var(--t); box-sizing: border-box; background: #c6c6c6;
-    border: 2px solid #1b1b1b; border-radius: 3px; display: grid; place-items: center; touch-action: none;
-    box-shadow: inset 0 -4px 0 #7d7d7d, inset 0 2px 0 #f0f0f0, 0 1px 3px rgba(0,0,0,.35); }
-  #mt-top .t.pressed { background: #a2a2a2; box-shadow: inset 0 3px 0 #707070; }
-  #mt-top .t > svg { width: 26px; height: 26px; margin-top: -3px; fill: #222; pointer-events: none; }
+  #mt-top { position: absolute; top: calc(var(--st) + 4px); left: 50%; transform: translateX(-50%); display: flex;
+    gap: calc(var(--t) * .14); }
+  #mt-top .t::after { content: ''; position: absolute; inset: -4px -7% -45%; }
+  #mt-top .t { position: relative; width: var(--t); height: var(--t); box-sizing: border-box; background: rgba(146,146,146,.92);
+    border: 2px solid #141414; border-radius: 3px; display: grid; place-items: center; touch-action: none;
+    box-shadow: inset 0 -4px 0 #565656, inset 0 2px 0 #c2c2c2; }
+  #mt-top .t.pressed { background: #6e6e6e; box-shadow: inset 0 3px 0 #4a4a4a; }
+  #mt-top .t > svg { width: 26px; height: 26px; margin-top: -3px; fill: #141414; pointer-events: none; }
   /* Bedrock's touch ring where the finger is in the tap-to-interact modes */
   #mt-ring { position: absolute; display: none; width: calc(var(--u) * 22); height: calc(var(--u) * 22); margin: calc(var(--u) * -11) 0 0 calc(var(--u) * -11);
     border: 2px solid rgba(255,255,255,.85); border-radius: 50%; box-sizing: border-box; pointer-events: none; }
@@ -126,7 +127,7 @@
   /* the inventory button closes Bedrock's hotbar; layout() puts it beside the one Java draws */
   #mt-inv { position: absolute; background: rgba(0,0,0,.42); border: max(1px, calc(var(--u) * .3)) solid rgba(0,0,0,.75);
     box-shadow: inset 0 0 0 max(1px, calc(var(--u) * .3)) rgba(198,198,198,.55); box-sizing: border-box; display: grid; place-items: center; }
-  #mt-inv::after { content: ''; position: absolute; inset: -30% -35% 0 0; }
+  #mt-inv::after { content: ''; position: absolute; inset: -40% -45% 0 0; }
   #mt-inv.pressed { background: rgba(255,255,255,.35); }
   #mt-inv > img { width: 62%; height: auto; image-rendering: pixelated; pointer-events: none; }
   /* Bedrock's contextual button above the hotbar */
@@ -147,6 +148,9 @@
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); touch-action: manipulation; }
   #mt-kbd.on { display: grid; }
   #mt-kbd img { width: 34px; height: auto; image-rendering: pixelated; pointer-events: none; }
+  #mt-fps { position: fixed; z-index: 41; left: calc(var(--sl, 0px) + 8px); bottom: calc(var(--sb, 0px) + 6px); display: none;
+    font: 600 12px/1 system-ui, sans-serif; color: #fff; background: rgba(0,0,0,.6); padding: 5px 7px; pointer-events: none; }
+  #mt-fps.on { display: block; }
   #mt-text { position: fixed; left: -1000px; top: 0; width: 10px; height: 10px; opacity: 0; font-size: 16px; }
   `;
   const style = document.createElement('style');
@@ -170,7 +174,7 @@
       + label + '" ' + box(g) + '>' + inner + '</div>';
   };
   const dp = (col, row) => 'style="left:calc(var(--d) * ' + col + ');top:calc(var(--d) * ' + row
-    + ');width:calc(var(--d) * .945);height:calc(var(--d) * .945)"';
+    + ');width:var(--d);height:var(--d)"';
   // The top buttons' pictures, drawn on a 13 by 13 pixel grid so they stay sharp: an eye for the
   // camera, a speech bubble for chat and three bars for the menu.
   const ICONS = {
@@ -209,7 +213,7 @@
     '  <div class="b" data-keys="KeyS" ' + dp(1, 2) + '>' + art('down') + '</div>' +
     '</div>' +
     '<div class="scheme dpad">' +
-    btn('data-role="jump" data-keys="Space"', { col: 0, row: 0, m: 1.35 }, art('jump'), 'Jump') +
+    btn('data-role="jump" data-keys="Space"', { col: 0, row: 0 }, art('jump'), 'Jump') +
     btn('data-role="shield" data-mouse="2"', { col: 0, row: 1.25 }, SHIELD, 'Block with the shield') +
     '</div>' +
     // ---- Joystick & aim crosshair: attack and interact act on the crosshair
@@ -248,7 +252,14 @@
   text.setAttribute('autocorrect', 'off');
   text.setAttribute('enterkeyhint', 'done');
 
+  // The last minute of frame rates while playing; the pause screen shows them.
+  const fpsEl = document.createElement('div');
+  fpsEl.id = 'mt-fps';
+  const rates = [];
+  let ratedAt = 0;
+
   function mount() {
+    document.body.appendChild(fpsEl);
     document.body.appendChild(root);
     document.body.appendChild(kbd);
     document.body.appendChild(closeBtn);
@@ -291,7 +302,7 @@
   function layout() {
     const short = Math.min(innerWidth, innerHeight);
     const [st, sr, sb, sl] = insets();
-    for (const el of [root, kbd, closeBtn]) {
+    for (const el of [root, kbd, closeBtn, fpsEl]) {
       el.style.setProperty('--st', st + 'px');
       el.style.setProperty('--sr', sr + 'px');
       el.style.setProperty('--sb', sb + 'px');
@@ -307,7 +318,7 @@
     set('--c', Math.max(step * 1.5 + 6, Math.min(190, short * 0.36)));
     set('--edge', Math.max(14, Math.min(30, short * 0.05)));
     set('--f', btnSize * 2.3);
-    set('--d', Math.max(btnSize, short * 0.146));
+    set('--d', Math.max(btnSize * 1.1, short * 0.16));
     set('--t', Math.max(40, Math.min(52, short * 0.132)));
     const canvas = sdl() && sdl().canvas;
     const cw = canvas && canvas.clientWidth ? canvas.clientWidth : innerWidth;
@@ -317,9 +328,9 @@
     const s = guiScale(fw, fh) * (cw / fw);       // CSS px per GUI px
     hotbar = { w: 182 * s, h: 22 * s, slot: 20 * s, x: (cw - 182 * s) / 2, y: ch - 22 * s };
     const inv = root.querySelector('#mt-inv'), act = root.querySelector('#mt-act');
-    const size = Math.max(22 * s, 34);
+    const size = 22 * s;
     inv.style.width = inv.style.height = size + 'px';
-    inv.style.left = Math.min(cw - size - 2, hotbar.x + hotbar.w + 5 * s) + 'px';
+    inv.style.left = Math.min(cw - size, hotbar.x + hotbar.w) + 'px';
     inv.style.top = (ch - size) + 'px';
     act.style.bottom = (innerHeight - ch + 62 * s) + 'px';   // above the hearts and the item name
   }
@@ -382,6 +393,18 @@
     const world = name === 'null' && level && fingers;
     touchState.tapMode = world && scheme !== 'crosshair';
     closeBtn.classList.toggle('on', fingers && level && !!name && name !== 'null' && !NO_CLOSE.test(name));
+    const now = performance.now(), rate = window.__mcFrames && window.__mcFrames.fps;
+    if (!world) ratedAt = now;
+    else if (now - ratedAt >= 1000) {
+      ratedAt = now;
+      if (rate > 0 && rates.push(rate) > 60) rates.shift();
+    }
+    const paused = fingers && level && /PauseScreen$/.test(name) && rates.length >= 5;
+    if (paused) {
+      fpsEl.textContent = 'FPS ' + Math.round(rates.reduce((a, b) => a + b, 0) / rates.length)
+        + ' average, ' + Math.round(Math.min(...rates)) + ' lowest';
+    }
+    fpsEl.classList.toggle('on', paused);
     const cv = sdl() && sdl().canvas;
     // Entering a world, or the render scale moved the hotbar.
     if (world && (!inWorld || cv && cv.width + 'x' + cv.height !== laidOut)) layout();
